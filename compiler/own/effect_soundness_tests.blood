@@ -547,6 +547,22 @@ fn run() -> u64 {
     assert earlier.verdict == "accepted"
 }
 
+test "a borrowed shot can suspend to an outer one-shot handler without lending the token slot" {
+    let p = handled_probe("""
+fn run() -> u64 {
+    handle {
+        handle { choose() + Ask.ask() } with Pick {
+            pick(k) => {
+                let left = { errdefer abort(move k); resume(mut k, 1) }
+                left + resume(move k, 2)
+            }
+        }
+    } with Ask { ask(k) => resume(move k, 3) }
+}
+""")?
+    assert p.verdict == "accepted"
+}
+
 test "multishot clauses can suspend to an outer effect of the same type" {
     let p = handled_probe("""
 fn run(move f: File) -> u64 needs { Pick } {

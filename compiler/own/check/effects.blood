@@ -39,11 +39,13 @@ priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, m
                 }
             }
         }
-        .ContResume { k, value, by_move } => {
+        .ContResume { k, value } => {
+            // Even a borrowed shot reads the token and clones the snapshot
+            // before re-entry. Only its held loans can cross the suspension,
+            // never the address of the handler's local token slot.
             for arg in [k, value] {
                 let path = flow_arg_path(ctx.g, ctx.domains, arg)
-                let binder = if !by_move && arg == k { blood.Binder.Mut } else { blood.Binder.Move }
-                if suspend_arg_moves(ctx, cur, arg, path, binder, .None) {
+                if suspend_arg_moves(ctx, cur, arg, path, .Move, .None) {
                     check_note(ctx.g, mut out, id, .BorrowAcrossSuspend, path, ctx.domains)
                     return
                 }
@@ -187,8 +189,15 @@ priv fn check_continuations(ctx: CheckBodyCtx, mut out: CheckResult) {
 }
 
 priv fn multishot_site(ctx: CheckBodyCtx, block: blood.cfg.Block) -> bool {
-    if block.ops.len() != 0 && ctx.g.op_view(block.ops[block.ops.len() - 1]) is .ContResume {
-        return ctx.oracle.handler.resumes_multishot
+    if block.ops.len() == 0 { return false }
+    let op = ctx.g.op_view(block.ops[block.ops.len() - 1])
+    if op is .ContResume { return ctx.oracle.handler.resumes_multishot }
+    // Both the resume and the call into its clause sit below the reinstalled
+    // body. The handler's own effect row excludes that implicit call.
+    if !ctx.oracle.replaying_bodies.is_empty() && op is .Call { callee: .Local { local } }
+        && sg_local_closure(ctx.g, local) is .Some(cl)
+        && ctx.flow.loans.prompts.any({ p => p.handler == .Some(cl) && p.resumes_multishot }) {
+        return true
     }
     suspend_effects(ctx.g, ctx.env, ctx.oracle, block).any({ h => multishot_effect(ctx.env, h) })
 }
@@ -336,6 +345,7 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cu
             ctx.domains.op_def_temp[blood.Ordinal.index(blk.ops[blk.ops.len() - 1])]
         } else { std.u32.MAX }
         if suspend && multishot_site(ctx, blk) {
+            out.multishot_sites.push(blk.ops[blk.ops.len() - 1])
             if takes.len() == 0 { takes = suffix_takes(ctx, stride) }
             check_multishot(ctx, bid, dst, resumed_takes(blk, takes, stride), in_place_borrow, mut cur, mut out)
         }

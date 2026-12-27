@@ -310,6 +310,7 @@ pub fn Cfg.refuse_nonlocal(g: Cfg) fails { blood.Unsupported } {
 /// The checker's decision over one graph: one release per use site. A Let
 /// whose initialiser is a view is a Read { Value } site with release Read and a loan, not a graph form.
 pub struct Plan {
+    pub multishot_sites: Vec<OpId> = []
     /// Exact sparse instruction deltas. Every producer supplies these before admission.
     slot_steps: SlotPlan
     temps: TempPlan = TempPlan {}

@@ -20,3 +20,25 @@ test "the continuation releases its outer borrow on either exit" {
     assert borrow(false) == 30
 }
 test "ordinary services still use layer evidence" { assert ordinary() == 0 }
+
+test "a choice crosses the performer and caller units" { assert two() == 12 }
+test "nested choices update an outer borrow in depth-first order" {
+    let trace: u64 = 0
+    assert four(mut trace) == 10
+    assert trace == 1234
+}
+test "each branch mutates its own vector and heap string" { assert isolated() == 12 }
+test "an optional owner survives a cloned branch and a final resume or abort" {
+    for keep in [true, false] {
+        assert replace(keep, false) == 12
+        assert replace(keep, true) == 1
+    }
+}
+test "search closes a fresh linear resource on each completed or pruned branch" {
+    let trace: u64 = 0
+    assert search(mut trace) == 1
+    assert trace == 123456
+}
+test "a one-shot resume can reach an outer choice" { assert outer_choice() == 33 }
+test "both branches of an inner choice reach the outer one-shot handler" { assert inner_choice() == 33 }
+test "a final move resumes the original snapshot" { assert final_shot() == 0 }

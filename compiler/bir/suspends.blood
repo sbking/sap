@@ -705,10 +705,10 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
             let blk = f.blocks[bi]
             for ii in 0u64..blk.insts.len() {
                 let site = SuspendCallSite { fn_def, block_id: blk.id, inst_idx: ii.to_u32() }
-                if suspend_abort_site(f, site) is .Some {
-                    // A sealed unit's checked capture mode belongs here. In
-                    // module mode the matching delimiter supplies it below.
+                if suspend_abort_site(f, site) is .Some(row) {
+                    // The matching prompt need not be present in this unit.
                     controls.insert(site, .AbortEdge)
+                    if row.multi { multi_sites.insert(site) }
                 }
                 match blk.insts[ii].op {
                     .EffectPerform { effect, .. } => {

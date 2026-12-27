@@ -176,6 +176,10 @@ pub fn late_code_names() -> Vec<(blood.Code, str)> {
         (blood.Code.UnknownEffectOp, "unknown_effect_op"),
         (blood.Code.EffectClauseArity, "effect_clause_arity"),
         (blood.Code.HandleNeedsEffect, "handle_needs_effect"),
+        (blood.Code.ContinuationEscapes, "continuation_escapes"),
+        (blood.Code.BorrowAcrossSuspend, "borrow_across_suspend"),
+        (blood.Code.MultishotLinearConsumed, "multishot_linear_consumed"),
+        (blood.Code.MultishotNonCloneableCapture, "multishot_non_cloneable_capture"),
     ]
 }
 

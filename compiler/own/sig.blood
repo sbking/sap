@@ -30,6 +30,7 @@ pub fn impl_evidence_slot(env: blood.Sigs, path: blood.SlotPath) -> Option<u64> 
 /// so `Callee.Member { index }` reads member `index`.
 pub struct SccMemberInput {
     cfg: blood.cfg.Cfg
+    pub resumes_multishot: bool = false
     env: blood.Sigs
     base_callees: Vec<Option<blood.FactsSig>>
     slot_to_member: Vec<Option<u32>>

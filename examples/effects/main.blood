@@ -154,5 +154,18 @@ pub fn main() -> u8 {
         if unwind(keep, false) != 318 { return 8 }
     }
     if borrow(true) != 10 || borrow(false) != 30 { return 9 }
-    ordinary()
+    if ordinary() != 0 { return 10 }
+    if two() != 12 { return 11 }
+    let trace: u64 = 0
+    if four(mut trace) != 10 || trace != 1234 { return 12 }
+    if isolated() != 12 { return 13 }
+    for keep in [true, false] {
+        if replace(keep, false) != 12 || replace(keep, true) != 1 { return 14 }
+    }
+    trace = 0
+    if search(mut trace) != 1 || trace != 123456 { return 15 }
+    if outer_choice() != 33 { return 16 }
+    if inner_choice() != 33 { return 17 }
+    if final_shot() != 0 { return 18 }
+    0
 }

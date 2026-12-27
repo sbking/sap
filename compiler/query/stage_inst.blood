@@ -782,12 +782,13 @@ fn inst_lift_closures(parent_id: blood.Hash, parent_source: blood.Hash, owner_de
     let out: Vec<InstCallbackEntry> = []
     let seen = Set.new<u32>()
     for r in unit.refs {
-        if r is blood.UnitRef.Closure { index } && seen.insert(index) {
+        if r is blood.UnitRef.Closure { index, resumes_multishot } && seen.insert(index) {
             let lit = blood.link.lift_cfg(parent_id, cfg, env, index)?
             // An entry outlives this attempt, so it owns every row, shared ones included.
             let env_sigs = lit.env.owned_sigs()
             out.push(InstCallbackEntry {
                 owner_def: owner_def
+                resumes_multishot
                 parent_id: parent_id
                 parent_source: parent_source
                 ordinal: index
@@ -1004,7 +1005,7 @@ struct SolvedInstance {
     function: Option<compiler.BirFunction>
 }
 
-fn inst_solve<R: blood_core.Reads + FrontReads>(mut ctx: R, move input: blood.link.InstanceInput, own: Option<u32>) -> SolvedInstance fails { blood_core.ReadFault, ConductFault } {
+fn inst_solve<R: blood_core.Reads + FrontReads>(mut ctx: R, move input: blood.link.InstanceInput, own: Option<u32>, resumes_multishot: bool = false) -> SolvedInstance fails { blood_core.ReadFault, ConductFault } {
     let blood.link.InstanceInput { cfg, env, args } = move input
     // A layer a bundle supplies is read through a slot of its own, as the body stage reads it: a
     // deferred callback-formal template or lifted callback asks that layer's loan too.
@@ -1050,7 +1051,7 @@ fn inst_solve<R: blood_core.Reads + FrontReads>(mut ctx: R, move input: blood.li
     // The single-member solver borrows the environment. Take that same
     // row space back for planning, rather than cloning all its layouts.
     let one: Vec<blood.own.SccMemberInput> = [blood.own.SccMemberInput {
-        cfg, env, base_callees: loans, slot_to_member: [], self_row: own, host_reach_masked, target_os_mask
+        cfg, env, base_callees: loans, slot_to_member: [], self_row: own, host_reach_masked, target_os_mask, resumes_multishot
     }]
     let checked = match body_solve_one(one) {
         .Ok(value) => value
@@ -1154,14 +1155,14 @@ priv fn inst_lifted<R: blood_core.Reads + FrontReads>(
     if cb.parent_id != parent || cb.ordinal != ordinal || cb.target != blood.DefSubject.id(req_key.def) {
         fail .Inconsistent
     }
-    let InstCallbackEntry { cfg, env_slot, env_lineages, env_defs, env_sigs, env_edges, .. } = move cb
+    let InstCallbackEntry { cfg, env_slot, env_lineages, env_defs, env_sigs, env_edges, resumes_multishot, .. } = move cb
     let env = blood.Sigs {
         slot: env_slot, lineages: env_lineages, defs: env_defs
         sigs: env_sigs, edges: env_edges
     }
     let input = blood.link.InstanceInput { cfg, env, args: [] }
     InstOutcome {
-        solved: inst_solve(mut ctx, move input, .None)?
+        solved: inst_solve(mut ctx, move input, .None, resumes_multishot)?
         origin: .Lifted { parent, ordinal }
         scanned: .None
         source_id: as_id(row.lin)

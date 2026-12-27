@@ -105,7 +105,7 @@ HandlerClause :=
 A `handle` block is classified as **tail-resumptive** when:
 1. Every operation clause ends on every path with `resume(move k, expr)` in tail position (no post-resume expressions, no `abort`, no rebinding of `k`).
 2. `k` is never used outside that tail `resume`.
-3. `Eff` is `OneShot` (or `MultiShot` whose clauses only tail-resume via `move k`).
+3. `Eff` is `OneShot`. A final multi-shot move skips cloning but still uses the deep resume path.
 
 Tail-resumptive handlers set `PROMPT_TAIL_RESUMPTIVE` on the stack-allocated `EffectPrompt` with a direct dispatch thunk so `Eff.op(args)` invokes the handler clause directly on the active stack with **zero frame spilling and zero `ContHdr` allocation** (while still executing `return(x) => ...` once when `body` returns normally).
 
@@ -160,8 +160,7 @@ For every suspend site `S` reachable from a `MultiShot` effect (determined per-s
    - Classify each live non-`Copy` owned prefix local at a `MultiShot` suspend site into `SuffixAccess`:
      - `MutOrMove`: mutated, moved, or consumed by a suffix `defer` after `S`.
      - `ReadOnly`: only read in the suffix (no mutation, no move, no `@interior_mut`, no escaping `mut` borrow).
-   - **Phase 2 v0 (implemented first):** Every live non-`Copy` owned prefix local across a `MultiShot` suspend site must satisfy structural `std.Clone` (else rejected with `multishot_non_cloneable_capture`). `cont_clone_<id>` clones each live owned field (gated on its `SlotState.Maybe` drop-flag bit when `OwnedMaybe`) and copies `Copy`/`Static`/`ExternalBorrow` fields.
-   - **Phase 2 v1 (clean upgrade path built into frame metadata):** `ReadOnly` prefix locals move into a refcounted immutable prefix segment (`ContPrefixRef { rc: AtomicU64, drop_fn, payload... }`), requiring neither `std.Clone` nor redundant cloning, and running read-only pre-`perform` `defer`s only once when `rc` reaches `0`. `FrameField` records `suffix_access: SuffixAccess` from Phase 1 onward so v1 requires no frontend or ABI break.
+   - Both classes currently require structural `std.Clone`. Unbounded type parameters and `@interior_mut` captures are rejected with `multishot_non_cloneable_capture`. Each shot owns its prefix and runs its own cleanups. Sharing immutable prefix segments remains a future optimization.
 
 ---
 
@@ -172,10 +171,10 @@ For every suspend site `S` reachable from a `MultiShot` effect (determined per-s
 | Syntax / Tokens | `ExprHead.Handle`, `ContextWord.{Effect, Multishot, With}`, `SurfaceItemKind.Service.mode: ServiceMode`, `SurfaceExprKind.Handle`, canonical `ExprKind.Handle` | — |
 | Codec (`expr/wire.blood`) | Allocate explicit tag **`48`** for `ExprKind.Handle` (preserving `45=DefTyped`, `46=RaceOk`, `47=WithTimeout`) | Update `codec_tag_tests.blood` |
 | Codec (`tables.blood`) | Encode `ServiceMode` before `iface_end` | `blood.def.v4` / `b2.sig.v16 -> v17` |
-| Def / Sig / Facts | `DefKind.Service.mode`, `SigNode.Service.mode`, `FactsSig.control_effects` + `sig_hash` | `b2.sig.v16 -> v17`, `b2.facts-sig.v16 -> v17`, `b2.solved-unit.v21 -> v22` |
+| Def / Sig / Facts | `DefKind.Service.mode`, `SigNode.Service.mode`, `FactsSig.control_effects`, and `UnitRef.Closure.resumes_multishot` for lifted handlers | `b2.sig.v17`, `b2.facts-sig.v17`, `b2.solved-unit.v22 -> v23` |
 | CFG (`cfg/cfg.blood`) | `Op.{EffectPerform, PromptPush, PromptPop, HandlerEvent, ContResume { multi, by_move }, ContAbort}`; a suspend site ends its block in `Term.Fallible { abort: Some(bb) }` whose chain ends in `Term.Abort` | `b2.cfg`, `b2.block.expand.cfg`, `b2.block.inst.cfg`, `b2.cfg.instance`: `v8 -> v9` |
-| BIR (`bir/bir.blood`) | `BirOp.{PromptPush, PromptPop, EffectPerform, HandlerEvent, ContResume, ContAbort}`; `BirFunction.abort_sites: Vec<BirAbortSite { block, inst, abort_block }>` names each suspend site's abort chain, which ends in `BirTerminator.Interrupt` | `WIRE_VERSION: 31 -> 32` |
-| Cache / Store | `CACHE_FORMAT: 37 -> 38`, verdict seal `v35 -> v36`, selection `v29 -> v30`, regenerate `store_vintage_tests.blood` | `CACHE_FORMAT 37 -> 38` |
+| BIR (`bir/bir.blood`) | `BirAbortSite { block, inst, abort_block, multi }` records the abort chain ending in `BirTerminator.Interrupt` and whether this frame can be replayed | `WIRE_VERSION 32 -> 33` |
+| Cache / Store | Verdict seal `v36 -> v37`, selection `v30 -> v31` and a new store vintage | `CACHE_FORMAT 38 -> 39` |
 | Stdlib (`std/effect.blood`) | Seed-compatible `pub linear struct Resume<T, R>`, `pub linear struct MultiResume<T, R>`, intrinsic stubs `resume`, `abort` | Seed `v0.0.23` safe |
 
 ---
@@ -184,10 +183,11 @@ For every suspend site `S` reachable from a `MultiShot` effect (determined per-s
 
 ### 5.1 Effect-Aware Suspend Inference (`compiler/bir/suspends.blood`)
 
-Extend `SuspendAnalysis` beyond a single boolean:
-- Track per-function `may_suspend_park: bool` (existing scheduler parking) and `escaping_effects: Vec<u64>` (set of `effect_id`s performed and not locally handled by an enclosing `EffectHandle` inside the function), plus `may_suspend_multishot: bool`.
-- A function `f` requires continuation splitting if `may_suspend_park || !escaping_effects.is_empty()` OR if `f` is an outlined `handle` body / intervening handler frame.
-- Enforce `analysis.violations` (`Arena`, `SyncCallback`, `ForeignCallback`) in the production driver before codegen.
+Ownership resolves the mode of each perform and the control effects of each call, excluding the effect discharged by a matching prompt. An outer multi-shot operation reachable after a handled perform can also replay the handler's resume and the call into its clause. The handler's closure reference carries this fact into separate compilation.
+
+The checked operation reaches BIR as `BirAbortSite.multi`. This bit describes the **suspended frame**. In contrast, `ContResume.multi` describes the **token being resumed**. For example, a one-shot resume can re-enter a body that later performs a multi-shot choice. Its frame needs a clone callback even though the resume consumes its token.
+
+`SuspendAnalysis` combines these rows with visible prompt scopes and callees. It tracks scheduler parking, escaping effect identities and replayable sites independently. A separately emitted performer needs no local prompt to acquire a clone descriptor. The production driver rejects suspension through arenas, synchronous callbacks and foreign callbacks.
 
 ### 5.2 Frame Layout & `SlotState.Maybe` (`compiler/codegen/frame_layout.blood`)
 
@@ -231,7 +231,8 @@ Extend `SuspendAnalysis` beyond a single boolean:
      - Materialize `ContHdr` from `prompt.scratch`, clear `TLS_CONT_STATE = 0` & `TLS_CAPTURE_TARGET_PROMPT = 0`, unlink `prompt` from `TLS_PROMPT_HEAD`, dispatch to the matched handler clause with `(args, k)`.
    - `ContAbort(move k)`: walk frames in `ContHdr` outermost-to-innermost to collect `(frame_ptr, desc)` pairs, then invoke `desc->drop_fn(frame_ptr, state_id)` **innermost-to-outermost**, and free `ContHdr` (honoring `BLOOD_RT_SCRUB` / `BLOOD_RT_NOCACHE` / ASan).
    - `ContResume(move k, val)`: re-link `prompt`, store `val` into `prompt.resume_ptr`, set `TLS_CONT_STATE = 1`, `TLS_CONT_END = payload_start(k)`, call root body function (which restores intervening frames and prompts down to the leaf, injects `val`, resets `TLS_CONT_STATE = 0`, and runs to next perform or normal return + `return(x)` clause), free `ContHdr`.
-   - Phase 2 `ContResume(mut k, val)`: call `blood_rt_cont_clone(k)` (allocates fresh `ContHdr`, invokes `desc->clone_fn` per frame), then execute the same resume loop on the cloned `ContHdr`, leaving `k` intact.
+   - For `resume(mut k, val)`, LLVM reads the token and calls `blood_rt_cont_clone` before re-entry. The runtime validates the detached chain, allocates a fresh `ContHdr` and invokes each descriptor's `clone_fn`. A missing callback traps. The original handle stays with the clause. A final `resume(move k, val)` runs the same resume loop on the original chain without calling the clone hook.
+   - LLVM emits `cont_clone_<id>` only for replayable sites. It copies drop flags, saved prompts, scalar values, static data and external borrows. It deep-clones owned fields through type glue. For `OwnedMaybe`, a clear bit zeroes the destination without reading the vacant source field. A set bit follows the owned path. One-shot-only sites have a null callback.
 4. **WASM32 support:** Parameterize pointer width (`4` vs `8`) in `cont.blood` / `cont_split.blood` and add 32-bit `EffectPrompt` / `ContScratch` / `ContHdr` hooks in `compiler/llvm/runtime/freestanding.blood`, verified by linking with `wasm-ld`.
 
 ---
@@ -240,11 +241,17 @@ Extend `SuspendAnalysis` beyond a single boolean:
 
 Each fiber has a stack of `PromptFrame`s. In `compiler/eval/effects.blood`, `EffectPerform` finds the nearest matching prompt and saves the active frame, suspended callers, inner prompts and budget pools in a `DetachedCont`. The handler receives an event through `PromptPop`.
 
-- `HandlerEvent.Cont` constructs the ordinary `std.effect.Resume<T, R>` struct as a guest `Cell.Record`. Its single `handle: u64` field holds a generation and slot index into `VmEffects.conts`. Taking the entry checks the fiber and generation and consumes the token exactly once.
-- `ContResume(move k, val)` reinstalls the handler and inner prompts, restores the frames and writes `val` to the performing instruction’s destination. Normal completion passes through the return clause.
-- `ContAbort(move k)` runs each suspended frame’s compiled `abort_sites` cleanup through `Interrupt`, innermost first.
-- GC marks and rewrites references in live events and detached frames. Their budget pools stay live until the frames release them.
-- Phase 2 will clone the detached frames and owned guest values for `ContResume(mut k, val)`, preserving the original entry for another shot.
+`HandlerEvent.Cont` constructs a guest `Cell.Record` for `Resume<T, R>` or `MultiResume<T, R>`. Its `handle: u64` encodes a generation and slot in `VmEffects.conts`. The VM checks the generation and owning fiber on access.
+
+| Operation | Detached entry | Execution |
+|---|---|---|
+| `resume(mut k, val)` | Retained | `eff_cont_shot` copies the active frame, callers and inner prompts. `eff_cont_copy` deep-clones owned slots and boxed registers with guest clone semantics. Borrowed parameters retain their external links. |
+| `resume(move k, val)` | Consumed | `eff_cont_take` removes the entry and the VM splices its frames directly into the running fiber. |
+| `abort(move k)` | Consumed | Each suspended frame executes its compiled abort block through `Interrupt`, innermost first. |
+
+Both kinds of resume install a fresh prompt, restore inner prompts and inject `val` at the perform destination. `eff_refresh` reloads `mut` links from outermost to innermost so each sequential shot sees previous writes. Normal completion passes through the return clause.
+
+The collector marks and rewrites live events and detached frames. Copies share the original budget pools. Failed cloning rolls back the heap and clock. On a retryable byte limit the VM roots the resume value, collects and retries once.
 
 ---
 
@@ -254,8 +261,10 @@ Each fiber has a stack of `PromptFrame`s. In `compiler/eval/effects.blood`, `Eff
 - **Slice 1A (Frontend, Wire, Resolve, Check, Print/Lint):** Token/AST/Surface/Codec (tag `48`), `ServiceMode`, `std/effect.blood` (`Resume`, `MultiResume`, `resume`, `abort`), Resolve, Sig, `handle` typechecking, `check/emit/` CFG abort edges, printer/lint updates, wire/cache bumps.
 - **Slice 1B (Ownership & Soundness):** `compiler/own/` scoped linear `Resume<T, R>`, non-escape/non-storable checks, outer borrow locking, handler-state disjointness, Rule P1-Address-Stability, abort-edge linear consumption tests (including planted-bug falsification).
 - **Slice 1C (Continuation Lowering, LLVM & Runtime):** Effect-aware `suspends.blood`, `frame_layout.blood` (`ExternalBorrow`, `ContFrameDesc`, `abort_block`), `cont_split.blood` (`SlotState.Maybe` `%occ_<slot>` tracking, `cont_drop_<id>`, `EffectPrompt` TLS dispatch, tail-resumptive fast path, WASM32 pointer-width), `std/rt/cont.blood`, production pipeline wiring.
-- **Slice 1D (Eval VM & End-to-End Verification):** `compiler/eval/` prompts, `ContTable`, abort unwind, GC/compaction roots; full test matrix on `mac-studio-b` (VM + native + `--asan` + `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1` + `wasm32` + zero-overhead ordinary service IR check + `tools/kaizen-check --strict`).
+- **Slice 1D** covers VM prompts, detached entries, abort unwind and GC roots. The nine one-shot and ordinary service examples remain part of the execution matrix.
 
 ### Phase 2 — Multi-Shot Algebraic Effects (End-to-End)
 - **Slice 2A (Multi-Shot Ownership & Control-Flow Linearity):** `compiler/own/` per-suspension per-delimiter ML-1 (forbid pre-suspend linear consumption in suffix, allow suffix-local linear values), ML-2 (sequential outer `mut` via `resume(mut k, val)`), ML-3 (`SuffixAccess` classification + v0 `std.Clone` check).
-- **Slice 2B (Multi-Shot LLVM `cont_clone_<id>`, Runtime & Eval VM):** Emit `cont_clone_<id>` from `SiteFrameLayout` + `DropFlags`, `blood_rt_cont_clone`, zero-copy final `resume(move k, val)`, `compiler/eval/` deep `CellId` frame cloning, full Phase 2 verification matrix (nondeterminism, backtracking, nested multi-shot + one-shot, outer `mut` trace accumulation, `defer` per-branch execution, ASan + scrub/nocache + `wasm32` + VM parity).
+- **Slice 2B** implements VM continuation copies, guest ownership, sequential borrows and GC retry.
+- **Slice 2C** implements frame classification, LLVM clone callbacks and native and Wasm runtime support.
+- **Slice 2D** carries replayability across units. `examples/effects/` exercises two and four branches, isolated owners, conditional drops, ordered outer mutations, pruning, linear cleanup and both handler nesting orders. Run it in the VM, native dev, release and ASan builds with allocator scrubbing and caching disabled, and Node on linked Wasm32. Inspect `effects.final_shot` for a deep resume without a clone call and `effects.ordinary` for ordinary evidence calls without prompt or continuation operations.

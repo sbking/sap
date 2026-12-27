@@ -429,7 +429,10 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
             }
             if k + 1 == bops_n && g.blocks.rows[bi].term is Term.Fallible { abort: Option.Some(ab), .. } {
                 let site_inst = write_suspend_inst(out.insts, start, out.insts.len()) ?? fail WriteGap.Control
-                abort_sites.push(compiler.BirAbortSite { block: bi.to_u32(), inst: site_inst.to_u32(), abort_block: blood.Ordinal.index(ab).to_u32() })
+                abort_sites.push(compiler.BirAbortSite {
+                    block: bi.to_u32(), inst: site_inst.to_u32(), abort_block: blood.Ordinal.index(ab).to_u32(),
+                    multi: plan.multishot_sites.contains(oi),
+                })
             }
             if schedule.has_any && schedule.after[i].len() != 0 { write_events(mut out, plan.slot_steps, mut schedule.after[i], op_origin) }
         }

@@ -1131,7 +1131,7 @@ test "cont_effects: verified units clone only borrowed shots and reject ineligib
         if i == 13 { assert ir.contains("cont_resume_1:") && ir.contains("@blood_rt_cont_prompt_find") }
         if i == 11 { assert ir.contains("define private fastcc void @cont_root_") }
         if i == 12 { assert ir.contains("deep_resume_") }
-        if i == 19 { assert !ir.contains("cont_resume_") && !ir.contains("blood_rt_cont_prompt_") }
+        if i == 19 { assert !ir.contains("cont_resume_") && !ir.contains("blood_rt_cont_") && !ir.contains("%prompt_") }
     }
     let m = w.module
     m.functions[13].function.signal_safe = true
@@ -1150,4 +1150,29 @@ test "cont_effects: verified units clone only borrowed shots and reject ineligib
     handler.blocks[1].insts[4].op = .ContResume { dst: 8, k: cst_arg(4), value: cst_arg(7), multi: true, by_move: true }
     let final_shot = cst_emit_one(m, .Wasm32Unknown, handler, 12, .None)?
     assert final_shot.body.contains("deep_resume_") && !final_shot.body.contains("blood_rt_cont_clone")
+}
+
+test "cont_effects: a separate performer unit emits clone descriptors only for replayable sites" {
+    let w = empty_wire()
+    w.target = "x86_64-unknown-linux-gnu"
+    w.module = cst_effect_module()
+    // Unit emission sees only the performer and signature stubs. Neither
+    // the prompt nor the resumed body of the one-shot clause is in scope.
+    for i in [21u32, 42u32] {
+        let row = fn_row_or_gap(fn_index(w.module), i)?
+        let f = w.module.functions[row].function.clone()
+        if i == 21 {
+            f.blocks.push(BirBlock { id: 1, label: "abort", insts: [], term: .Interrupt { origin: .None }, loop_origin: .None })
+            f.counted = .Some(fl_t_plain_own(1, 0, [1, 0]))
+            f.abort_sites = [BirAbortSite { block: 0, inst: 0, abort_block: 1 }]
+        }
+        w.module.functions[row].function = move f
+        for multi in [false, true] {
+            w.module.functions[row].function.abort_sites[0].multi = multi
+            let ir = emit_fn_unit(fixture_unit_input(w, i, .Off, false)?)?
+            assert ir.contains("@cont_desc_")
+            assert ir.contains("ptr @cont_clone_") == multi
+            assert ir.contains("define internal void @cont_clone_") == multi
+        }
+    }
 }

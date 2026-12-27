@@ -1,0 +1,110 @@
+namespace effects
+
+priv fn two() -> u64 {
+    handle { digit() } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            left * 10 + resume(move k, true)
+        }
+    }
+}
+
+priv fn four(mut trace: u64) -> u64 {
+    handle { pair(mut trace) } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            left + resume(move k, true)
+        }
+    }
+}
+
+priv fn isolated() -> u64 {
+    handle { prefix() } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            left * 10 + resume(move k, true)
+        }
+    }
+}
+
+priv fn replace(keep: bool, prune: bool) -> u64 {
+    handle { conditional(keep) } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            if prune { abort(move k); left } else { left * 10 + resume(move k, true) }
+        }
+    }
+}
+
+priv fn finish(move file: File, mut trace: u64) {
+    record(mut trace, file.raw)
+    close(move file)
+}
+
+priv fn branch(mut trace: u64, n: u64) -> u64 needs { Yield } {
+    // The linear obligation starts after the choice. Yield can prune this
+    // branch, in which case its errdefer runs before the two defers.
+    let file = File { raw: n + 2 }
+    defer finish(move file, mut trace)
+    defer record(mut trace, n + 1)
+    errdefer record(mut trace, n)
+    Yield.yield(n)
+    record(mut trace, n)
+    n
+}
+
+priv fn visit(mut trace: u64, n: u64) -> u64 {
+    handle { branch(mut trace, n) } with Yield {
+        yield(i, k) => if i == 4 { abort(move k); 0u64 } else { resume(move k, ()) }
+    }
+}
+
+priv fn search(mut trace: u64) -> u64 {
+    handle { visit(mut trace, if flip() { 4 } else { 1 }) } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            left + resume(move k, true)
+        }
+    }
+}
+
+priv fn outer_choice() -> u64 {
+    handle {
+        handle { Ask.ask() + digit() } with Ask {
+            ask(k) => 10 + resume(move k, 5)
+        }
+    } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            left + resume(move k, true)
+        }
+    }
+}
+
+priv fn inner_choice() -> u64 {
+    handle {
+        handle {
+            let right = flip()
+            let base = Ask.ask()
+            if right { base + 2 } else { base + 1 }
+        } with Choice {
+            flip(k) => {
+                let left = {
+                    errdefer abort(move k)
+                    resume(mut k, false)
+                }
+                left + resume(move k, true)
+            }
+        }
+    } with Ask {
+        ask(k) => 10 + resume(move k, 5)
+    }
+}
+
+// A non-tail final shot exercises the ordinary resume loop without cloning.
+pub fn final_shot() -> u8 {
+    let result: u64 = handle { digit() } with Choice {
+        flip(k) => 40 + resume(move k, true)
+    }
+    if result == 42 { 0 } else { 1 }
+}

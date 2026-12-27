@@ -497,6 +497,7 @@ priv fn sg_solve(input: SccMemberInput, move g: blood.cfg.Cfg, cur: Vec<blood.Fa
 /// converged one of a recursion group), else the member's own.
 priv fn sg_finish(input: SccMemberInput, move s: SgSolved, move publish: Option<blood.FactsSig>) -> SgMember fails { blood.Unsupported } {
     let SgSolved { g, domains, mode, oracle, flow, live, cross, sig, breach } = s
+    oracle.handler.resumes_multishot = input.resumes_multishot
     let checked = check_body_rules_in(g, g, input.self_row, input.env, domains, mode, flow, live, oracle)?
     let diags = own_judged_diags(g, input.env, domains, checked.diags, cross)
     if breach is Option.Some { value: param } { diags.push(own_declared_breach(g, param)) }
@@ -515,6 +516,7 @@ priv fn sg_finish(input: SccMemberInput, move s: SgSolved, move publish: Option<
         .Some(held) => plan_facts_owned(g, domains, mode, flow, live, oracle, move held)
         .None => plan_facts_owned(g, domains, mode, flow, live, oracle, move sig)
     }
+    facts.multishot_sites = move checked.multishot_sites
     SgMember { solved: CheckedBody { cfg: g, domains, mode, oracle, flow, live, facts }, diags }
 }
 

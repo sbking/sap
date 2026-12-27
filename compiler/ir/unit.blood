@@ -19,7 +19,8 @@ pub enum UnitRef {
     ResultOf { owner: u32 }
     Impl { slot: SlotPath, type_args: Vec<TyTree>, inner: Vec<u32> }
     ImplOp { imp: u32, op: u32 }
-    Closure { index: u32 }
+    /// A lifted handler can re-enter a body that suspends to an outer multi-shot prompt.
+    Closure { index: u32, resumes_multishot: bool = false }
     /// Synthetic callback-result enum whose `fields` index `Unit.types` in variant order:
     /// `[R, Unit]` for forwarding closures or `[R, E1, ..., En]` for concrete closure rows.
     /// Resolved to the domain-separated digest (`CALLBACK_RESULT_DOMAIN`) of the canonical closed

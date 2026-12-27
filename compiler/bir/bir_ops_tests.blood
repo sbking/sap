@@ -82,7 +82,7 @@ test "LendPlace has aggregate family, stable tag, operands, and id remapping" {
 /// moved up one) and dropped the four scope ops (every tag after them moved down three: `LendPlace`
 /// above was 106).
 test "BufDropFrom has sequence family, the tag after BufTruncate, operands, and id remapping" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let op = BirOp.BufDropFrom { place: BirPlace { root: 0, projections: [BirProj.Index { index: 1, elem_ty: 0, bounds: Bounds.Checked }] }, start: 2 }
     assert bir_op_family(op) is BirOpFamily.Sequence
     assert bir_op_tag(BirOp.BufTruncate { place: BirPlace { root: 0, projections: [] }, len: 0 }) == 58
@@ -100,7 +100,7 @@ test "BufDropFrom has sequence family, the tag after BufTruncate, operands, and 
 }
 
 test "VolatileZero appends after BufIntoStr with sequence family, write operand, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let place = BirPlace { root: 0, projections: [BirProj.Index { index: 1, elem_ty: 0, bounds: Bounds.Checked }] }
     let op = BirOp.VolatileZero { place }
     assert bir_op_family(op) is BirOpFamily.Sequence
@@ -118,7 +118,7 @@ test "VolatileZero appends after BufIntoStr with sequence family, write operand,
 }
 
 test "RtSliceFromParts, LaneOp, and CryptoSha256Blocks append after VolatileZero with operands and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let vz_tag = bir_op_tag(BirOp.VolatileZero { place: BirPlace { root: 0, projections: [] } })
     let p = BirPlace { root: 0, projections: [BirProj.Index { index: 1, elem_ty: 0, bounds: Bounds.Checked }] }
     let rsl = BirOp.RtSliceFromParts { dst: 2, elem_ty: 0, place: p.clone(), data: 3, len: 4 }
@@ -154,7 +154,7 @@ test "RtSliceFromParts, LaneOp, and CryptoSha256Blocks append after VolatileZero
 }
 
 test "TypeSize appends after RtBufFromParts with Inst family, def operand, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let prev = BirOp.RtBufFromParts { dst: 0, elem_ty: 0, elem_size: 8, data: 1, len: 2, cap: 3 }
     let op = BirOp.TypeSize { dst: 0, ty: 0, query: LayoutQuery.Size }
     assert bir_op_tag(op) == bir_op_tag(prev) + 1
@@ -268,7 +268,7 @@ test "schema-backed op_bounds_ok_for and own_bounds_ok enforce bare_solved, call
 }
 
 test "InterruptTake appends after CarryArith with Inst family, def operand, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let op = BirOp.InterruptTake { dst: 2 }
     assert bir_op_tag(op) == 122
     assert bir_op_tag(op) == bir_op_tag(BirOp.CarryArith { dst: 0, scalar: BirScalar.U64, op: BirCarryOp.Add, lhs: 0, rhs: 0, carry: 0 }) + 1
@@ -286,7 +286,7 @@ test "InterruptTake appends after CarryArith with Inst family, def operand, and 
 }
 
 test "CpuHas appends after InterruptTake with Inst family, def/read operands, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let op = BirOp.CpuHas { dst: 1, mask: 2 }
     assert bir_op_tag(op) == 123
     assert bir_op_tag(op) == bir_op_tag(BirOp.InterruptTake { dst: 0 }) + 1
@@ -302,7 +302,7 @@ test "CpuHas appends after InterruptTake with Inst family, def/read operands, an
 }
 
 test "BufPushWithinCap appends after CpuHas with Sequence family, def/write/read operands, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let place = BirPlace { root: 0, projections: [BirProj.Index { index: 1, elem_ty: 2, bounds: Bounds.Checked }] }
     let op = BirOp.BufPushWithinCap { dst: 3, enum_hash: 4, place, elem: 5 }
     assert bir_op_tag(op) == 124
@@ -336,7 +336,7 @@ test "VolatileLoad and VolatileStore append after BufPushWithinCap on the same w
 }
 
 test "LayoutQuery.FieldOffset preserves Size/Align wire bytes, round-trips, and leaves field index unremapped" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let sz_b = std.buf.new<u8>()
     let al_b = std.buf.new<u8>()
     bind.Pack.pack(LayoutQuery.Size, mut sz_b)
@@ -363,7 +363,7 @@ test "LayoutQuery.FieldOffset preserves Size/Align wire bytes, round-trips, and 
 }
 
 test "control-effect ops append after VolatileStore with Inst family, operands, and id remap" {
-    assert WIRE_VERSION == 32
+    assert WIRE_VERSION == 33
     let eff = DefHash { a: 1, b: 2, c: 3, d: 4 }
     let push = BirOp.PromptPush { dst: 1, effect: eff, handler: 2, multi: false, tail: true }
     let pop = BirOp.PromptPop { dst: 3, prompt: 1, value: Option.Some(4) }
@@ -402,8 +402,8 @@ test "control-effect ops append after VolatileStore with Inst family, operands, 
     }
 }
 
-test "a function's abort sites and control ops round-trip through the v32 function pack" {
-    assert WIRE_VERSION == 32
+test "a function's abort sites and control ops round-trip through the v33 function pack" {
+    assert WIRE_VERSION == 33
     let eff = DefHash { a: 9, b: 8, c: 7, d: 6 }
     let insts: Vec<BirInst> = [
         BirInst { origin: Option.None, op: BirOp.EffectPerform { dst: 0, effect: eff, op: 1, args: [] }, body_start: 0, body_len: 0 },
@@ -411,13 +411,13 @@ test "a function's abort sites and control ops round-trip through the v32 functi
     let entry = BirBlock { id: 0, label: "entry", insts, term: BirTerminator.Jump { target: 1 }, loop_origin: Option.None }
     let ok = BirBlock { id: 1, label: "ok", insts: [], term: BirTerminator.Return { value: 0, origin: Option.None }, loop_origin: Option.None }
     let ab = BirBlock { id: 2, label: "abort", insts: [], term: BirTerminator.Interrupt { origin: Option.None }, loop_origin: Option.None }
-    let f = BirFunction { def: 0, always_inline: false, budget: Option.None, overflow: Option.None, params: [], return_type: 0, slots: [], reg_types: [0], blocks: [entry, ok, ab], uses_arena: false, fails: Option.None, wired: [], needs: [], call_caps: [], abort_sites: [BirAbortSite { block: 0, inst: 0, abort_block: 2 }] }
+    let f = BirFunction { def: 0, always_inline: false, budget: Option.None, overflow: Option.None, params: [], return_type: 0, slots: [], reg_types: [0], blocks: [entry, ok, ab], uses_arena: false, fails: Option.None, wired: [], needs: [], call_caps: [], abort_sites: [BirAbortSite { block: 0, inst: 0, abort_block: 2, multi: true }] }
     let bytes = std.buf.new<u8>()
     bind.Pack.pack(f, mut bytes)
     let r = bind.reader(bytes.view_of())?
     let back: BirFunction = bind.Pack.unpack(bytes.view_of(), mut r)?
     bind.finished(bytes.view_of(), r)?
-    assert back.abort_sites == [BirAbortSite { block: 0, inst: 0, abort_block: 2 }]
+    assert back.abort_sites == [BirAbortSite { block: 0, inst: 0, abort_block: 2, multi: true }]
     assert back.blocks.len() == 3 && back.blocks[2].term is BirTerminator.Interrupt
     assert match back.blocks[0].insts[0].op {
         BirOp.EffectPerform { dst, effect, op, args } => dst == 0 && effect.a == 9 && effect.d == 6 && op == 1 && args.len() == 0

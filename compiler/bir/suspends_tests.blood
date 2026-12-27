@@ -620,6 +620,25 @@ test "suspends: only the path between a multi-shot delimiter and its performer n
     assert !shadow.may_suspend_multishot.contains(true)
 }
 
+test "suspends: a sealed abort row identifies replayable sites without a prompt or callee body" {
+    let m = empty_module()
+    let effect = as_def(1, 2, 3, 4)
+    let k = BirCallArg.ByValue { reg: 0, convention: .Move }
+    let f = sfn(0, [sret(0, [
+        si(.EffectPerform { dst: 0, effect, op: 0, args: [] }),
+        si(.Call { dst: 1, callee: 9, args: [] }),
+        si(.ContResume { dst: 2, k: k.clone(), value: k, multi: false, by_move: true }),
+        si(.Call { dst: 3, callee: 10, args: [] }),
+    ])])
+    for inst in 0u32..4u32 {
+        f.function.abort_sites.push(BirAbortSite { block: 0, inst, abort_block: 1, multi: inst != 3 })
+    }
+    m.functions = [f]
+    let a = suspend_analysis_run(m, SuspendConfig { unknown_extern_suspends: false })
+    assert a.may_suspend_multishot == [true] && a.may_suspend_park == [false]
+    assert [s.multishot for s in a.suspend_sites] == [true, true, true, false]
+}
+
 test "suspends: a direct perform follows the nearest prompt even with another mode in the same function" {
     let effect = as_def(17, 1, 1, 1)
     let m = empty_module()

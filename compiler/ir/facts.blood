@@ -251,6 +251,8 @@ pub enum LoanKind { View, Mut }
 /// Complete ownership decisions in the graph's own coordinates.
 pub struct Facts {
     sig: FactsSig
+    /// Operations whose suffix passed the multi-shot replay checks.
+    pub multishot_sites: Vec<blood.cfg.OpId> = []
     release: blood.Column<blood.cfg.UseId, Release> = blood.Column.new<blood.cfg.UseId, Release>()
     loans: blood.Column<blood.cfg.LoanId, blood.cfg.Loan> = blood.Column.new<blood.cfg.LoanId, blood.cfg.Loan>()
     drops: Vec<blood.cfg.OwnerDrop> = []

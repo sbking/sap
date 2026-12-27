@@ -670,10 +670,22 @@ pub fn plan_cfg_with_memo(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomain
     let g_out = g.clone()
     if domains.leaves.len() > 0 { plan_materialize_leaves(mut g_out, domains, plan_leaf_places(g, domains))? }
     let tails = blood.cfg.lower_bir(g, env, extern_sigs, mut g_out, mut write_env)?
+    // Seal the prompt body's replay decision before the handler is lifted
+    // and solved on its own, without the enclosing prompt or its callee.
+    for frame in flow.loans.prompts {
+        if !frame.resumes_multishot { continue }
+        let .Some(cl) = frame.handler else { continue }
+        let index = blood.Ordinal.index(cl).to_u32()
+        for i in 0..write_env.unit_refs.len() {
+            if write_env.unit_refs[i] is .Closure { index: j } && j == index {
+                write_env.unit_refs[i] = .Closure { index, resumes_multishot: true }
+            }
+        }
+    }
     plan_call_changes(g_out, facts, mut write_env)
     let ix = plan_order(g_out)
     plan_split_fallible_irq_edges(g, facts, live, tails, ix, mut g_out)?
-    let p = blood.cfg.Plan { slot_steps: blood.cfg.SlotPlan { ops: [], actions: [], drops: [] } }
+    let p = blood.cfg.Plan { slot_steps: blood.cfg.SlotPlan { ops: [], actions: [], drops: [] }, multishot_sites: facts.multishot_sites.clone() }
     let types0 = write_env.module.types.len()
     let structs0 = write_env.module.structs.len()
     let enums0 = write_env.module.enums.len()

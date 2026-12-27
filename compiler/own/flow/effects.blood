@@ -4,7 +4,7 @@ namespace blood.own
 
 priv struct PromptCaptures {
     priv push: blood.cfg.OpId
-    priv block: blood.cfg.BlockId
+    priv resumes_multishot: bool
     priv token: blood.cfg.TempId
     priv handler: Option<blood.ClosureId>
     priv state: Vec<blood.cfg.UseId>
@@ -38,7 +38,8 @@ priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>
             let cl = cx_worker_closure(ctx.g, defs, handler)
             let state = if cl is .Some(c) && blood.Ordinal.index(c) < caps.len() { caps[blood.Ordinal.index(c)].clone() } else { Vec.new<blood.cfg.UseId>() }
             let body = if call < ctx.oracle.call_captures.len() { ctx.oracle.call_captures[call].clone() } else { Vec.new<blood.cfg.UseId>() }
-            prompts.push(PromptCaptures { push, block: bid, token: dst, handler: cl, state, body })
+            let resumes_multishot = ctx.oracle.replaying_bodies.contains(ops[pos + 1])
+            prompts.push(PromptCaptures { push, resumes_multishot, token: dst, handler: cl, state, body })
         }
     }
     prompts
@@ -51,10 +52,7 @@ priv fn flow_handler_inputs(ctx: CheckBodyCtx, mut handlers: Vec<HandlerInputs>)
         let .Some(cl) = frame.handler else { continue }
         let ci = blood.Ordinal.index(cl)
         if ci >= handlers.len() { continue }
-        let inputs = HandlerInputs {}
-        let block = ctx.g.blocks.rows[blood.Ordinal.index(frame.block)]
-        inputs.resumes_multishot = block.ops.len() >= 2 && block.ops[block.ops.len() - 2] == frame.push
-            && ctx.oracle.replaying_bodies.contains(block.ops[block.ops.len() - 1])
+        let inputs = HandlerInputs { resumes_multishot: frame.resumes_multishot }
         inputs.borrows_mut = frame.body.any({ site => ctx.g.use_site(site).how == .Mut })
         for i in 0..frame.state.len() {
             let p = flow_path(ctx.g, ctx.domains, ctx.g.use_site(frame.state[i]).place)

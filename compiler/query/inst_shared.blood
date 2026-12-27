@@ -18,6 +18,7 @@ pub fn inst_lineage(s: blood.DefSubject) -> Option<blood.ingest.Lineage> {
 @derive(bind.Pack)
 pub struct InstCallbackEntry {
     owner_def: blood.Hash
+    pub resumes_multishot: bool = false
     parent_id: blood.Hash
     parent_source: blood.Hash = blood.zero_hash()
     ordinal: u32

@@ -739,7 +739,13 @@ pub struct BirFunction {
 /// dropped: the checked `DeferExit.Unwinding` chain, ending in `BirTerminator.Interrupt`, which no
 /// ordinary path reaches. Matches `SiteFrameLayout.abort_block`.
 @derive(Eq, bind.Pack, Copy)
-pub struct BirAbortSite { block: u32, inst: u32, abort_block: u32 }
+pub struct BirAbortSite {
+    pub block: u32
+    pub inst: u32
+    pub abort_block: u32
+    /// The checked suffix can be replayed, even when its prompt lives in another unit.
+    pub multi: bool = false
+}
 
 pub struct BirFunctionEntry { def: u32, function: BirFunction }
 @derive(bind.Pack, Copy)

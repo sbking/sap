@@ -1,0 +1,48 @@
+namespace effects
+
+pub multishot effect Choice {
+    fn flip() -> bool
+}
+
+// Keep the leaf and an intervening caller separate from every handler.
+priv fn flip() -> bool needs { Choice } { Choice.flip() }
+
+priv fn digit() -> u64 needs { Choice } {
+    if flip() { 2 } else { 1 }
+}
+
+priv fn pair(mut trace: u64) -> u64 needs { Choice } {
+    let first = flip()
+    let second = digit()
+    let value = if first { 2 + second } else { second }
+    record(mut trace, value)
+    value
+}
+
+priv fn prefix() -> u64 needs { Choice } {
+    let values: Vec<u64> = [7, 8]
+    let text = "a heap-backed string owned by the prefix"
+    text.push("/")
+    let right = flip()
+    values.push(if right { 2 } else { 1 })
+    text.push(if right { "right" } else { "left" })
+    if values.len() != 3 || values[0] != 7 || values[1] != 8 { return 0 }
+    if right {
+        if text != "a heap-backed string owned by the prefix/right" { return 0 }
+    } else if text != "a heap-backed string owned by the prefix/left" { return 0 }
+    values[2]
+}
+
+priv struct Candidate {
+    priv path: Vec<u64>
+    priv score: u64
+}
+
+priv fn conditional(keep: bool) -> u64 needs { Choice } {
+    let candidate = Candidate { path: [7, 8], score: 0 }
+    if !keep { discard(move candidate.path) }
+    // Writing the sibling after the choice keeps the slot across both
+    // paths. Only the path that still owns the buffer may clone or drop it.
+    candidate.score = digit()
+    candidate.score
+}
