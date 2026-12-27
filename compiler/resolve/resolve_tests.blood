@@ -372,24 +372,24 @@ test "resolve refuses out-of-range comprehension pattern and item ids as malform
 }
 
 /// Build one instance of each of the 13 `ExprNode` variants that previously collapsed to `255u8`
-/// in `seal_expr_tag`, alongside its assigned tag (`48..=60`).
+/// in `seal_expr_tag`, alongside its assigned tag (`49..=61`).
 priv fn seal_tag_formerly_wildcard_samples() -> Vec<(std.meta.ExprNode, u8)> {
     let e = std.meta.Expr { id: 0 }
     let t = std.meta.Ty { id: 0 }
     [
-        (std.meta.ExprNode.Quoted { expr: e, site: "" }, 48u8),
-        (std.meta.ExprNode.QuoteRead { slot: e }, 49u8),
-        (std.meta.ExprNode.QuoteLet { slot: e, ty: t, value: e, body: e }, 50u8),
-        (std.meta.ExprNode.Unit, 51u8),
-        (std.meta.ExprNode.Bool { value: false }, 52u8),
-        (std.meta.ExprNode.Int { value: 0 }, 53u8),
-        (std.meta.ExprNode.Uint { value: 0 }, 54u8),
-        (std.meta.ExprNode.LitU64 { value: 0 }, 55u8),
-        (std.meta.ExprNode.LitI64 { value: 0 }, 56u8),
-        (std.meta.ExprNode.Str { value: "" }, 57u8),
-        (std.meta.ExprNode.Param { index: 0 }, 58u8),
-        (std.meta.ExprNode.Buffer { op: std.meta.BufOp.New, elem: t, args: [] }, 59u8),
-        (std.meta.ExprNode.Provide { services: [], body: e }, 60u8),
+        (std.meta.ExprNode.Quoted { expr: e, site: "" }, 49u8),
+        (std.meta.ExprNode.QuoteRead { slot: e }, 50u8),
+        (std.meta.ExprNode.QuoteLet { slot: e, ty: t, value: e, body: e }, 51u8),
+        (std.meta.ExprNode.Unit, 52u8),
+        (std.meta.ExprNode.Bool { value: false }, 53u8),
+        (std.meta.ExprNode.Int { value: 0 }, 54u8),
+        (std.meta.ExprNode.Uint { value: 0 }, 55u8),
+        (std.meta.ExprNode.LitU64 { value: 0 }, 56u8),
+        (std.meta.ExprNode.LitI64 { value: 0 }, 57u8),
+        (std.meta.ExprNode.Str { value: "" }, 58u8),
+        (std.meta.ExprNode.Param { index: 0 }, 59u8),
+        (std.meta.ExprNode.Buffer { op: std.meta.BufOp.New, elem: t, args: [] }, 60u8),
+        (std.meta.ExprNode.Provide { services: [], body: e }, 61u8),
     ]
 }
 
@@ -449,11 +449,12 @@ test "resolve seal expr tag assigns unique tags to all expr node variants" {
         (std.meta.ExprNode.Errdefer { action: e, body: e }, 43u8),
         (std.meta.ExprNode.Move { value: e }, 44u8),
         (std.meta.ExprNode.WithTimeout { duration_ty: d, timeout_ty: d, wait_fn: d, duration: e, body: e }, 47u8),
+        (std.meta.ExprNode.Handle { effect: d, body: e, arms: [], ret: .None }, 48u8),
     ]
     let extra = seal_tag_formerly_wildcard_samples()
     assert extra.len() == 13
     samples.append_move(move extra)
-    assert samples.len() == 60
+    assert samples.len() == 61
     let seen: [bool; 256] = [false; 256]
     for sample in samples {
         let tag = seal_expr_tag(sample.0)

@@ -521,7 +521,8 @@ priv fn sn_type_kind_word(kind: blood.DefKind) -> str {
         blood.DefKind.Struct { .. } => "struct"
         blood.DefKind.Enum { .. } => "enum"
         blood.DefKind.Trait { .. } => "trait"
-        blood.DefKind.Service { .. } => "service"
+        blood.DefKind.Service { mode: blood.ServiceMode.Ordinary, .. } => "service"
+        blood.DefKind.Service { .. } => "effect"
         blood.DefKind.Refined { .. } => "type"
         _ => ""
     }

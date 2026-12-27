@@ -30,6 +30,11 @@ pub const OPS_WITH_PRIV: u64 = 4294967292
 /// Omitted when empty so existing bytes and hashes stay unchanged. Chosen disjoint from all
 /// `SERVICE_*`, `LAYER_*`, `TRAIT_*`, and `OPS_*` markers (notably `SERVICE_SHAREABLE` = 4294967291).
 pub const OPS_WITH_PARAM_ATTRS: u64 = 4294967282
+/// Opens a control effect's mode byte right after `SERVICE_SHAREABLE`'s slot, in the interface
+/// zone: `1` for `effect` (`ServiceMode.OneShot`), `2` for `multishot effect`
+/// (`ServiceMode.MultiShot`). An ordinary `service` writes no marker, so its bytes stay put.
+/// Disjoint from every `SERVICE_*`, `LAYER_*`, `TRAIT_*` and `OPS_*` marker and above `OPS_MAX`.
+pub const SERVICE_CONTROL: u64 = 4294967281
 pub const OPS_MAX: u64 = 16777215
 
 /// Shared `SERVICE_BODIES` ordinal-list reader for Service and Trait decoding.
@@ -65,6 +70,8 @@ priv fn read_defaults(bs: [u8], mut r: Reader, mut d: blood.Def, ops: Vec<blood.
 priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>) -> (blood.DefKind, u64) fails { Unsupported, Malformed } {
     let origin = read_origin(bs, mut r)?
     let shareable = peek_marker(bs, mut r, SERVICE_SHAREABLE)?
+    let mode = read_service_mode(bs, mut r)?
+    if shareable && mode.is_control() { fail Malformed { at: r.at - 1 } }
     let ops = read_sigs(bs, mut r, mut d, SigKind.Service)?
     let attrs = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_ATTRS)? {
         let at = r.at
@@ -81,7 +88,28 @@ priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: 
     let defaults = read_defaults(bs, mut r, mut d, ops, ordinals)?
     let default_layer: Option<std.meta.Def> = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_DEFAULT_LAYER)? { Option.Some { value: read_not_self(bs, mut r, mut d)? } } else { Option.None }
     r.in_iface = true
-    (blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs }, iface_end)
+    if mode.is_control() && default_layer is .Some { fail Malformed { at: r.at } }
+    (blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode }, iface_end)
+}
+
+/// A service's mode: `Ordinary` unless `SERVICE_CONTROL` and its mode byte follow.
+priv fn read_service_mode(bs: [u8], mut r: Reader) -> blood.ServiceMode fails { Malformed } {
+    if !peek_marker(bs, mut r, SERVICE_CONTROL)? { return .Ordinary }
+    let at = r.at
+    match read_le(bs, mut r, 1)? {
+        1 => .OneShot
+        2 => .MultiShot
+        _ => fail Malformed { at }
+    }
+}
+
+/// The bytes `read_service_mode` reads back: nothing for `Ordinary`.
+priv fn put_service_mode(mut out: Vec<u8>, mode: blood.ServiceMode) {
+    match mode {
+        .Ordinary => ()
+        .OneShot => { put_le(mut out, SERVICE_CONTROL, 4); out.push(1) }
+        .MultiShot => { put_le(mut out, SERVICE_CONTROL, 4); out.push(2) }
+    }
 }
 
 pub fn read_table_item(kind: DefTag, bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>) -> blood.DefKind fails { Unsupported, Malformed } {
@@ -239,10 +267,12 @@ priv fn put_defaults(mut out: Vec<u8>, d: blood.Def, ops: Vec<blood.DefOpSig>, d
 
 pub fn put_table_item(d: blood.Def, mut out: Vec<u8>) fails { Unsupported, Malformed } {
     match d.kind {
-        blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs } => {
+        blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode } => {
+            if mode.is_control() && (shareable || default_layer is .Some) { fail Malformed { at: out.len() } }
             out.push(def_tag_byte(DefTag.Service))
             put_origin(mut out, origin)
             if shareable { put_le(mut out, SERVICE_SHAREABLE, 4) }
+            put_service_mode(mut out, mode)
             put_sigs(d, ops, mut out, SigKind.Service)?
             if attrs.len() != 0 { put_le(mut out, SERVICE_ATTRS, 4); put_attrs(d, attrs, mut out)? }
             put_defaults(mut out, d, ops, defaults, SigKind.Service)?

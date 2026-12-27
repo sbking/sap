@@ -109,7 +109,8 @@ fn atomic_surface(t: blood.Surface, id: blood.SurfaceExprId, whole: str) -> bool
         | blood.SurfaceExprKind.Try { .. } | blood.SurfaceExprKind.For { .. } | blood.SurfaceExprKind.TailLoop { .. } | blood.SurfaceExprKind.While { .. }
         | blood.SurfaceExprKind.Recur { .. } | blood.SurfaceExprKind.Break { .. } | blood.SurfaceExprKind.Assert { .. } | blood.SurfaceExprKind.Defer { .. }
         | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. } | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. }
-        | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } => false
+        | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. }
+        | blood.SurfaceExprKind.Handle { .. } => false
     }
 }
 
@@ -291,7 +292,7 @@ fn Template.parse(text: str, p: Pattern) -> Template fails { PatFault } {
             | blood.SurfaceExprKind.For { .. } | blood.SurfaceExprKind.TailLoop { .. } | blood.SurfaceExprKind.While { .. } | blood.SurfaceExprKind.Recur { .. }
             | blood.SurfaceExprKind.Break { .. } | blood.SurfaceExprKind.Assert { .. } | blood.SurfaceExprKind.Defer { .. } | blood.SurfaceExprKind.Scope { .. }
             | blood.SurfaceExprKind.All { .. } | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. }
-            | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } => continue
+            | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } | blood.SurfaceExprKind.Handle { .. } => continue
         }
         let .Hole { name: hole_nm, .. } = fill else { continue }
         let name = hole_nm.clone()

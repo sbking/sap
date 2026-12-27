@@ -1245,8 +1245,8 @@ priv fn qv2_private(move form: blood.ingest.SlotForm, d: ImportDecl) -> blood.in
     let draft = blood.ingest.hydrate_slot_draft(move form, d.binding.targets)
         ?? fail ImportFault.Malformed("invalid private declaration ${d.name.label}")
     draft.def.kind = match move draft.def.kind {
-        .Service { ops, shareable, default_layer, defaults, attrs, .. } =>
-            .Service { origin, ops, shareable, default_layer, defaults, attrs }
+        .Service { ops, shareable, default_layer, defaults, attrs, mode, .. } =>
+            .Service { origin, ops, shareable, default_layer, defaults, attrs, mode }
         .Trait { type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults, .. } =>
             .Trait { origin, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults }
         _ => fail ImportFault.Malformed("invalid nominal tag for ${d.name.label}")

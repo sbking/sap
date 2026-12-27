@@ -172,11 +172,11 @@
       ]
     },
     "storage-type": {
-      "match": "\\b(fn|struct|enum|trait|impl|service|layer|bundle|type|test|prop|namespace)\\b",
+      "match": "\\b(fn|struct|enum|trait|impl|service|effect|layer|bundle|type|test|prop|namespace)\\b",
       "name": "storage.type.blood"
     },
     "storage-modifier": {
-      "match": "\\b(pub|priv|mut|move|view|linear|shareable|extern|default|dyn)\\b",
+      "match": "\\b(pub|priv|mut|move|view|linear|multishot|shareable|extern|default|dyn)\\b",
       "name": "storage.modifier.blood"
     },
     "condition-head": {
@@ -218,11 +218,11 @@
       "name": "keyword.control.blood"
     },
     "keyword-concurrency": {
-      "match": "(?<![.#$])\\b(?:(scope)(?=\\s*(?:\\{|\\(\\s*max_concurrency\\s*=))|(with_timeout)(?=\\s*\\()|(fork|all|race_ok|race)(?=\\s*\\{))",
+      "match": "(?<![.#$])\\b(?:(scope)(?=\\s*(?:\\{|\\(\\s*max_concurrency\\s*=))|(with_timeout)(?=\\s*\\()|(fork|all|race_ok|race|handle)(?=\\s*\\{))",
       "name": "keyword.control.blood"
     },
     "keyword-other": {
-      "match": "\\b(let|const|requires|ensures|needs|fails|where|from|is|assert|fail|quote)\\b",
+      "match": "\\b(let|const|requires|ensures|needs|fails|where|from|is|with|assert|fail|quote)\\b",
       "name": "keyword.other.blood"
     },
     "constant-language": {

@@ -157,7 +157,7 @@ priv fn call_mut_non_place(env: Env, s: State, arg: std.meta.Expr, val: u32) -> 
             .Field { base, .. } | .Index { base, .. } => continue(base, false, steps + 1)
             .Block | .If | .Match | .TailLoop | .For | .FailValue | .Try | .Propagate
             | .ProvideItems | .Provide | .WithTimeout | .Scope | .All | .Race | .Region
-            | .Let | .Defer | .Errdefer | .Destructure => break true
+            | .Let | .Defer | .Errdefer | .Destructure | .Handle => break true
             .Local | .Param | .Def
             | .Recur | .Break | .Fail | .Return
             | .Lit | .Unit | .Bool | .Int | .Uint | .LitU64 | .LitI64 | .Str

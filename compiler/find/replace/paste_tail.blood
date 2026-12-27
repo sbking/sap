@@ -99,7 +99,7 @@ priv fn tok_expr_head_tail_end(tok: blood.Tok) -> TailEnd {
             blood.ExprHead.Scope | blood.ExprHead.WithTimeout => TailEnd.ScopeName
             blood.ExprHead.Provide => TailEnd.ProvideName
             blood.ExprHead.All | blood.ExprHead.Race | blood.ExprHead.RaceOk
-            | blood.ExprHead.Fork | blood.ExprHead.Quote => TailEnd.BraceExprHead
+            | blood.ExprHead.Fork | blood.ExprHead.Quote | blood.ExprHead.Handle => TailEnd.BraceExprHead
         }
         _ => TailEnd.Plain
     }
@@ -232,7 +232,8 @@ priv fn surface_tail_kind(t: blood.Surface, id: blood.SurfaceExprId, whole: str)
             | blood.SurfaceExprKind.Try { .. }
             | blood.SurfaceExprKind.TailLoop { .. }
             | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. }
-            | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. } => break
+            | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. }
+            | blood.SurfaceExprKind.Handle { .. } => break
         }
     }
     SurfaceTail { greedy, end, open_header }
@@ -424,6 +425,7 @@ priv fn needs_outer_parens_at(code: str, ctx: OuterCtx, gates: OuterGates, can_c
         | blood.SurfaceExprKind.Break { .. } | blood.SurfaceExprKind.Assert { .. } | blood.SurfaceExprKind.Defer { .. }
         | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. } | blood.SurfaceExprKind.Race { .. }
         | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. }
+        | blood.SurfaceExprKind.Handle { .. }
         | blood.SurfaceExprKind.Lit { .. } | blood.SurfaceExprKind.Format { .. } | blood.SurfaceExprKind.TaggedFormat { .. } | blood.SurfaceExprKind.Path { .. }
         | blood.SurfaceExprKind.Pinned { .. } | blood.SurfaceExprKind.Field { .. } | blood.SurfaceExprKind.Index { .. }
         | blood.SurfaceExprKind.ByteSlice { .. } | blood.SurfaceExprKind.Applied { .. } | blood.SurfaceExprKind.Splice { .. }

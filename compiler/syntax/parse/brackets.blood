@@ -67,7 +67,7 @@ priv fn LineCursor.advance_to(mut cur: LineCursor, src: str, at: u32) -> (u64, u
 priv fn is_item_head_tok(t: LexToken) -> bool {
     match t.kind {
         .Keyword { k: .Fn | .Struct | .Enum | .Const | .Test | .Namespace } => true
-        .Context { k: .Trait | .Impl | .Service | .Layer | .Bundle | .Type | .Prop | .Extern | .Shareable } => true
+        .Context { k: .Trait | .Impl | .Service | .Effect | .Multishot | .Layer | .Bundle | .Type | .Prop | .Extern | .Shareable } => true
         _ => false
     }
 }

@@ -46,6 +46,10 @@ pub enum ExprHead {
     @blood.Tokens(spell: "quote") Quote
     @blood.Tokens(spell: "race_ok") RaceOk
     @blood.Tokens(spell: "with_timeout") WithTimeout
+    /// `handle { body } with Effect { op(a, k) => .., return(x) => .. }`: an expression head only
+    /// when its brace block is followed on the same line by `with`, so `fn handle` and a local
+    /// named `handle` keep working everywhere else.
+    @blood.Tokens(spell: "handle") Handle
 }
 
 @derive(Eq, blood.Tokens, Copy)
@@ -85,6 +89,12 @@ pub enum ContextWord {
     @blood.Tokens(spell: "shareable") Shareable
     @blood.Tokens(spell: "pub") Pub
     @blood.Tokens(spell: "prop") Prop
+    /// `effect S { .. }` and `multishot effect S { .. }` declare control effects; both words are
+    /// item heads only at the start of a declaration and ordinary names everywhere else.
+    @blood.Tokens(spell: "effect") Effect
+    @blood.Tokens(spell: "multishot") Multishot
+    /// The `with` between a `handle` block and the effect it handles.
+    @blood.Tokens(spell: "with") With
 }
 
 @derive(Eq, blood.Tokens, Copy)

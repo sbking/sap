@@ -438,6 +438,12 @@ priv fn try_body_reaches(d: blood.Def, root: std.meta.Expr, target: u64) -> bool
                 work.push(body.id)
                 if else_body is .Some(eb) { work.push(eb.id) }
             }
+            // A `fail` in the handled body or a clause leaves through the `handle`, in this frame.
+            std.meta.ExprNode.Handle { body, arms, ret, .. } => {
+                work.push(body.id)
+                for arm in arms { work.push(arm.body.id) }
+                if ret is .Some(r) { work.push(r.body.id) }
+            }
             std.meta.ExprNode.FailValue { on_fail, .. } => {
                 if on_fail is std.meta.OnFail.Default { fallback } { work.push(fallback.id) }
             }

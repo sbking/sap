@@ -1,0 +1,59 @@
+/// Resolve regressions for control effects: `effect` items keep their mode and refuse what an
+/// effect has no meaning for, and `handle` binds its clause binders where the codec numbers them.
+namespace blood.resolve;
+
+/// The one `UnsupportedType` refusal's words for `src`, or what happened instead.
+priv fn effect_refusal(src: str) -> str {
+    try { let _ = spec_resolve(src, spec_names(["t.L", "t.S", "t.X"]))?; "accepted" } catch {
+        blood.Rejected { diags } => if diags.len() == 1 && diags[0].code is blood.Code.UnsupportedType {
+            match diags[0].args[0].clone() { blood.DiagArg.Word { text } => text, _ => "no word" }
+        } else { "another rejection" }
+        blood.Unsupported {} => "unsupported"
+    }
+}
+
+test "effect items resolve with their service mode" {
+    let once = spec_resolve("namespace t; effect Yield { fn yield(v: u64) }", spec_names([]))?
+    assert once.def.kind is blood.DefKind.Service { mode: blood.ServiceMode.OneShot, ops, .. } && ops.len() == 1
+    let many = spec_resolve("namespace t; multishot effect Choice { fn choose() -> bool }", spec_names([]))?
+    assert many.def.kind is blood.DefKind.Service { mode: blood.ServiceMode.MultiShot, .. }
+    let plain = spec_resolve("namespace t; service Log { fn line(s: str) }", spec_names([]))?
+    assert plain.def.kind is blood.DefKind.Service { mode: blood.ServiceMode.Ordinary, .. }
+}
+
+test "effect items refuse a default layer, default bodies, generic ops, op needs and fails, and view returns" {
+    assert effect_refusal("namespace t; effect E default L { fn f() }").contains("has no `default` layer")
+    assert effect_refusal("namespace t; effect E { fn f() -> u64 { 1 } }").contains("has no default body")
+    assert effect_refusal("namespace t; effect E { fn f<T>(x: T) }").contains("cannot be generic")
+    assert effect_refusal("namespace t; effect E { fn f() needs { S } }").contains("cannot declare `needs`")
+    assert effect_refusal("namespace t; effect E { fn f() fails { X } }").contains("cannot declare `fails`")
+    assert effect_refusal("namespace t; effect E { fn f() -> view str }").contains("cannot return a borrowed `view`")
+    assert effect_refusal("namespace t; service E default L { fn f() }") == "accepted"
+}
+
+test "handle binds clause binders at the codec's levels and calls std.effect.resume" {
+    let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with E { op(a, k) => resume(k, a), return(x) => x } }"
+    let d = spec_resolve(src, spec_names(["t.E", "std.effect.resume"]))?.def
+    let found = for n in d.exprs {
+        if n is std.meta.ExprNode.Handle { arms, ret, .. } {
+            break arms.len() == 1 && arms[0].op == "op" && arms[0].binders == ["v1", "v2"]
+                && ret is Option.Some(r) && r.binder == "v1"
+        }
+    } else { false }
+    assert found
+    let names_effect = for s in d.slots { if s.target == spec_hash(1) { break true } } else { false }
+    let calls_resume = for s in d.slots { if s.target == spec_hash(2) { break true } } else { false }
+    assert names_effect && calls_resume
+}
+
+test "resume is a plain name outside a handler clause and a local shadows it inside one" {
+    let outside = try { let _ = spec_resolve("namespace t; fn f(k: u64) -> u64 { resume(k, 1) }", spec_names(["std.effect.resume"]))?; false } catch {
+        blood.Rejected => true
+        blood.Unsupported => false
+    }
+    assert outside
+    let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with E { op(resume) => resume, return(x) => x } }"
+    let d = spec_resolve(src, spec_names(["t.E", "std.effect.resume"]))?.def
+    let calls_resume = for s in d.slots { if s.target == spec_hash(2) { break true } } else { false }
+    assert !calls_resume
+}

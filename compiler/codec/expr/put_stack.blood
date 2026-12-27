@@ -30,6 +30,7 @@ priv enum ExprPutWork {
     FailOnFail { parent: u64, scope: ExprScope }
     QuoteTree { tree: std.meta.QuoteTree, scope: ExprScope, levels: u64 }
     QuoteName { qname: std.meta.QuoteName, scope: ExprScope }
+    HandleArms { parent: u64, next: u64, scope: ExprScope }
 }
 
 @inline
@@ -310,6 +311,12 @@ priv fn put_compound_expr(d: blood.Def, id: u64, ns: ExprScope, mut out: Vec<u8>
             work.push(ExprPutWork.Expr { id: body.id, scope: ns })
             Option.Some { value: (duration.id, ns) }
         }
+        std.meta.ExprNode.Handle { effect, body, .. } => {
+            out.push(EXPR_TAG_HANDLE)
+            put_ref_use(d, effect, false, mut out)?
+            work.push(ExprPutWork.HandleArms { parent: id, next: 0, scope: ns })
+            Option.Some { value: (body.id, ns) }
+        }
         _ => fail Unsupported { what: "expression" }
     }
 }
@@ -575,12 +582,44 @@ priv fn put_work_step(d: blood.Def, move task: ExprPutWork, mut out: Vec<u8>, mu
             put_quote_tree_step(move tree, scope, levels, mut out, mut work)?
             Option.None
         }
+        ExprPutWork.HandleArms { parent, next, scope } => put_handle_step(d, parent, next, scope, mut out, mut work)?,
         ExprPutWork.QuoteName { qname, scope } => match qname {
             std.meta.QuoteName.Ident { name } => {
                 out.push(0); member_put_ident(mut out, name)?
                 Option.None
             }
             std.meta.QuoteName.Splice { expr } => { out.push(1); Option.Some { value: (expr.id, scope) } }
+        }
+    }
+}
+
+/// The `handle` clause at `next` (writing the clause count first): its operation name, binder
+/// count and body over fresh levels, each binder the canonical level its position names; past the
+/// last clause, the `return` flag and the `return` body over one fresh level.
+priv fn put_handle_step(d: blood.Def, parent: u64, next: u64, scope: ExprScope, mut out: Vec<u8>, mut work: Vec<ExprPutWork>) -> Option<(u64, ExprScope)> fails { Unsupported, Malformed } {
+    let std.meta.ExprNode.Handle { arms, ret, .. } = d.exprs[parent] else { fail Malformed { at: out.len() } }
+    if next == 0 { nominal_put_count(mut out, arms.len())? }
+    if next < arms.len() {
+        let arm = arms[next]
+        member_put_ident(mut out, arm.op)?
+        let n = arm.binders.len()
+        nominal_put_count(mut out, n)?
+        for i in 0..n {
+            if !is_local_name(arm.binders[i], scope.locals + i) { fail Unsupported { what: "unsynthesized local binder" } }
+        }
+        work.push(ExprPutWork.HandleArms { parent, next: next + 1, scope })
+        let ns = scope
+        ns.locals = scope.locals + n
+        return Option.Some { value: (arm.body.id, ns) }
+    }
+    match ret {
+        Option.None => { put_flag(mut out, false); Option.None }
+        Option.Some { value: r } => {
+            put_flag(mut out, true)
+            if !is_local_name(r.binder, scope.locals) { fail Unsupported { what: "unsynthesized local binder" } }
+            let ns = scope
+            ns.locals = scope.locals + 1
+            Option.Some { value: (r.body.id, ns) }
         }
     }
 }

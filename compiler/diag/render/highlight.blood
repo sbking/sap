@@ -303,7 +303,8 @@ pub fn role_for_expr_head(k: blood.ExprHead) -> Role {
     match k {
         blood.ExprHead.Fail
         | blood.ExprHead.Try
-        | blood.ExprHead.Provide => Role.Fx
+        | blood.ExprHead.Provide
+        | blood.ExprHead.Handle => Role.Fx
         blood.ExprHead.Assert
         | blood.ExprHead.Scope
         | blood.ExprHead.Fork
@@ -334,7 +335,10 @@ pub fn role_for_context_word(k: blood.ContextWord) -> Role {
         | blood.ContextWord.Catch
         | blood.ContextWord.Service
         | blood.ContextWord.Layer
-        | blood.ContextWord.Bundle => Role.Fx
+        | blood.ContextWord.Bundle
+        | blood.ContextWord.Effect
+        | blood.ContextWord.Multishot
+        | blood.ContextWord.With => Role.Fx
         blood.ContextWord.Is
         | blood.ContextWord.As
         | blood.ContextWord.In

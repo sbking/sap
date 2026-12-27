@@ -591,6 +591,26 @@ priv fn pres_step_expr(d: Def, cur: std.meta.Expr, next: u64, depth: u64, mut s:
             if !s.cut && on_fail is std.meta.OnFail.Default { fallback } { s.pending.push(PresStep.Expr { expr: fallback }) }
         }
         std.meta.ExprNode.Quote { quote } => pres_walk_quote_tree(d, quote.tree, next, mut s)
+        std.meta.ExprNode.Handle { body, arms, ret, .. } => {
+            // Resolve binds each clause's binders, then its body, clause by clause and `return`
+            // last; one flat binder list per `handle`, scoped to each clause body.
+            pres_walk_expr(d, body, next, mut s)
+            let ids: Vec<Option<u32>> = []
+            for arm in arms {
+                if s.cut || !pres_charge(mut s, arm.binders.len()) { break }
+                let mark = s.scope.len()
+                for b in arm.binders { if s.cut { break }; ids.push(pres_bind(mut s, b)) }
+                if !s.cut { pres_walk_expr(d, arm.body, next, mut s) }
+                pres_truncate(mut s, mark)
+            }
+            if !s.cut && ret is Option.Some(r) {
+                let mark = s.scope.len()
+                ids.push(pres_bind(mut s, r.binder))
+                if !s.cut { pres_walk_expr(d, r.body, next, mut s) }
+                pres_truncate(mut s, mark)
+            }
+            if !(s.target is .Debug) && ids.len() > 0 { s.out.expr_binders.insert(cur.id, ids) }
+        }
         _ => ()
     }
 }

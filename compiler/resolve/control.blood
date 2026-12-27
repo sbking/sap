@@ -139,6 +139,28 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
             fill_expr(mut c, id, std.meta.ExprNode.WithTimeout { duration_ty, timeout_ty, wait_fn, duration: dur, body: bd })
             id
         }
+        blood.SurfaceExprKind.Handle { effect, body, arms, ret } => {
+            let n = arms.len()
+            let has_ret = ret is .Some
+            let id = reserve_expr(mut c)
+            let handled = control_handled_effect(mut c, effect)?
+            let bd = expr(mut c, scope, body)?
+            let out: Vec<std.meta.HandleArm> = Vec.with_capacity<std.meta.HandleArm>(n)
+            let clause = scope
+            clause.in_handler = true
+            for i in 0..n {
+                let arm = control_handle_arm(c.s, idx, i)?
+                let (binders, inner) = control_handle_binders(mut c, clause, arm.binders)?
+                out.push(std.meta.HandleArm { op: arm.name.clone(), binders, body: expr(mut c, inner, arm.body)? })
+            }
+            let handled_ret: Option<std.meta.HandleReturn> = if has_ret {
+                let arm = control_handle_arm(c.s, idx, n)?
+                let (binders, inner) = control_handle_binders(mut c, scope, arm.binders)?
+                .Some(std.meta.HandleReturn { binder: binders[0].clone(), body: expr(mut c, inner, arm.body)? })
+            } else { .None }
+            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled, body: bd, arms: out, ret: handled_ret })
+            id
+        }
         blood.SurfaceExprKind.List { items } => {
             let n = items.len()
             if n == 0 {
@@ -241,6 +263,42 @@ priv fn control_init_span(s: blood.Surface, init: blood.SurfaceInit) -> blood.Te
     }
 }
 
+/// The effect a `handle .. with Effect` names, looked up as a written definition path. An effect
+/// takes no type arguments; whether the path names an `effect` at all is the checker's to say.
+priv fn control_handled_effect(mut c: Ctx, effect: blood.SurfaceTyId) -> std.meta.Def fails { blood.Rejected, blood.Unsupported } {
+    let bound = item_bound(mut c, effect)?
+    if bound.args.len() != 0 {
+        let at = if effect.index() < c.s.types.len() { c.s.types[effect.index()].span } else { ZERO_SPAN }
+        fail word_reject(blood.Code.TypeArgument, at, "the effect a `handle` names takes no type arguments")
+    }
+    bound.target
+}
+
+/// Clause `i` of the `handle` at surface expression `idx`; `i == arms.len()` is its `return`.
+priv fn control_handle_arm(s: blood.Surface, idx: u64, i: u64) -> blood.SurfaceHandleArm fails { blood.Unsupported } {
+    if idx < s.exprs.len() && s.exprs[idx].kind is blood.SurfaceExprKind.Handle { arms, ret, .. } {
+        if i < arms.len() { return arms[i].clone() }
+        if i == arms.len() && ret is .Some(r) { return r.clone() }
+    }
+    fail gap(ZERO_SPAN, blood.Feature.Construct { what: blood.Construct.Malformed })
+}
+
+/// A clause's binders bound in written order on top of `scope`, as the codec numbers them: the
+/// canonical level names and the scope the clause body resolves in. A repeated name is refused;
+/// `_` binds nothing nameable and may repeat.
+priv fn control_handle_binders(mut c: Ctx, scope: Scope, binders: Vec<blood.SurfaceHandleBinder>) -> (Vec<str>, Scope) fails { blood.Rejected } {
+    if control_find_dup_name<blood.SurfaceHandleBinder>(binders) is Option.Some((i, prev)) {
+        fail dup_reject_at(binders[i].span, binders[prev].span, binders[i].name)
+    }
+    let inner = scope
+    let names: Vec<str> = Vec.with_capacity<str>(binders.len())
+    for b in binders {
+        names.push(level_name(inner.depth))
+        bind_named(mut c, mut inner, b.name)
+    }
+    (names, inner)
+}
+
 priv trait ControlNamed {
     fn control_name(x: Self) -> view str from x
 }
@@ -250,6 +308,10 @@ impl ControlNamed for blood.SurfaceInit {
 }
 
 impl ControlNamed for blood.SurfaceClosureParam {
+    fn control_name(x: Self) -> view str { x.name }
+}
+
+impl ControlNamed for blood.SurfaceHandleBinder {
     fn control_name(x: Self) -> view str { x.name }
 }
 

@@ -273,6 +273,11 @@ priv fn expr_call_path(mut c: Ctx, scope: Scope, id: std.meta.Expr, span: blood.
     if cname == "dbg" && tw.len() == 0 && call_args_len(args) == 1 && !dbg_shadowed(mut c, scope, span) {
         return dbg_node(mut c, scope, ExprSite { id, at: span }, args)?
     }
+    if scope.in_handler && (cname == "resume" || cname == "abort") && !bare_name_shadowed(mut c, scope, cname, span) {
+        let h = std_binding(c, "effect.$cname") ?? fail unbound(span, "std.effect.$cname")
+        let callee = def_ref(mut c, h)
+        return finish_direct_call(mut c, scope, id, span, callee, "", cname, tw, args)?
+    }
     let m = lookup_one_mut(mut c, Scope {}, cname, span, LookupSite.Item, LookupHint.Suggest)?
     let callee = meaning_ref_with(mut c, m, span, ref_at, 1u16, .Some(id.id.to_u32()))?
     finish_direct_call(mut c, scope, id, span, callee, "", cname, tw, args)?
@@ -342,13 +347,20 @@ priv fn dbg_node(mut c: Ctx, scope: Scope, site: ExprSite, args: CallArgs) -> st
 /// `Scope {}` skips the local lookup above, and `LookupHint.Quiet` returns a single-word
 /// `UnboundName("dbg")` only when nothing binds `dbg`.
 priv fn dbg_shadowed(mut c: Ctx, scope: Scope, at: blood.TextSpan) -> bool {
-    if level_of(c, scope, "dbg") is Option.Some { .. } { return true }
+    bare_name_shadowed(mut c, scope, "dbg", at)
+}
+
+/// Whether a parameter, local or definition in scope binds the bare `name`, so a built-in
+/// fallback for it must not fire: `dbg(x)` everywhere, and `resume(k, v)` / `abort(k)` inside a
+/// `handle` operation clause, which otherwise mean `std.effect.resume` / `std.effect.abort`.
+priv fn bare_name_shadowed(mut c: Ctx, scope: Scope, name: str, at: blood.TextSpan) -> bool {
+    if level_of(c, scope, name) is Option.Some { .. } { return true }
     try {
-        let _ = lookup_one_mut(mut c, Scope {}, "dbg", at, LookupSite.Item, LookupHint.Quiet)?
+        let _ = lookup_one_mut(mut c, Scope {}, name, at, LookupSite.Item, LookupHint.Quiet)?
         true
     } catch {
         blood.Rejected { diags } => !(diags.len() == 1 && diags[0].code is blood.Code.UnboundName
-            && diags[0].args.len() == 1 && diags[0].args[0] is blood.DiagArg.Word { text } && text == "dbg")
+            && diags[0].args.len() == 1 && diags[0].args[0] is blood.DiagArg.Word { text } && text == name)
     }
 }
 

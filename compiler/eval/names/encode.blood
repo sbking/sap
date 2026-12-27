@@ -647,6 +647,7 @@ priv fn encode_step_expr(d: blood.Def, rest: [u8], mut w: NamesEncoder, mut wk: 
         | std.meta.ExprNode.Str { .. }
         | std.meta.ExprNode.Buffer { .. }
         | std.meta.ExprNode.Provide { .. } => fail Gap { what: "names: expression not in canonical codec" }
+        std.meta.ExprNode.Handle { .. } => fail Gap { what: "names: a `handle` expression is not evaluated at compile time" }
     }
 }
 

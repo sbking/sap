@@ -926,6 +926,22 @@ priv fn k2_walk_binds(d: blood.Def, open_flags: Vec<u8>, e: std.meta.Expr, op_id
             k2_walk_binds(d, open_flags, body, op_idx, mut stack, mut local_binds, mut expr_ops, next)
         }
         .Quote { quote } => k2_walk_quote_tree(d, open_flags, quote.tree, op_idx, mut stack, mut local_binds, mut expr_ops, next)
+        .Handle { body, arms, ret, .. } => {
+            // Clause binders carry no written type, so their companions stay opaque.
+            k2_walk_binds(d, open_flags, body, op_idx, mut stack, mut local_binds, mut expr_ops, next)
+            for arm in arms {
+                let mark = stack.len()
+                for b in arm.binders { stack.push((b.clone(), .Opaque)) }
+                k2_walk_binds(d, open_flags, arm.body, op_idx, mut stack, mut local_binds, mut expr_ops, next)
+                stack.truncate(mark)
+            }
+            if ret is .Some(r) {
+                let mark = stack.len()
+                stack.push((r.binder.clone(), .Opaque))
+                k2_walk_binds(d, open_flags, r.body, op_idx, mut stack, mut local_binds, mut expr_ops, next)
+                stack.truncate(mark)
+            }
+        }
         .Lit { .. } | .Def { .. } | .Hole { .. } | .Unit | .Bool { .. }
         | .Int { .. } | .Uint { .. } | .LitU64 { .. } | .LitI64 { .. } | .Str { .. } | .Param { .. } => ()
     }

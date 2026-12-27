@@ -1,0 +1,72 @@
+/// Parser regressions for control effects: `effect` and `multishot effect` items, the
+/// `handle { .. } with Effect { .. }` expression, and the plain names `handle`, `effect`, `with`,
+/// `resume` and `abort` keep everywhere else.
+namespace blood
+
+test "effect items parse as one-shot and multishot control services" {
+    let t = item_fixture("pub effect Yield { fn yield(v: u64) }\npub multishot effect Choice { fn choose() -> bool }\nservice Log { fn line(s: str) }")?
+    assert t.items.len() == 3
+    assert t.items[0].name == "Yield" && t.items[1].name == "Choice" && t.items[2].name == "Log"
+    assert match t.items[0].kind { SurfaceItemKind.Service { mode, members, .. } => mode is ServiceMode.OneShot && members.len() == 1, _ => false }
+    assert match t.items[1].kind { SurfaceItemKind.Service { mode, .. } => mode is ServiceMode.MultiShot, _ => false }
+    assert match t.items[2].kind { SurfaceItemKind.Service { mode, .. } => mode is ServiceMode.Ordinary, _ => false }
+    assert item_accepted("pub effect Yield {}")
+}
+
+test "multishot prefixes only an effect item" {
+    assert parse_refused_saying("multishot service S {}", 10, "expected `effect` after `multishot`: a multi-shot control effect is `multishot effect Name { .. }`")?
+}
+
+test "handle parses its body, effect path, op clauses and one return clause" {
+    let t = item_fixture("fn f() -> u64 { handle { g() } with Gen { yield(v, k) => resume(k, v + 1), stop(_) => 0, return(x) => x } }")?
+    let found = for e in t.exprs {
+        if e.kind is SurfaceExprKind.Handle { arms, ret, effect, .. } {
+            let effect_ok = effect.index() < t.types.len() && t.types[effect.index()].kind is SurfaceTypeKind.Path { name, .. } && name == "Gen"
+            let arms_ok = arms.len() == 2 && arms[0].name == "yield" && arms[0].binders.len() == 2 && arms[0].binders[1].name == "k"
+                && arms[1].name == "stop" && arms[1].binders.len() == 1 && arms[1].binders[0].name == ""
+            let ret_ok = ret is .Some(r) && r.name == "return" && r.binders.len() == 1 && r.binders[0].name == "x"
+            break effect_ok && arms_ok && ret_ok
+        }
+    } else { false }
+    assert found
+    assert item_accepted("fn f() { handle {\n    g()\n} with Gen {\n    yield(v, k) => resume(k, ())\n} }")
+    assert item_accepted("fn f() -> u64 { handle { 1 } with Gen {} }")
+}
+
+test "a handle return clause binds one name and appears once" {
+    assert parse_refused_saying("fn f() -> u64 { handle { 1 } with E { return(a, b) => a } }", 38, "`return(x) => ..` binds exactly one name: the handled body's value")?
+    assert parse_refused_saying("fn f() -> u64 { handle { 1 } with E { return(a) => a, return(b) => b } }", 54, "a `handle` has at most one `return(x) => ..` clause")?
+}
+
+test "handle, effect, with, resume and abort stay plain names outside their forms" {
+    let cases: Vec<str> = [
+        "fn handle(x: u64) -> u64 { x }",
+        "fn f(handle: u64) -> u64 { handle }",
+        "fn f(handle: H) -> u64 { handle(1) }",
+        "fn f(handle: H) -> u64 { handle.with(1) }",
+        "fn f(m: M) -> u64 { m.with(|x: u64| -> u64 { x }) }",
+        "fn f() -> u64 { let resume = 1; let abort = 2; resume + abort }",
+        "fn f(effect: u64) -> u64 { let with = effect; with }",
+        "fn f(handle: u64) -> bool { handle == 1 }",
+        "fn f() -> u64 { handle\n{ 1 } }",
+    ]
+    for src in cases {
+        assert item_accepted(src)
+    }
+    let t = item_fixture("fn f(handle: H) -> u64 { handle(1) }")?
+    let has_handle = for e in t.exprs { if e.kind is SurfaceExprKind.Handle { break true } } else { false }
+    assert !has_handle
+}
+
+/// Red-green: no fixed word started with `h` before `handle`, so the lexer's first-letter gate
+/// (`KW_LOWER_MASK`) never looked it up and `handle { .. } with` parsed as a struct literal.
+test "the lexer reads handle, effect, multishot and with as their token kinds" {
+    let toks = parse_lex_for_parse("handle effect multishot with with_timeout")?
+    assert toks[0].kind is Tok.ExprHead { k: ExprHead.Handle }
+    assert toks[1].kind is Tok.Context { k: ContextWord.Effect }
+    assert toks[2].kind is Tok.Context { k: ContextWord.Multishot }
+    assert toks[3].kind is Tok.Context { k: ContextWord.With }
+    assert toks[4].kind is Tok.ExprHead { k: ExprHead.WithTimeout }
+    let plain = parse_lex_for_parse("handler handles h")?
+    assert plain[0].kind is Tok.Word && plain[1].kind is Tok.Word && plain[2].kind is Tok.Word
+}

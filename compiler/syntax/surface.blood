@@ -127,7 +127,8 @@ pub enum SurfaceItemKind {
     Trait { generics: Vec<SurfaceGeneric>, members: Vec<SurfaceMemberId> }
     /// `default_layer` is the optional `default <Path>` clause: the layer a root builds for this
     /// service when none is provided. It is a type-arena id until resolve names the layer.
-    Service { members: Vec<SurfaceMemberId>, shareable: bool = false, default_layer: Option<SurfaceTyId> = Option<SurfaceTyId>.None }
+    /// `mode` is `OneShot` for `effect S { .. }` and `MultiShot` for `multishot effect S { .. }`.
+    Service { members: Vec<SurfaceMemberId>, shareable: bool = false, default_layer: Option<SurfaceTyId> = Option<SurfaceTyId>.None, mode: ServiceMode = ServiceMode.Ordinary }
     /// `layer Name(params): A, B needs { .. } fails { .. } { .. }`. Members are in source order.
     /// `forward` is the span of a final bare `..`: omitted non-`priv` ops go to the outer provider.
     Layer { params: Vec<SurfaceParam>, services: Vec<SurfaceTyId>, needs_row: Option<Vec<SurfaceTyId>>, fails_row: FailsRow, members: Vec<SurfaceMemberId>, forward: Option<TextSpan> = Option<TextSpan>.None }
@@ -300,7 +301,17 @@ pub enum SurfaceExprKind {
     Errdefer { action: SurfaceExprId, body: SurfaceExprId }
     /// `move value` where no binder position takes the word: the value leaves its place.
     Move { value: SurfaceExprId }
+    /// `handle { body } with Effect { op(a, k) => .., return(x) => .. }`: `effect` is the handled
+    /// effect's written path (a type-arena id), `arms` the operation clauses in written order and
+    /// `ret` the optional `return(x) => ..` clause.
+    Handle { body: SurfaceExprId, effect: SurfaceTyId, arms: Vec<SurfaceHandleArm>, ret: Option<SurfaceHandleArm> }
 }
+/// One clause of a `handle`: `op(a, b, k) => body` names the operation and binds its parameters
+/// then the continuation; `return(x) => body` binds the body's value. `name_span` is the
+/// operation name's (or `return`'s) span.
+pub struct SurfaceHandleArm { pub name: str, pub name_span: TextSpan, pub binders: Vec<SurfaceHandleBinder>, pub body: SurfaceExprId }
+/// A name a `handle` clause binds; `_` parses as `""` and binds nothing.
+pub struct SurfaceHandleBinder { pub name: str, pub span: TextSpan }
 @derive(Copy)
 pub struct SurfaceArg { pub binder: Binder, pub value: SurfaceExprId }
 pub struct SurfaceClosureParam { pub name: str, pub binder: Binder, pub ty: Option<SurfaceTyId>, pub span: TextSpan }

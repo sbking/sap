@@ -1495,3 +1495,24 @@ test "provide rejects non-provider declarations with ServiceWiring and names the
         _ => ?
     }
 }
+
+test "a layer over a control effect is refused because handle discharges an effect" {
+    let u64_t = blood.TyNode.Int { signed: false, bits: 64 }
+    let eff = fx_sig([u64_t.clone()], blood.SigNode.Service {
+        origin: blood.NominalOrigin { a: 92, b: 1 }, foreign: false,
+        ops: [blood.SigOp { name: "next", params: [], ret: blood.Ordinal.of(0), fails: [], symbol: Option.None }],
+        mode: blood.ServiceMode.OneShot,
+    })
+    let draft = blood.resolve.spec_resolve(
+        "namespace t;\nlayer Gen: Yield {\n    fn next() -> u64 { 0u64 }\n}\n",
+        blood.resolve.spec_names(["t.Yield"]),
+    )?
+    let sigs = blood.Sigs { slot: [0], defs: [blood.resolve.spec_hash(1)], sigs: [eff], edges: [[]], names: ["t.Yield"] }
+    let refused = try { let _ = check(draft, sigs)?; false } catch {
+        blood.Rejected { diags } => diags.len() == 1
+            && diags[0].code is blood.Code.LayerServiceMismatch
+            && (match diags[0].args[0].clone() { blood.DiagArg.Word { text } => text.contains("handle {"), _ => false })
+        _ => ?
+    }
+    assert refused
+}

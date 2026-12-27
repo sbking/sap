@@ -271,6 +271,17 @@ priv fn push_expr_children_inner(n: std.meta.ExprNode, limited: bool, mut budget
             }
             ok
         }
+        std.meta.ExprNode.Handle { body, arms, ret, .. } => {
+            let ok = push_expr_id_inner(body, limited, mut budget, mut out)
+            if !ok && limited { return false }
+            for arm: std.meta.HandleArm in arms {
+                if !push_child_checked(arm.body, limited, mut budget, mut out, mut ok) { return false }
+            }
+            if ret is Option.Some { value: r } {
+                if !push_child_checked(r.body, limited, mut budget, mut out, mut ok) { return false }
+            }
+            ok
+        }
     }
 }
 

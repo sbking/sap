@@ -232,14 +232,18 @@ priv fn print_item_with(d: blood.Def, p: blood.Presentation, mut o: Out) fails {
                 }
             }; member_close(mut o) }
         },
-        blood.DefKind.Service { ops, shareable, default_layer, attrs, .. } => {
+        blood.DefKind.Service { ops, shareable, default_layer, attrs, mode, .. } => {
             let is_extern = ops.len() > 0 && ops[0].symbol is Option.Some
             let shared_mask: u8 = if is_extern { service_shared_target_mask(ops) } else { 255u8 }
             if shared_mask != 255u8 { target_mask_attr(mut o, shared_mask, true)? }
             header_attrs(d, p, attrs, mut o)?
             if shareable { put(mut o, "${context_text(blood.ContextWord.Shareable)} ") }
             if is_extern { put(mut o, "${context_text(blood.ContextWord.Extern)} ") }
-            put(mut o, "${context_text(blood.ContextWord.Service)} $name")
+            match mode {
+                blood.ServiceMode.Ordinary => put(mut o, "${context_text(blood.ContextWord.Service)} $name")
+                blood.ServiceMode.OneShot => put(mut o, "${context_text(blood.ContextWord.Effect)} $name")
+                blood.ServiceMode.MultiShot => put(mut o, "${context_text(blood.ContextWord.Multishot)} ${context_text(blood.ContextWord.Effect)} $name")
+            }
             if default_layer is Option.Some(value) { put(mut o, " ${context_text(blood.ContextWord.Default)} "); put(mut o, ref_name(d, p, value)?) }
             item_sigs(d, p, ops, 0, shared_mask, mut o)?
         },

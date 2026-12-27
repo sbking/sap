@@ -624,3 +624,26 @@ test "op parameter attributes round trip behind OPS_WITH_PARAM_ATTRS, leave plai
     let r_de = Reader {}; let t_de = empty_def()
     assert try { let _ = read_sigs(dec_ext.view_of(), mut r_de, mut t_de, SigKind.Service)?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
 }
+
+/// `ServiceMode` rides a `SERVICE_CONTROL` marker right after `SERVICE_SHAREABLE`'s slot: an
+/// ordinary service writes no marker, one-shot and multishot effects round-trip byte for byte,
+/// and a control mode beside `shareable` or a default layer is refused on write.
+test "service mode round-trips effects and leaves ordinary services marker-free" {
+    let base = empty_def()
+    base.kind = blood.DefKind.Service { origin: [9u8; 16], ops: [] }
+    let plain = encode(base)?
+    let back_plain = decode(plain.view_of())?
+    assert back_plain.kind is blood.DefKind.Service { mode: blood.ServiceMode.Ordinary, .. }
+    for mode in [blood.ServiceMode.OneShot, blood.ServiceMode.MultiShot] {
+        let d = base.clone()
+        d.kind = blood.DefKind.Service { origin: [9u8; 16], ops: [], mode }
+        let bytes = encode(d)?
+        assert bytes != plain
+        let back = decode(bytes.view_of())?
+        assert back.kind is blood.DefKind.Service { mode: got, .. } && got == mode
+        assert encode(back)? == bytes
+    }
+    let bad = base.clone()
+    bad.kind = blood.DefKind.Service { origin: [9u8; 16], ops: [], shareable: true, mode: blood.ServiceMode.OneShot }
+    assert try { let _ = encode(bad)?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+}

@@ -3,9 +3,9 @@ namespace blood;
 priv fn all_fixed_tokens() -> Vec<Tok> {
     let out: Vec<Tok> = []
     for k in [Keyword.Wild, Keyword.Namespace, Keyword.Priv, Keyword.Fn, Keyword.Struct, Keyword.Enum, Keyword.Const, Keyword.Test, Keyword.Requires, Keyword.Ensures, Keyword.View, Keyword.Mut, Keyword.Move, Keyword.Let, Keyword.If, Keyword.Else, Keyword.Match, Keyword.Loop, Keyword.For, Keyword.Recur, Keyword.Continue, Keyword.While, Keyword.Return, Keyword.Break, Keyword.Region, Keyword.SelfValue, Keyword.SelfType, Keyword.True, Keyword.False] { out.push(Tok.Keyword { k }) }
-    for k in [ExprHead.Assert, ExprHead.Fail, ExprHead.Try, ExprHead.Provide, ExprHead.Scope, ExprHead.Fork, ExprHead.All, ExprHead.Race, ExprHead.Quote, ExprHead.RaceOk, ExprHead.WithTimeout] { out.push(Tok.ExprHead { k }) }
+    for k in [ExprHead.Assert, ExprHead.Fail, ExprHead.Try, ExprHead.Provide, ExprHead.Scope, ExprHead.Fork, ExprHead.All, ExprHead.Race, ExprHead.Quote, ExprHead.RaceOk, ExprHead.WithTimeout, ExprHead.Handle] { out.push(Tok.ExprHead { k }) }
     for k in [TypeHead.Dyn, TypeHead.Buf, TypeHead.Simd, TypeHead.String, TypeHead.Substring] { out.push(Tok.TypeHead { k }) }
-    for k in [ContextWord.Is, ContextWord.As, ContextWord.In, ContextWord.Where, ContextWord.From, ContextWord.Needs, ContextWord.Fails, ContextWord.Catch, ContextWord.Extern, ContextWord.Service, ContextWord.Layer, ContextWord.Bundle, ContextWord.Default, ContextWord.Trait, ContextWord.Impl, ContextWord.Type, ContextWord.Linear, ContextWord.Defer, ContextWord.Copy, ContextWord.Errdefer, ContextWord.Shareable, ContextWord.Pub, ContextWord.Prop] { out.push(Tok.Context { k }) }
+    for k in [ContextWord.Is, ContextWord.As, ContextWord.In, ContextWord.Where, ContextWord.From, ContextWord.Needs, ContextWord.Fails, ContextWord.Catch, ContextWord.Extern, ContextWord.Service, ContextWord.Layer, ContextWord.Bundle, ContextWord.Default, ContextWord.Trait, ContextWord.Impl, ContextWord.Type, ContextWord.Linear, ContextWord.Defer, ContextWord.Copy, ContextWord.Errdefer, ContextWord.Shareable, ContextWord.Pub, ContextWord.Prop, ContextWord.Effect, ContextWord.Multishot, ContextWord.With] { out.push(Tok.Context { k }) }
     for p in [Punct.At, Punct.Dollar, Punct.Question, Punct.LParen, Punct.RParen, Punct.LBrace, Punct.RBrace, Punct.LBracket, Punct.RBracket, Punct.Comma, Punct.Semi, Punct.Colon, Punct.Dot, Punct.Assign, Punct.Lt, Punct.Gt, Punct.Plus, Punct.Minus, Punct.Star, Punct.Slash, Punct.Percent, Punct.Amp, Punct.Pipe, Punct.Caret, Punct.Bang, Punct.Tilde, Punct.Range, Punct.Ellipsis, Punct.Arrow, Punct.FatArrow, Punct.Eq, Punct.Ne, Punct.Le, Punct.Ge, Punct.Shl, Punct.Shr, Punct.And, Punct.Or, Punct.Coalesce] { out.push(Tok.Punct { p }) }
     out
 }
@@ -35,7 +35,7 @@ test "token schema gives every spelling one class and consumes it whole" {
         }
     }
     assert seen.contains(Tokens.spelling(Keyword.Fn))
-    assert seen.len() == 107
+    assert seen.len() == 111
 }
 
 test "fixed tokens use longest punctuation and require whole words" {

@@ -268,7 +268,8 @@ priv fn qt_shadow_op_defaults(mut w: QtClosure, ops: Vec<blood.DefOpSig>, method
 
 /// Index every local binder in `d` once per `QtClosure`. Each `.Let` name maps to its expression
 /// index, or `std.u64.MAX` when shadowed by another `.Let`, parameter, postcondition result,
-/// layer binding, loop init, closure param, list comprehension binder, or pattern binder.
+/// layer binding, loop init, closure param, list comprehension binder, `handle` clause binder,
+/// or pattern binder.
 /// Bails out on `Quote` / `QuoteLet`, whose bindings are not represented as plain local names.
 priv fn qt_ensure_locals(d: blood.Def, open: Vec<blood.Open>, mut w: QtClosure) {
     if !(w.locals_scan is .Unscanned) { return }
@@ -296,6 +297,11 @@ priv fn qt_ensure_locals(d: blood.Def, open: Vec<blood.Open>, mut w: QtClosure) 
                 for p in closure.params { qt_mark_expr_shadow(mut w, p.name) }
             }
             .List { clause, .. } => if clause is .Some(cl) { qt_mark_expr_shadow(mut w, cl.binder) }
+            .Handle { arms, ret, .. } => {
+                w.locals_scan = .Extended
+                for arm in arms { for b in arm.binders { qt_mark_expr_shadow(mut w, b) } }
+                if ret is .Some(r) { qt_mark_expr_shadow(mut w, r.binder) }
+            }
             .Quote | .QuoteLet => {
                 w.locals_scan = .Bailed
                 w.locals_let.clear()

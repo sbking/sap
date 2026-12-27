@@ -357,7 +357,8 @@ priv fn service_own_hash(c: Ctx, it: blood.SurfaceItem) -> Option<blood.Hash> {
     if c.self_key.full.len == 0 { Option.None } else { c.names.bindings.get_cloned_str(c.self_key.full) }
 }
 
-pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.SurfaceMemberId>, shareable: bool, default_layer: Option<blood.SurfaceTyId>) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.SurfaceMemberId>, shareable: bool, default_layer: Option<blood.SurfaceTyId>, mode: blood.ServiceMode) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
+    if mode.is_control() { effect_item_refusals(c, it, members, shareable, default_layer)? }
     let (service_mask, rest) = item_target_mask(c, it.attrs)?
     let attrs = if rest.len() == 0 { [] } else {
         let resolved = item_attrs(mut c, rest)?
@@ -418,7 +419,38 @@ pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.S
         },
         Option.None => Option.None,
     }
-    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs }
+    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs, mode }
+}
+
+/// What a control effect (`effect` or `multishot effect`) may not declare, refused at the
+/// offending part before the shared service resolution runs. A handler clause gives each
+/// operation its meaning and `handle` discharges the effect, so it has no `default` layer, no
+/// `shareable` or `extern` form and no default bodies; and until a perform site can raise into its
+/// caller or lend across the prompt, an operation is not generic, needs nothing, fails with nothing
+/// and returns no borrowed `view`.
+priv fn effect_item_refusals(c: Ctx, it: blood.SurfaceItem, members: Vec<blood.SurfaceMemberId>, shareable: bool, default_layer: Option<blood.SurfaceTyId>) fails { blood.Rejected } {
+    let kind = "an `effect`"
+    if default_layer is .Some(ty) && ty.index() < c.s.types.len() {
+        fail word_reject(blood.Code.UnsupportedType, c.s.types[ty.index()].span, "$kind has no `default` layer: `handle { .. } with ${it.name} { .. }` discharges it")
+    }
+    if shareable { fail word_reject(blood.Code.UnsupportedType, it.span, "$kind cannot be `shareable`: its handler runs on the task that performs it") }
+    for i in members {
+        if i.index() >= c.s.members.len() { continue }
+        let m = c.s.members[i.index()]
+        if m.extern_binding is .Some { fail word_reject(blood.Code.UnsupportedType, m.span, "$kind operation cannot bind a C symbol: write an `extern service` for foreign calls") }
+        match m.kind {
+            blood.SurfaceItemKind.Fn { .. } => fail word_reject(blood.Code.UnsupportedType, m.span, "$kind operation `${m.name}` has no default body: its `handle` clause gives it meaning")
+            blood.SurfaceItemKind.Sig { generics, ret, needs_row, fails_row, .. } => {
+                if generics.len() != 0 { fail word_reject(blood.Code.UnsupportedType, m.span, "$kind operation `${m.name}` cannot be generic") }
+                if needs_row is .Some { fail word_reject(blood.Code.UnsupportedType, m.span, "$kind operation `${m.name}` cannot declare `needs`: what its handler needs comes from the scope of the `handle`") }
+                if !(fails_row is blood.FailsRow.None) { fail word_reject(blood.Code.UnsupportedType, m.span, "$kind operation `${m.name}` cannot declare `fails`: fail from the handler clause or the handled body instead") }
+                if ret is .Some(r) && r.index() < c.s.types.len() && c.s.types[r.index()].kind is blood.SurfaceTypeKind.View {
+                    fail word_reject(blood.Code.UnsupportedType, c.s.types[r.index()].span, "$kind operation `${m.name}` cannot return a borrowed `view`: return an owned value")
+                }
+            }
+            _ => ()
+        }
+    }
 }
 
 /// Bind the signatures first. A helper referenced by the first body cannot

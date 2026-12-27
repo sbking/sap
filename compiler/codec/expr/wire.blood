@@ -3,9 +3,9 @@ namespace blood.codec;
 /// Expression wire tags: one byte per node kind, written by `stack_put_expr` and read by
 /// `read_expr`. They are explicit because the wire order is not a declaration order: `Param` and
 /// `Local` share `EXPR_TAG_BINDER` (1), and a `Def` carrying type arguments rides
-/// `EXPR_TAG_DEF_TYPED` (45), `race_ok` rides `EXPR_TAG_RACE_OK` (46), and `with_timeout` rides
-/// `EXPR_TAG_WITH_TIMEOUT` (47) past the derived row
-/// table. Never renumber a tag: these bytes are
+/// `EXPR_TAG_DEF_TYPED` (45), `race_ok` rides `EXPR_TAG_RACE_OK` (46), `with_timeout` rides
+/// `EXPR_TAG_WITH_TIMEOUT` (47), and `handle .. with` rides `EXPR_TAG_HANDLE` (48) past the derived
+/// row table. Never renumber a tag: these bytes are
 /// the encoding, and a writer and reader that share the constants cannot drift apart.
 pub const EXPR_TAG_LIT: u8 = 0
 pub const EXPR_TAG_BINDER: u8 = 1
@@ -55,9 +55,19 @@ pub const EXPR_TAG_MOVE: u8 = 44
 pub const EXPR_TAG_DEF_TYPED: u8 = 45
 pub const EXPR_TAG_RACE_OK: u8 = 46
 pub const EXPR_TAG_WITH_TIMEOUT: u8 = 47
+/// `handle { body } with E { .. }`: the effect's reference, the body, the clause count, then per
+/// clause its operation name, binder count and body (the binders are fresh levels over that body
+/// only), then a flag and, when set, the `return` clause's body over one fresh level.
+pub const EXPR_TAG_HANDLE: u8 = 48
 
 /// The first tag at or past the derived expression row table. `EXPR_TAG_DEF_TYPED` (45, leaf-only),
-/// `EXPR_TAG_RACE_OK` (46, compound `Race { ok_only: true }`), and `EXPR_TAG_WITH_TIMEOUT` (47,
-/// compound `WithTimeout`) sit past the derived row table;
-/// any other tag at or past this byte is corruption.
+/// `EXPR_TAG_RACE_OK` (46, compound `Race { ok_only: true }`), `EXPR_TAG_WITH_TIMEOUT` (47,
+/// compound `WithTimeout`), and `EXPR_TAG_HANDLE` (48, compound `Handle`) sit past the derived row
+/// table; any other tag at or past this byte is corruption.
 pub const EXPR_TAG_TABLE_END: u8 = 45
+
+/// Whether a compound tag at or past `EXPR_TAG_TABLE_END` is one the hand-written rows decode.
+@inline
+pub fn expr_tag_past_table_ok(tag: u8) -> bool {
+    tag == EXPR_TAG_RACE_OK || tag == EXPR_TAG_WITH_TIMEOUT || tag == EXPR_TAG_HANDLE
+}

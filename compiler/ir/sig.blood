@@ -493,7 +493,9 @@ pub enum SigNode {
     Const { origin: NominalOrigin, ty: TyId, value: SigConstValue = SigConstValue.Unread }
     Test { params: Vec<SigParam> }
     /// Declaration ordinal of each default, in graph order. No body or body slot is signed.
-    Service { origin: NominalOrigin, ops: Vec<SigOp>, foreign: bool, shareable: bool = false, defaults: Vec<u32> = [] }
+    /// `mode` says whether the service is wired by `provide` (`Ordinary`) or is a control effect
+    /// discharged by `handle` (`OneShot`, `MultiShot`).
+    Service { origin: NominalOrigin, ops: Vec<SigOp>, foreign: bool, shareable: bool = false, defaults: Vec<u32> = [], mode: ServiceMode = ServiceMode.Ordinary }
     /// `state` is the layer's `let` steps and `cleanups` its `defer`/`errdefer` steps, each as
     /// the closed data or the call a provider writes for it: the steps' own bodies stay the
     /// layer's. `fails` is the header's row, what building the layer or leaving it may fail with.
@@ -544,9 +546,11 @@ pub fn fn_params_forward(types: Types, params: Vec<SigParam>) -> bool {
 
 
 /// A normalized need consumes a receiver and a state subtree exactly when
-/// it names a Blood service with operations. Foreign and marker needs do not.
+/// it names an ordinary Blood service with operations. Foreign and marker needs do not, and
+/// neither does a control effect (`effect`, `multishot effect`): `handle` discharges it, so it
+/// never rides the evidence path.
 pub fn Sig.takes_evidence(sig: Sig) -> bool {
-    sig.node is .Service { foreign: false, ops, .. } && ops.len() != 0
+    sig.node is .Service { foreign: false, ops, mode: ServiceMode.Ordinary, .. } && ops.len() != 0
 }
 
 /// Logical route of a service-local op on this receiver. A zero-target
@@ -677,7 +681,7 @@ pub enum SigLawClause { InSpan { lo: u64, hi: u64 }, Unread }
 
 /// The domain tag every `Sig.hash` digest starts with. `sig_digest` and the store's branch-head
 /// vintage both read it, so a bump of the signature hash moves every branch head in one commit.
-pub const SIG_HASH_DOMAIN: str = "b2.sig.v16"
+pub const SIG_HASH_DOMAIN: str = "b2.sig.v17"
 
 /// Merkle hash of generics, types, node, values and the sig hashes of the types named. Not the
 /// subject hash: even two distinct definitions can share the same remembered interface.

@@ -234,7 +234,7 @@ pub fn ImplHead.literal(ex: std.meta.ExprNode) -> Option<ImplHead> {
         | .Tuple | .Hole | .ByteSlice | .For | .Fail | .Propagate | .Try | .StructUpdate | .ProvideItems
         | .CallClosure | .Closure | .ArrayRepeat | .List | .Is | .Destructure | .Assert | .Scope | .All
         | .Race | .Fork | .WithTimeout | .Quote | .FailValue | .Quoted | .QuoteRead | .QuoteLet | .Param | .Buffer
-        | .Provide | .Return | .Defer | .Errdefer | .Move => .None
+        | .Provide | .Return | .Defer | .Errdefer | .Move | .Handle => .None
     }
 }
 
@@ -276,7 +276,7 @@ pub fn collect_expr_heads(ex: std.meta.ExprNode, mut heads: Set<ImplHead>) {
         // A tail or a wrapped value is its own entry in `d.exprs`, visited directly.
         .Block { .. } | .Let | .If | .Match | .TailLoop | .Region | .Try | .ProvideItems | .Destructure
         | .Scope | .Race | .Fork | .WithTimeout | .Quoted | .QuoteLet | .Provide | .Defer | .Errdefer | .Move | .Propagate
-        | .FailValue => ()
+        | .FailValue | .Handle => ()
         // Control transfer has type `Never`, which has no receiver head.
         .Recur | .Break | .Fail | .Return => ()
         // A declaration, binding or call types these; the checker synthesizes nothing.

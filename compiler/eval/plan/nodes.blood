@@ -1966,6 +1966,11 @@ priv fn pn_quote_prefix_find(b: std.meta.Builder, root: std.meta.Expr, params: V
                 pn_quote_push_expr(b, value, mut seen_expr, mut work, mut visits, limit)?
                 if on_fail is std.meta.OnFail.Default { fallback } { pn_quote_push_expr(b, fallback, mut seen_expr, mut work, mut visits, limit)? }
             }
+            std.meta.ExprNode.Handle { body, arms, ret, .. } => {
+                pn_quote_push_expr(b, body, mut seen_expr, mut work, mut visits, limit)?
+                for arm in arms { pn_quote_push_expr(b, arm.body, mut seen_expr, mut work, mut visits, limit)? }
+                if ret is Option.Some { value: r } { pn_quote_push_expr(b, r.body, mut seen_expr, mut work, mut visits, limit)? }
+            }
         }
     }
     if !has_quote { return Option.None }
@@ -2063,6 +2068,7 @@ priv fn pn_missing_expr(n: std.meta.ExprNode) -> str {
         .Assert => "Assert"
         std.meta.ExprNode.Scope { .. } => "Scope", std.meta.ExprNode.All { .. } => "All", std.meta.ExprNode.Race { ok_only, .. } => if ok_only { "RaceOk" } else { "Race" }
         std.meta.ExprNode.Fork => "Fork", std.meta.ExprNode.WithTimeout => "WithTimeout", std.meta.ExprNode.Quote => "Quote"
+        std.meta.ExprNode.Handle => "Handle"
         _ => "wire tag ${blood.codec.Canon_for_expr_split(n).tag}"
     }
 }

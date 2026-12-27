@@ -358,12 +358,13 @@ priv fn qv2_ns_terminated(tokens: Vec<blood.LexToken>, next: u64) -> bool {
 }
 
 /// Whether a token kind starts a top-level named declaration: `fn`, `struct`, `enum`,
-/// `const`, `trait`, `service`, `layer`, `bundle`, or `type`.
+/// `const`, `trait`, `service`, `effect` (also after `multishot`), `layer`, `bundle`, or `type`.
 priv fn qv2_item_head_keyword(kind: blood.Tok) -> bool {
     match kind {
         blood.Tok.Keyword { k: blood.Keyword.Fn } | blood.Tok.Keyword { k: blood.Keyword.Struct } |
         blood.Tok.Keyword { k: blood.Keyword.Enum } | blood.Tok.Keyword { k: blood.Keyword.Const } => true,
         blood.Tok.Context { k: blood.ContextWord.Trait } | blood.Tok.Context { k: blood.ContextWord.Service } |
+        blood.Tok.Context { k: blood.ContextWord.Effect } |
         blood.Tok.Context { k: blood.ContextWord.Layer } | blood.Tok.Context { k: blood.ContextWord.Bundle } |
         blood.Tok.Context { k: blood.ContextWord.Type } => true,
         _ => false

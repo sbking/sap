@@ -35,8 +35,9 @@ priv fn member_index(text: str) -> bool {
     true
 }
 
-/// Whether an expression head is not itself a value name before its brace (`assert` takes an operand).
-priv fn expr_head_forbids_brace(k: ExprHead) -> bool { !(k is ExprHead.Assert) }
+/// Whether an expression head is not itself a value name before its brace (`assert` takes an
+/// operand, and `handle` is a head only when `with` follows its block, which `expr_primary` checks).
+priv fn expr_head_forbids_brace(k: ExprHead) -> bool { !(k is ExprHead.Assert | ExprHead.Handle) }
 
 /// Whether a `TypeHead` is a builtin form only when immediately followed by `<`.
 @inline
@@ -108,8 +109,10 @@ priv fn named_member_end(bytes: [u8], start: u64) -> Option<u64> {
 /// Whether a word of this `kind` names a value at the start of an expression whatever follows it, and
 /// so needs no `r#`: `from` and `buf` do. `match` never does, and `fail`, `defer` or `view` only
 /// before some tokens. What comes before the word may still claim it, as a `try` block does `catch`.
+/// `handle` heads an expression only before a block and `with`, so it names a value too.
 pub fn word_names_value(kind: Tok) -> bool {
-    string_name_kind_ok(kind) && !(kind is .ExprHead | .Keyword { k: .View } | .Context { k: .Defer | .Errdefer })
+    string_name_kind_ok(kind) && !(kind is .Keyword { k: .View } | .Context { k: .Defer | .Errdefer })
+        && (!(kind is .ExprHead) || kind is .ExprHead { k: .Handle })
 }
 
 /// If `src[lo..hi]` is a valid bare `$name` interpolation hole whose name can stand unescaped as

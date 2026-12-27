@@ -1092,7 +1092,7 @@ priv fn push_loop_break_item(it: std.meta.ListItem, mut work: Vec<std.meta.Expr>
 }
 
 /// Push child expressions scanned for `Break` inside one loop body without crossing into inner
-/// loops, closures, isolated concurrency bodies, or `defer`/`errdefer` actions. Returns
+/// loops, closures, isolated concurrency bodies, `handle` clauses, or `defer`/`errdefer` actions. Returns
 /// `.Some(value)` when `node` itself is `.Break { value }`.
 priv fn loop_break_scan_children(node: std.meta.ExprNode, mut out: Vec<std.meta.Expr>) -> Option<std.meta.Expr> {
     match node {
@@ -1114,6 +1114,7 @@ priv fn loop_break_scan_children(node: std.meta.ExprNode, mut out: Vec<std.meta.
         }
         .Closure { .. } | .All { .. } | .Race { .. } | .Fork { .. } => .None
         .WithTimeout { duration: a, .. }
+        | .Handle { body: a, .. }
         | .Defer { body: a, .. }
         | .Errdefer { body: a, .. }
         | .Unary { operand: a, .. }
@@ -1408,6 +1409,13 @@ priv fn expr_shares_result_site(env: Env, root: std.meta.Expr, target: blood.Sit
                 kids.push(eb)
                 push_rev_exprs(breaks.view_of(), mut kids)
                 push_result_visits(kids.view_of(), nb, move proj, mut stack)
+            }
+            // A `handle` yields its body (or its `return` clause) or an op clause's value.
+            .Handle { body, arms, ret, .. } => {
+                let i = arms.len()
+                while i > 0u64 { i -= 1u64; kids.push(arms[i].body) }
+                kids.push(if ret is .Some(r) { r.body } else { body })
+                push_result_visits(kids.view_of(), br || arms.len() > 0u64, move proj, mut stack)
             }
             // Shared wrappers/joins are handled above; remaining variants carry no result edge.
             .Move | .Let | .Destructure | .Defer | .Errdefer | .Region | .Scope | .ProvideItems

@@ -14,7 +14,9 @@ priv const WORD_HI_MASK: u64 = 0x07ff_fffe_87ff_fffeu64
 /// 8 ASCII spaces (`"        "`) for SWAR indentation skipping.
 priv const SPACES_8: u64 = 0x2020_2020_2020_2020u64
 /// Lowercase letters (`a`..`z`, bit `c - 'a'`) that start at least one fixed word terminal.
-priv const KW_LOWER_MASK: u64 = 0x007f_b93fu64
+/// A new terminal under a new first letter sets its bit here (`h` for `handle`), or it lexes as a
+/// plain `Tok.Word`.
+priv const KW_LOWER_MASK: u64 = 0x007f_b9bfu64
 
 @inline
 @overflow(wrap)

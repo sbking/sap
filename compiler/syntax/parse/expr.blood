@@ -369,6 +369,7 @@ priv fn expr_primary(mut c: ParseCursor, mut tree: Surface, constructors: bool) 
         Tok.ExprHead { k: ExprHead.RaceOk } if c.quote_depth == 0 && next_kind(c) is Tok.Punct { p: Punct.LBrace } => try_expr_head_cond(mut c, mut tree, constructors, ExprHead.RaceOk, tspan, false)?,
         Tok.ExprHead { k: ExprHead.WithTimeout } if c.quote_depth == 0 && next_kind(c) is Tok.Punct { p: Punct.LParen } => try_expr_head_cond(mut c, mut tree, constructors, ExprHead.WithTimeout, tspan, true)?,
         Tok.ExprHead { k: ExprHead.Fork } if c.quote_depth == 0 && next_kind(c) is Tok.Punct { p: Punct.LBrace } => try_expr_head_cond(mut c, mut tree, constructors, ExprHead.Fork, tspan, false)?,
+        Tok.ExprHead { k: ExprHead.Handle } if c.quote_depth == 0 && handle_with_follows(c) => parse_handle(mut c, mut tree, tspan.lo)?,
         Tok.ExprHead { k: ExprHead.Fail } if !fail_is_name(c) => {
             skip_token(mut c)
             let value = parse_expr_range_in_cond(mut c, mut tree, constructors, RangeAllow.Allow)?
@@ -1130,6 +1131,55 @@ priv fn parse_conc_with_timeout(mut c: ParseCursor, mut tree: Surface, lo: u32) 
     let body = parse_braces(mut c, mut tree)?
     emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.WithTimeout { duration, body })
 }
+/// Whether `handle` at the cursor opens `handle { .. } with`: a same-line brace block that closes
+/// right before a same-line `with`. Anything else keeps `handle` a name, so `fn handle`,
+/// `handle(x)`, `x == handle { .. }` and a local named `handle` read as they always have.
+priv fn handle_with_follows(c: ParseCursor) -> bool {
+    let .Some(open) = next_token_index(c) else { return false }
+    if c.tokens[open].newline { return false }
+    let .Some(after) = skip_balanced_braces(c, open) else { return false }
+    after < c.tokens.len() && c.tokens[after].kind is Tok.Context { k: ContextWord.With } && !c.tokens[after].newline
+}
+
+/// `handle { body } with Effect { op(a, k) => expr, return(x) => expr }`, once
+/// `handle_with_follows` holds: the body block, the handled effect's path, then the clauses in
+/// written order, each `name(binders) => expr` and separated like match arms. `return(x)` binds
+/// exactly one value and is written at most once.
+priv fn parse_handle(mut c: ParseCursor, mut tree: Surface, lo: u32) -> SurfaceExprId fails { Rejected } {
+    skip_token(mut c)
+    let body = parse_braces(mut c, mut tree)?
+    if !eat_ctx(mut c, ContextWord.With) { fail parse_gap(peek_lo(c), "expected `with Effect { .. }` after the `handle` block") }
+    let effect = parse_type(mut c, mut tree)?
+    expect_punct(mut c, Punct.LBrace)?
+    let arms: Vec<SurfaceHandleArm> = []
+    let ret: Option<SurfaceHandleArm> = .None
+    while !eat_punct(mut c, Punct.RBrace) {
+        let name_lo = peek_lo(c)
+        let is_ret = eat_kw(mut c, Keyword.Return)
+        let name = if is_ret { "return" } else { parse_ident(mut c)? }
+        let name_span = parsed_span(c, name_lo)
+        expect_punct(mut c, Punct.LParen)?
+        let binders: Vec<SurfaceHandleBinder> = []
+        while !eat_punct(mut c, Punct.RParen) {
+            let binder_lo = peek_lo(c)
+            let binder = if eat_kw(mut c, Keyword.Wild) { "" } else { parse_ident(mut c)? }
+            binders.push(SurfaceHandleBinder { name: binder, span: parsed_span(c, binder_lo) })
+            parse_sep(mut c, Punct.RParen, "comma")?
+        }
+        expect_punct(mut c, Punct.FatArrow)?
+        let arm_body = parse_expr(mut c, mut tree)?
+        if is_ret {
+            if ret is .Some { fail parse_gap(name_lo, "a `handle` has at most one `return(x) => ..` clause") }
+            if binders.len() != 1 { fail parse_gap(name_lo, "`return(x) => ..` binds exactly one name: the handled body's value") }
+            ret = .Some(SurfaceHandleArm { name, name_span, binders, body: arm_body })
+        } else {
+            arms.push(SurfaceHandleArm { name, name_span, binders, body: arm_body })
+        }
+        parse_arm_sep(mut c, tree, arm_body)?
+    }
+    emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.Handle { body, effect, arms, ret })
+}
+
 @derive(Copy)
 priv enum ConcArmsKind { All, Race, RaceOk }
 priv fn parse_conc_arms(mut c: ParseCursor, mut tree: Surface, lo: u32, kind: ConcArmsKind) -> SurfaceExprId fails { Rejected } {

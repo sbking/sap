@@ -14,6 +14,11 @@ priv fn run_read_work(move job: ExprReadWork, bs: [u8], mut r: Reader, mut d: bl
             }
             true
         }
+        ExprReadWork.HandleAfterBody { frame } => {
+            frame.left = nominal_count(bs, mut r, 1)?
+            run_handle_next(move frame, bs, mut r, mut d, mut work)?
+        }
+        ExprReadWork.HandleArmNext { frame } => run_handle_next(move frame, bs, mut r, mut d, mut work)?
         ExprReadWork.LetBody { target, ty, val_id } => {
             let name = expr_local_name(r.locals)
             r.locals = r.locals + 1
@@ -504,4 +509,36 @@ priv fn finish_for_binder(move frame: ForReadFrame, else_body: Option<std.meta.E
     let each = std.meta.ForExpr { ty: frame.ty, source: src, else_body, binder, body: std.meta.Expr { id: d.exprs.len() } }
     d.exprs[frame.target] = std.meta.ExprNode.For { each }
     push_restore_scope(mut work, frame.saved_locals, frame.saved_arity, r.lambda_depth)
+}
+
+/// The next `handle` clause after its body or the previous clause: its operation name and fresh
+/// binder levels over its body, or once none are left the `return` flag and clause, which ends the
+/// node. Every clause body starts back at the `handle`'s own scope.
+priv fn run_handle_next(move frame: HandleReadFrame, bs: [u8], mut r: Reader, mut d: blood.Def, mut work: Vec<ExprReadWork>) -> bool fails { Malformed } {
+    let base = frame.saved_locals
+    r.locals = base
+    if frame.left == 0 {
+        let has_ret = nominal_flag(bs, mut r)?
+        let body = std.meta.Expr { id: frame.body_id }
+        if !has_ret {
+            d.exprs[frame.target] = std.meta.ExprNode.Handle { effect: frame.effect, body, arms: frame.arms, ret: .None }
+            return false
+        }
+        if base >= std.u32.MAX.to_u64() { fail Malformed { at: r.at - 1 } }
+        let ret = std.meta.HandleReturn { binder: expr_local_name(base), body: std.meta.Expr { id: d.exprs.len() } }
+        d.exprs[frame.target] = std.meta.ExprNode.Handle { effect: frame.effect, body, arms: frame.arms, ret: .Some(ret) }
+        r.locals = base + 1
+        push_restore_locals(mut work, base)
+        return true
+    }
+    let op = member_read_ident(bs, mut r)?
+    let n = nominal_count(bs, mut r, 1)?
+    if n > std.u32.MAX.to_u64() - base { fail Malformed { at: r.at - 4 } }
+    let binders: Vec<str> = Vec.with_capacity<str>(wire_cap(n))
+    for i in 0..n { binders.push(expr_local_name(base + i)) }
+    frame.arms.push(std.meta.HandleArm { op, binders, body: std.meta.Expr { id: d.exprs.len() } })
+    frame.left = frame.left - 1
+    r.locals = base + n
+    work.push(ExprReadWork.HandleArmNext { frame })
+    true
 }

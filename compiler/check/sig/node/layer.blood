@@ -648,6 +648,8 @@ pub fn sn_push_children(node: std.meta.ExprNode, lp: bool, mut work: Vec<(u64, b
         std.meta.ExprNode.Destructure { value, else_body, body, .. } => { for x in [value, body] { work.push((x.id, lp)) }; if else_body is Option.Some(eb) { work.push((eb.id, lp)) } }
         std.meta.ExprNode.ProvideItems { items, body } => { for it in items { work.push((match it { std.meta.ProvideItem.Wiring { item } => item.value.id, std.meta.ProvideItem.Service { layer, .. } => layer.id }, lp)) }; work.push((body.id, lp)) }
         std.meta.ExprNode.FailValue { value, on_fail } => { work.push((value.id, lp)); if on_fail is std.meta.OnFail.Default { fallback } { work.push((fallback.id, lp)) } }
+        // A clause may run again on every perform, so it counts as repeated like a loop body.
+        std.meta.ExprNode.Handle { body, arms, ret, .. } => { work.push((body.id, lp)); for arm in arms { work.push((arm.body.id, true)) }; if ret is Option.Some(r) { work.push((r.body.id, lp)) } }
         std.meta.ExprNode.List { items, clause } => {
             for it in items { sn_push_item(it, lp, mut work) }
             if clause is Option.Some(cl) { sn_push_src(cl.source, lp, mut work); sn_push_item(cl.body, true, mut work)
@@ -986,6 +988,9 @@ priv fn sn_layer_routes(d: blood.Def, deps: blood.Sigs, targets: Vec<blood.SlotP
         let row = blood.row_at(deps, targets[target]) ?? fail sig_gap(blood.Construct.UnsignedDep)
         // `layer_ops_subject` diagnoses a non-service or foreign target by name.
         let sig = deps.sig_view(row.to_u64())
+        if sig.node is blood.SigNode.Service { mode, .. } && mode.is_control() {
+            fail reject(blood.Site.Whole, blood.Code.LayerServiceMismatch, [.Word { text: "a layer answers an ordinary `service`; an `effect` is handled by `handle { .. } with Effect { .. }`, not provided" }])
+        }
         let blood.SigNode.Service { ops: declared, defaults, foreign: false, .. } = sig.node else { continue }
         for i in 0..declared.len() {
             let source: Option<u64> = for k in 0..ops.len() {

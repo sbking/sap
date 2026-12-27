@@ -580,8 +580,9 @@ pub enum DefKind {
     Const { origin: [u8; 16], ty: std.meta.Ty, value: std.meta.Expr, budget: Option<DefBudget> = Option<DefBudget>.None, export_name: Option<str> = Option<str>.None }
     Test { params: Vec<Param>, body: std.meta.Expr, meta: Option<TestMeta> = Option<TestMeta>.None, guard: Option<std.meta.Expr> = Option<std.meta.Expr>.None, hooks: Option<PropHooks> = Option<PropHooks>.None }
     /// `default_layer` is the layer a root builds for this service when none is provided,
-    /// written `service Fs default SystemFs`; `None` when the service declares none.
-    Service { origin: [u8; 16], ops: Vec<DefOpSig>, shareable: bool = false, default_layer: Option<std.meta.Def> = Option<std.meta.Def>.None, defaults: Option<ServiceDefaults> = Option<ServiceDefaults>.None, attrs: Vec<DefAttr> = [] }
+    /// written `service Fs default SystemFs`; `None` when the service declares none. `mode` is
+    /// `Ordinary` for a `service` and `OneShot`/`MultiShot` for an `effect`/`multishot effect`.
+    Service { origin: [u8; 16], ops: Vec<DefOpSig>, shareable: bool = false, default_layer: Option<std.meta.Def> = Option<std.meta.Def>.None, defaults: Option<ServiceDefaults> = Option<ServiceDefaults>.None, attrs: Vec<DefAttr> = [], mode: ServiceMode = ServiceMode.Ordinary }
     /// `fails` is the header's `fails { .. }`: what the construction steps may fail with.
     Layer { targets: Vec<std.meta.Def>, self_type: Option<std.meta.Ty>, params: Vec<Param>, steps: Vec<LayerStep>, services: Vec<std.meta.Def>, ops: Vec<DefOp>, fails: Vec<std.meta.Def> = [], rest: LayerRest = LayerRest.Closed }
     Refined { origin: [u8; 16], base: std.meta.Ty, rule: std.meta.Expr }
@@ -607,6 +608,16 @@ pub fn DefKind.owns_callable_bodies(k: DefKind) -> bool {
 /// consumed exactly once. One word, so `copy linear` cannot be written down.
 @derive(Eq, bind.Pack, Copy)
 pub enum DeclOwnership { Affine, Copy, Linear }
+
+/// How a `service` is discharged. `Ordinary` (`service S { .. }`) is wired by `layer` and
+/// `provide` and passed as evidence. `OneShot` (`effect S { .. }`) and `MultiShot`
+/// (`multishot effect S { .. }`) are control effects, handled by `handle .. with S { .. }`, whose
+/// clauses receive the suspended rest of the body as a `std.effect.Resume` or `std.effect.MultiResume`.
+@derive(Eq, bind.Pack, Copy)
+pub enum ServiceMode { Ordinary, OneShot, MultiShot }
+
+/// Whether `m` declares a control effect (`effect` or `multishot effect`) rather than a service.
+pub fn ServiceMode.is_control(m: ServiceMode) -> bool { !(m is ServiceMode.Ordinary) }
 
 pub fn DeclOwnership.is_linear(o: DeclOwnership) -> bool { o is DeclOwnership.Linear }
 pub fn DeclOwnership.is_copy(o: DeclOwnership) -> bool { o is DeclOwnership.Copy }

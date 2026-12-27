@@ -178,6 +178,7 @@ priv fn rule_fn(w: World, refined: blood.Hash) -> Derived fails { Gap } {
                     world_mark_ref_use(timeout_ty, mut used_other)
                     world_mark_ref_use(wait_fn, mut used_other)
                 }
+                .Handle { effect, .. } => world_mark_ref_use(effect, mut used_other)
                 .Closure(closure) => { for f in closure.fails { world_mark_ref_use(f, mut used_other) } }
                 .Quote(quote) => { for b in quote.builders { world_mark_ref_use(b, mut used_other) } }
                 .Lit | .Local | .Unary | .Binary | .Let | .Assign

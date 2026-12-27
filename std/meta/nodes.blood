@@ -112,6 +112,24 @@ pub enum std.meta.ExprNode {
     Errdefer { action: std.meta.Expr, body: std.meta.Expr },
     Move { value: std.meta.Expr },
     WithTimeout { duration_ty: std.meta.Def, timeout_ty: std.meta.Def, wait_fn: std.meta.Def, duration: std.meta.Expr, body: std.meta.Expr },
+    /// `handle { body } with effect { arms, return(x) => .. }`: runs `body` with `effect`'s
+    /// operations handled by `arms`, one per operation in written order; `ret` is the optional
+    /// `return` clause, which receives the body's value.
+    Handle { effect: std.meta.Def, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn> },
+}
+
+/// `op(a, b, k) => body` in a `handle`: `binders` are the operation's parameters then the
+/// continuation, each a fresh local in scope over `body` only.
+pub struct std.meta.HandleArm {
+    pub op: str,
+    pub binders: Vec<str>,
+    pub body: std.meta.Expr,
+}
+
+/// `return(x) => body` in a `handle`: `binder` holds the handled body's value over `body`.
+pub struct std.meta.HandleReturn {
+    pub binder: str,
+    pub body: std.meta.Expr,
 }
 
 pub enum std.meta.PatNode {

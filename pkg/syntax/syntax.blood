@@ -2571,6 +2571,7 @@ priv fn syntax_blood_keyword(word: str) -> bool {
             115u8 => word == "self",
             116u8 => word == "test" || word == "type",
             118u8 => word == "view",
+            119u8 => word == "with",
             _ => false,
         },
         5u64 => match word.byte(0u64) {
@@ -2591,7 +2592,8 @@ priv fn syntax_blood_keyword(word: str) -> bool {
         6u64 => match word.byte(0u64) {
             97u8 => word == "assert",
             98u8 => word == "bundle",
-            101u8 => word == "extern",
+            101u8 => word == "effect" || word == "extern",
+            104u8 => word == "handle",
             108u8 => word == "linear",
             114u8 => word == "region" || word == "return",
             115u8 => word == "struct",
@@ -2611,7 +2613,7 @@ priv fn syntax_blood_keyword(word: str) -> bool {
             114u8 => word == "requires",
             _ => false,
         },
-        9u64 => word == "namespace" || word == "shareable",
+        9u64 => word == "multishot" || word == "namespace" || word == "shareable",
         12u64 => word == "with_timeout",
         _ => false,
     }

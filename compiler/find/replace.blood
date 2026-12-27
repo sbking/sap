@@ -208,6 +208,11 @@ priv fn surface_splice_count_at_most_one(t: blood.Surface, root: blood.SurfaceEx
                 stack.push(duration.index())
                 stack.push(body.index())
             }
+            blood.SurfaceExprKind.Handle { body, arms, ret, .. } => {
+                stack.push(body.index())
+                for arm in arms { stack.push(arm.body.index()) }
+                if ret is .Some(r) { stack.push(r.body.index()) }
+            }
             blood.SurfaceExprKind.Recur { args } => for a in args { stack.push(a.index()) }
             blood.SurfaceExprKind.Provide { items, body } => {
                 for it in items { stack.push(it.value.index()) }
@@ -297,7 +302,7 @@ priv fn surface_has_construct(t: blood.Surface, id: blood.SurfaceExprId, whole: 
             blood.SurfaceExprKind.Construct { .. } | blood.SurfaceExprKind.QuoteRecord { .. }
             | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. }
             | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. }
-            | .WithTimeout | .Quote | .Provide => return true
+            | .WithTimeout | .Handle | .Quote | .Provide => return true
             blood.SurfaceExprKind.Binary { lhs, rhs, .. } => { stack.push(lhs); stack.push(rhs) }
             blood.SurfaceExprKind.Assign { place, value } => { stack.push(place); stack.push(value) }
             blood.SurfaceExprKind.Default { operand, fallback } => { stack.push(operand); stack.push(fallback) }
@@ -383,7 +388,8 @@ priv fn surface_has_range(t: blood.Surface, id: blood.SurfaceExprId, whole: str)
             | blood.SurfaceExprKind.While { .. } | blood.SurfaceExprKind.Recur { .. } | blood.SurfaceExprKind.Break { .. }
             | blood.SurfaceExprKind.Assert { .. } | blood.SurfaceExprKind.Defer { .. } | blood.SurfaceExprKind.Scope { .. }
             | blood.SurfaceExprKind.All { .. } | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. }
-            | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } => ()
+            | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. }
+            | blood.SurfaceExprKind.Handle { .. } => ()
         }
     }
     false
@@ -421,7 +427,7 @@ priv fn surface_holds_lt(t: blood.Surface, id: blood.SurfaceExprId) -> bool {
             | blood.SurfaceExprKind.Recur { .. } | blood.SurfaceExprKind.Break { .. } | blood.SurfaceExprKind.Assert { .. }
             | blood.SurfaceExprKind.Defer { .. } | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. }
             | blood.SurfaceExprKind.Race { .. } | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. }
-            | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } => ()
+            | blood.SurfaceExprKind.Errdefer { .. } | blood.SurfaceExprKind.Move { .. } | blood.SurfaceExprKind.Handle { .. } => ()
         }
     }
     false
@@ -463,7 +469,8 @@ priv fn surface_starts_with_move(t: blood.Surface, id: blood.SurfaceExprId, whol
             | blood.SurfaceExprKind.TailLoop { .. } | blood.SurfaceExprKind.While { .. } | blood.SurfaceExprKind.Recur { .. }
             | blood.SurfaceExprKind.Break { .. } | blood.SurfaceExprKind.Assert { .. } | blood.SurfaceExprKind.Defer { .. }
             | blood.SurfaceExprKind.Scope { .. } | blood.SurfaceExprKind.All { .. } | blood.SurfaceExprKind.Race { .. }
-            | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. } => return false
+            | blood.SurfaceExprKind.Fork { .. } | blood.SurfaceExprKind.WithTimeout { .. } | blood.SurfaceExprKind.Errdefer { .. }
+            | blood.SurfaceExprKind.Handle { .. } => return false
         }
     }
     false

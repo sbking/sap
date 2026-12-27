@@ -124,7 +124,7 @@ priv fn item_kind_after(mut c: Ctx, copy_at: Option<blood.TextSpan>, move schema
             blood.DefKind.Fn { func: intrinsic_function(mut c, move h, op, it.span)? }
         } else { fail gap(it.span, blood.Feature.Construct { what: blood.Construct.Malformed }) }
         blood.SurfaceItemKind.Trait { generics, members } => item_trait(mut c, it, generics, members)?
-        blood.SurfaceItemKind.Service { members, shareable, default_layer } => item_more_service(mut c, it, members, shareable, default_layer)?
+        blood.SurfaceItemKind.Service { members, shareable, default_layer, mode } => item_more_service(mut c, it, members, shareable, default_layer, mode)?
         blood.SurfaceItemKind.Layer { params, services, needs_row, fails_row, members, .. } => item_more_layer(mut c, it, params, services, needs_row, fails_row, members)?
         blood.SurfaceItemKind.Bundle { items } => item_more_bundle(mut c, it, items)?
         blood.SurfaceItemKind.Alias { ty: base, rule } => item_more_alias(mut c, it, base, rule)?

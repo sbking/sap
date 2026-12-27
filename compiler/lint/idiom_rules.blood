@@ -149,7 +149,8 @@ priv fn push_discard_id(mut stack: Vec<(u32, DiscardContext)>, e: std.meta.Expr,
 
 /// Push `def.exprs[idx]`'s direct children onto the LIFO `stack` in reverse evaluation order with
 /// their propagated `DiscardContext`. `Closure`, `Fork`, `Race`, `All`, `WithTimeout`, `Quoted`,
-/// and `defer` actions cannot `break` out of an enclosing loop, so they reset `loop_exit` to `false`.
+/// `handle` clauses and `defer` actions cannot `break` out of an enclosing loop, so they reset
+/// `loop_exit` to `false`.
 priv fn push_discard_children(
     mut stack: Vec<(u32, DiscardContext)>,
     mut kids: Vec<u32>,
@@ -277,6 +278,18 @@ priv fn push_discard_children(
             push_discard_id(mut stack, body, ctx)
             push_discard_id(mut stack, value, used)
             push_discard_id(mut stack, slot, used)
+        }
+        std.meta.ExprNode.Handle { body, arms, ret, .. } => {
+            // Clauses run in the handler, so none can `break` an enclosing loop; with a `return`
+            // clause the body's value feeds its binder instead of the `handle`.
+            let clause = DiscardContext { value: ctx.value, loop_exit: false }
+            if ret is .Some(r) { push_discard_id(mut stack, r.body, clause) }
+            let ai = arms.len()
+            while ai > 0 {
+                ai -= 1
+                push_discard_id(mut stack, arms[ai].body, clause)
+            }
+            push_discard_id(mut stack, body, if ret is .Some { used } else { ctx })
         }
         std.meta.ExprNode.Quote => ()
         node => {
@@ -1801,7 +1814,7 @@ priv fn id_push_scoped_children(pats: Vec<std.meta.PatNode>, exprs: Vec<std.meta
     match exprs[idx] {
         std.meta.ExprNode.Quote | std.meta.ExprNode.QuoteLet | std.meta.ExprNode.QuoteRead | std.meta.ExprNode.Quoted
         | std.meta.ExprNode.Hole | std.meta.ExprNode.All | std.meta.ExprNode.Race | std.meta.ExprNode.Fork
-        | std.meta.ExprNode.Scope | std.meta.ExprNode.WithTimeout => false
+        | std.meta.ExprNode.Scope | std.meta.ExprNode.WithTimeout | std.meta.ExprNode.Handle => false
         std.meta.ExprNode.Closure { closure } => {
             for p in closure.params { if p.name != "" && p.name == forbid { return false } }
             id_push_scan(mut stack, closure.body, 1u8)

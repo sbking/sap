@@ -179,8 +179,8 @@ fn reflect_declaration(own: MemberInput, move def: blood.Def) -> Reflection fail
         }
         .Const { origin, ty, budget, export_name, .. } => .Const { origin, ty, budget, value: end, export_name }
         // Reflection sees a service's interface, never its method bodies.
-        .Service { origin, ops, shareable, default_layer, defaults: .Some(_), attrs } => {
-            .Service { origin, ops, shareable, default_layer, defaults: .None, attrs }
+        .Service { origin, ops, shareable, default_layer, defaults: .Some(_), attrs, mode } => {
+            .Service { origin, ops, shareable, default_layer, defaults: .None, attrs, mode }
         }
         .Trait { origin, type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, defaults: .Some(_) } => {
             .Trait {

@@ -209,8 +209,8 @@ test "expression leaf tags keep the shared binder and typed-reference bytes" {
 
 /// One table, both ends: the constants are the encoding, so a renumber fails here first.
 test "the expression tag table pins every wire byte" {
-    let want: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47]
-    let got: Vec<u8> = [EXPR_TAG_LIT, EXPR_TAG_BINDER, EXPR_TAG_DEF, EXPR_TAG_UNARY, EXPR_TAG_BINARY, EXPR_TAG_LET, EXPR_TAG_ASSIGN, EXPR_TAG_BLOCK, EXPR_TAG_IF, EXPR_TAG_MATCH, EXPR_TAG_TAIL_LOOP, EXPR_TAG_RECUR, EXPR_TAG_BREAK, EXPR_TAG_REGION, EXPR_TAG_CALL, EXPR_TAG_STRUCT_INIT, EXPR_TAG_ENUM_INIT, EXPR_TAG_FIELD, EXPR_TAG_INDEX, EXPR_TAG_TUPLE, EXPR_TAG_HOLE, EXPR_TAG_BYTE_SLICE, EXPR_TAG_FOR, EXPR_TAG_FAIL, EXPR_TAG_PROPAGATE, EXPR_TAG_TRY, EXPR_TAG_STRUCT_UPDATE, EXPR_TAG_PROVIDE, EXPR_TAG_CALL_CLOSURE, EXPR_TAG_CLOSURE, EXPR_TAG_ARRAY_REPEAT, EXPR_TAG_LIST, EXPR_TAG_IS, EXPR_TAG_DESTRUCTURE, EXPR_TAG_ASSERT, EXPR_TAG_SCOPE, EXPR_TAG_ALL, EXPR_TAG_RACE, EXPR_TAG_FORK, EXPR_TAG_QUOTE, EXPR_TAG_FAIL_VALUE, EXPR_TAG_RETURN, EXPR_TAG_DEFER, EXPR_TAG_ERRDEFER, EXPR_TAG_MOVE, EXPR_TAG_DEF_TYPED, EXPR_TAG_RACE_OK, EXPR_TAG_WITH_TIMEOUT]
+    let want: Vec<u8> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48]
+    let got: Vec<u8> = [EXPR_TAG_LIT, EXPR_TAG_BINDER, EXPR_TAG_DEF, EXPR_TAG_UNARY, EXPR_TAG_BINARY, EXPR_TAG_LET, EXPR_TAG_ASSIGN, EXPR_TAG_BLOCK, EXPR_TAG_IF, EXPR_TAG_MATCH, EXPR_TAG_TAIL_LOOP, EXPR_TAG_RECUR, EXPR_TAG_BREAK, EXPR_TAG_REGION, EXPR_TAG_CALL, EXPR_TAG_STRUCT_INIT, EXPR_TAG_ENUM_INIT, EXPR_TAG_FIELD, EXPR_TAG_INDEX, EXPR_TAG_TUPLE, EXPR_TAG_HOLE, EXPR_TAG_BYTE_SLICE, EXPR_TAG_FOR, EXPR_TAG_FAIL, EXPR_TAG_PROPAGATE, EXPR_TAG_TRY, EXPR_TAG_STRUCT_UPDATE, EXPR_TAG_PROVIDE, EXPR_TAG_CALL_CLOSURE, EXPR_TAG_CLOSURE, EXPR_TAG_ARRAY_REPEAT, EXPR_TAG_LIST, EXPR_TAG_IS, EXPR_TAG_DESTRUCTURE, EXPR_TAG_ASSERT, EXPR_TAG_SCOPE, EXPR_TAG_ALL, EXPR_TAG_RACE, EXPR_TAG_FORK, EXPR_TAG_QUOTE, EXPR_TAG_FAIL_VALUE, EXPR_TAG_RETURN, EXPR_TAG_DEFER, EXPR_TAG_ERRDEFER, EXPR_TAG_MOVE, EXPR_TAG_DEF_TYPED, EXPR_TAG_RACE_OK, EXPR_TAG_WITH_TIMEOUT, EXPR_TAG_HANDLE]
     assert got == want
     assert EXPR_TAG_TABLE_END == want[45]
 }
@@ -220,7 +220,7 @@ test "the expression tag table pins every wire byte" {
 test "a tag past the expression table and an out-of-range binder are malformed" {
     let d = empty_def()
     let r = Reader {}
-    let past: Vec<u8> = [EXPR_TAG_WITH_TIMEOUT + 1]
+    let past: Vec<u8> = [EXPR_TAG_HANDLE + 1]
     assert try { read_expr(past.view_of(), mut r, mut d)?; false } catch { Malformed { at } => at == 0, Unsupported { .. } => false }
     let empty_binder: Vec<u8> = [EXPR_TAG_BINDER, 0, 0, 0, 0]
     let d2 = empty_def()
@@ -420,6 +420,79 @@ test "with_timeout wire tag 47 round-trips flat and nested forms, records calls 
     let bt2 = empty_def()
     let rt2 = Reader {}
     assert try { let _ = read_expr(trunc_body.view_of(), mut rt2, mut bt2)?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
+}
+
+/// `handle` (tag 48) writes its effect reference, the body, each clause's op name, binder count
+/// and body, then the `return` clause; clause binders are the codec's own `v<level>` names.
+test "handle wire tag 48 round-trips clauses, binders and its return clause" {
+    let h_eff = blood.Hash { a: 7, b: 0, c: 0, d: 0 }
+    let d = empty_def()
+    d.slots = [blood.Slot { target: h_eff, iface: false, body: true, calls: false }]
+    d.refs = [blood.DefRef.External { slot: 0 }]
+    d.exprs = [
+        std.meta.ExprNode.Handle {
+            effect: std.meta.Def { id: 0 },
+            body: std.meta.Expr { id: 1 },
+            arms: [
+                std.meta.HandleArm { op: "yield", binders: ["v0", "v1"], body: std.meta.Expr { id: 2 } },
+                std.meta.HandleArm { op: "stop", binders: ["v0"], body: std.meta.Expr { id: 3 } },
+            ],
+            ret: Option.Some(std.meta.HandleReturn { binder: "v0", body: std.meta.Expr { id: 4 } }),
+        },
+        std.meta.ExprNode.Lit { lit: std.meta.Literal.U64 { value: 1u64 } },
+        std.meta.ExprNode.Local { name: "v1" },
+        std.meta.ExprNode.Lit { lit: std.meta.Literal.Unit {} },
+        std.meta.ExprNode.Local { name: "v0" },
+    ]
+    let wire: Vec<u8> = []
+    put_expr(d, std.meta.Expr { id: 0 }, mut wire)?
+    assert wire[0] == EXPR_TAG_HANDLE
+    let back = empty_def()
+    let r = Reader {}
+    let e = read_expr(wire.view_of(), mut r, mut back)?
+    assert r.at == wire.len() && back.exprs.len() == 5
+    assert match back.exprs[e.id] {
+        std.meta.ExprNode.Handle { effect, body, arms, ret } =>
+            effect.id == 0 && body.id == 1 && arms.len() == 2
+            && arms[0].op == "yield" && arms[0].binders == ["v0", "v1"] && arms[0].body.id == 2
+            && arms[1].op == "stop" && arms[1].binders == ["v0"] && arms[1].body.id == 3
+            && ret is Option.Some(rr) && rr.binder == "v0" && rr.body.id == 4
+        _ => false
+    }
+    assert back.exprs[2] is std.meta.ExprNode.Local { name } && name == "v1"
+    let again: Vec<u8> = []
+    put_expr(back, e, mut again)?
+    assert again == wire
+
+    // No clauses and no `return` round-trip too.
+    let bare = empty_def()
+    bare.slots = d.slots.clone()
+    bare.refs = d.refs.clone()
+    bare.exprs = [
+        std.meta.ExprNode.Handle { effect: std.meta.Def { id: 0 }, body: std.meta.Expr { id: 1 }, arms: [], ret: Option<std.meta.HandleReturn>.None },
+        std.meta.ExprNode.Lit { lit: std.meta.Literal.Unit {} },
+    ]
+    let wb: Vec<u8> = []
+    put_expr(bare, std.meta.Expr { id: 0 }, mut wb)?
+    let bb = empty_def()
+    let rb = Reader {}
+    let eb = read_expr(wb.view_of(), mut rb, mut bb)?
+    assert rb.at == wb.len() && bb.exprs[eb.id] is std.meta.ExprNode.Handle { arms, ret, .. } && arms.len() == 0 && ret is Option.None
+
+    // A binder that is not the codec's next level is refused on write; a cut stream on read.
+    let named = d.clone()
+    named.exprs[0] = std.meta.ExprNode.Handle {
+        effect: std.meta.Def { id: 0 },
+        body: std.meta.Expr { id: 1 },
+        arms: [std.meta.HandleArm { op: "yield", binders: ["k", "v1"], body: std.meta.Expr { id: 2 } }],
+        ret: Option<std.meta.HandleReturn>.None,
+    }
+    let wbad: Vec<u8> = []
+    assert try { put_expr(named, std.meta.Expr { id: 0 }, mut wbad)?; false } catch { Unsupported { .. } => true, Malformed { .. } => false }
+    let trunc = wire.slice(0u64, wire.len() - 1u64).clone()
+    let bt = empty_def()
+    let rt = Reader {}
+    assert try { let _ = read_expr(trunc.view_of(), mut rt, mut bt)?; false } catch { Malformed { .. } => true, Unsupported { .. } => false }
 }
 
 /// `try { body } catch { _ => ? }` encodes zero explicit arms with `pass_on = true`; empty

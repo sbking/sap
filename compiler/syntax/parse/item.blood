@@ -354,6 +354,8 @@ priv struct ItemHead {
     priv item_lo: u32
     priv is_shareable: bool
     priv is_extern: bool
+    /// `multishot` before `effect`.
+    priv is_multishot: bool
     priv kw_kind: Tok
     priv kw_lo: u32
     priv name_start: u64
@@ -361,10 +363,14 @@ priv struct ItemHead {
     priv name_span: TextSpan
 }
 
-/// Parse an item's `shareable`/`extern` modifiers, keyword, and declared name without reading
-/// generics, parameters, trailing clauses, or the body.
+/// Parse an item's `shareable`/`extern`/`multishot` modifiers, keyword, and declared name without
+/// reading generics, parameters, trailing clauses, or the body.
 priv fn parse_item_head(mut c: ParseCursor) -> ItemHead fails { Rejected } {
     let item_lo = peek_lo(c)
+    let is_multishot = eat_ctx(mut c, .Multishot)
+    if is_multishot && !at_ctx(c, .Effect) {
+        fail parse_gap(peek_lo(c), "expected `effect` after `multishot`: a multi-shot control effect is `multishot effect Name { .. }`")
+    }
     let is_shareable = eat_ctx(mut c, .Shareable)
     let is_extern = eat_ctx(mut c, .Extern)
     if is_shareable && !is_extern && !at_ctx(c, .Service) {
@@ -382,7 +388,7 @@ priv fn parse_item_head(mut c: ParseCursor) -> ItemHead fails { Rejected } {
         .Keyword { k: .Test } => item_test_name(mut c, "test")?,
         .Context { k: .Prop } => item_test_name(mut c, "property")?,
         .Keyword { k: .Fn | .Const } | .Context { k: .Layer | .Bundle } => parse_type_path(mut c)?,
-        .Keyword { k: .Struct | .Enum } | .Context { k: .Trait | .Service | .Type } => {
+        .Keyword { k: .Struct | .Enum } | .Context { k: .Trait | .Service | .Effect | .Type } => {
             if peek_kind(c) is .Keyword { k: .SelfType }
                 && !(next_kind(c) is .Punct { p: .Dot })
             {
@@ -400,7 +406,7 @@ priv fn parse_item_head(mut c: ParseCursor) -> ItemHead fails { Rejected } {
     } else {
         parsed_span(c, c.tokens[name_start].span.lo)
     }
-    ItemHead { item_lo, is_shareable, is_extern, kw_kind, kw_lo, name_start, name, name_span }
+    ItemHead { item_lo, is_shareable, is_extern, is_multishot, kw_kind, kw_lo, name_start, name, name_span }
 }
 
 /// Whether [[parse_item_name_span]] matches an identifier path (or trailing dotted suffix) or a
@@ -564,7 +570,7 @@ pub fn parse_item_name_span(src: str, label: str, kind: ItemNameKind) -> ItemHea
 /// Surface children index shared arenas. Dispatch before parsing a name so that an unknown item
 /// fails at its keyword.
 pub fn parse_item(mut c: ParseCursor, mut tree: Surface) fails { Rejected } {
-    let ItemHead { item_lo, is_shareable, is_extern, kw_kind, kw_lo, name, name_span, .. } =
+    let ItemHead { item_lo, is_shareable, is_extern, is_multishot, kw_kind, kw_lo, name, name_span, .. } =
         parse_item_head(mut c)?
     if kw_kind is Tok.Keyword { k: Keyword.Fn } {
         let item = item_fn(mut c, mut tree, move name, kw_lo, ItemOwner.File, Option<str>.None)?
@@ -599,9 +605,10 @@ pub fn parse_item(mut c: ParseCursor, mut tree: Surface) fails { Rejected } {
             let generics = parse_generics_with(mut c, mut tree, true)?
             SurfaceItemKind.Trait { generics, members: item_members(mut c, mut tree, ItemOwner.Trait)? }
         },
-        Tok.Context { k: ContextWord.Service } => {
+        Tok.Context { k: ContextWord.Service | ContextWord.Effect } => {
+            let mode = if !(kw_kind is Tok.Context { k: ContextWord.Effect }) { ServiceMode.Ordinary } else if is_multishot { ServiceMode.MultiShot } else { ServiceMode.OneShot }
             let default_layer: Option<SurfaceTyId> = if eat_ctx(mut c, ContextWord.Default) { Option.Some(parse_type(mut c, mut tree)?) } else { Option.None }
-            SurfaceItemKind.Service { members: item_members(mut c, mut tree, if is_extern { ItemOwner.Extern } else { ItemOwner.Service })?, shareable: is_shareable, default_layer }
+            SurfaceItemKind.Service { members: item_members(mut c, mut tree, if is_extern { ItemOwner.Extern } else { ItemOwner.Service })?, shareable: is_shareable, default_layer, mode }
         },
         Tok.Context { k: ContextWord.Bundle } => if eat_punct(mut c, Punct.Assign) { SurfaceItemKind.Bundle { items: bundle_items(mut c, mut tree, kw_lo)? } } else { fail parse_gap(kw_lo, "a bundle is written `bundle Name = { A, B }`") },
         Tok.Context { k: ContextWord.Layer } => if eat_punct(mut c, Punct.Assign) { SurfaceItemKind.Bundle { items: bundle_items(mut c, mut tree, kw_lo)? } } else {

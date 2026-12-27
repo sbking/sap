@@ -1051,6 +1051,22 @@ priv fn lsp_nav_walk_expr(mut ctx: LspNavCtx, surf: blood.Surface, item_ns: str,
             lsp_nav_walk_expr(mut ctx, surf, item_ns, duration, next)
             lsp_nav_walk_expr(mut ctx, surf, item_ns, body, next)
         }
+        .Handle { body, effect, arms, ret } => {
+            lsp_nav_walk_expr(mut ctx, surf, item_ns, body, next)
+            lsp_nav_walk_ty(mut ctx, surf, item_ns, effect, next)
+            let clauses = arms.clone()
+            if ret is .Some(r) { clauses.push(r.clone()) }
+            for arm in clauses {
+                let mark = ctx.locals.len()
+                for b in arm.binders {
+                    if b.name.len() > 0 {
+                        lsp_nav_bind_local(mut ctx, b.name, blood.lsp.ByteSpan.new(b.span.lo.to_u64(), b.span.hi.to_u64()))
+                    }
+                }
+                lsp_nav_walk_expr(mut ctx, surf, item_ns, arm.body, next)
+                lsp_nav_truncate_locals(mut ctx, mark)
+            }
+        }
         .Let { name, ty, value, body } => {
             if ty is .Some(t) {
                 lsp_nav_walk_ty(mut ctx, surf, item_ns, t, next)

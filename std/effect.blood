@@ -1,0 +1,45 @@
+/// Control effects: the continuation a `handle ... with` clause receives for the suspended rest of
+/// the handled body. `effect S { .. }` declares a one-shot control effect and `multishot effect S
+/// { .. }` a multi-shot one; an ordinary `service S { .. }` stays on the `layer`/`provide` path.
+///
+/// A clause for `fn op(p: P) -> T` binds `op(p, k) => ..`, where `k` is a `Resume<T, R>` (one-shot)
+/// or a `MultiResume<T, R>` (multi-shot) and `R` is the `handle` expression's type. Inside a clause
+/// the bare names `resume` and `abort` mean `std.effect.resume` and `std.effect.abort` unless a
+/// local or a definition in scope already takes the name.
+///
+/// Only the front end knows these forms so far: checking refuses `handle` until the continuation
+/// runtime lands, so no `Resume` or `MultiResume` value is ever made.
+namespace std;
+
+/// A one-shot continuation: the captured rest of a handled body, waiting for the `T` its
+/// operation returns, that finishes with the handler's `R`. It is used exactly once, by
+/// `resume(move k, value)` or `abort(move k)`; it cannot be copied, cloned, stored or sent.
+@prelude
+pub linear struct std.effect.Resume<T, R> {
+    priv handle: u64
+}
+
+/// A multi-shot continuation, the clause binder of a `multishot effect` operation: like `Resume`,
+/// but meant to run the captured rest more than once. Nothing makes one yet; its resume and abort
+/// calls arrive with the continuation runtime.
+@prelude
+pub linear struct std.effect.MultiResume<T, R> {
+    priv handle: u64
+}
+
+/// `resume(move k, value)`: runs the captured rest of the handled body with `value` as its
+/// operation's result, under the same handler, and returns the `R` the handler finishes with.
+/// Inside a handler clause the bare name `resume` resolves here; this body never runs, because
+/// nothing makes a `Resume` yet.
+pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
+    let std.effect.Resume { .. } = move k
+    loop {}
+}
+
+/// `abort(move k)`: drops the captured rest of the handled body without running it, running its
+/// `defer` and `errdefer` actions innermost first and dropping what it still owns. Inside a
+/// handler clause the bare name `abort` resolves here; this body never runs, because nothing
+/// makes a `Resume` yet.
+pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) {
+    let std.effect.Resume { .. } = move k
+}

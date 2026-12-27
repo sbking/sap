@@ -58,6 +58,8 @@ namespace blood.eval
 @derive impl Reflect for std.meta.QuoteTree;
 @derive impl Reflect for std.meta.Quote;
 @derive impl Reflect for std.meta.OnFail;
+@derive impl Reflect for std.meta.HandleArm;
+@derive impl Reflect for std.meta.HandleReturn;
 @derive impl Reflect for std.meta.ExprNode;
 @derive impl Reflect for std.meta.ImplFn;
 @derive impl Reflect for std.meta.ForwardAttr;

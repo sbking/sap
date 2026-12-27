@@ -425,7 +425,7 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
                 blood.SigNode.Test { params: sig_params }
             }
         }
-        blood.DefKind.Service { origin, ops, shareable, defaults } => {
+        blood.DefKind.Service { origin, ops, shareable, defaults, mode } => {
             let foreign: bool = def_service_foreign(ops)
             let projected = sn_ops_ix(d, deps, ops, foreign, false, mut types, mut ix, mut values, mut wants)?
             if foreign { sn_extern_binders(projected, types)? }
@@ -433,7 +433,7 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
                 .Some(methods) => [m.op for m in methods.bodies]
                 .None => []
             }
-            blood.SigNode.Service { origin: sn_origin(origin), ops: projected, foreign, shareable, defaults: ordinals }
+            blood.SigNode.Service { origin: sn_origin(origin), ops: projected, foreign, shareable, defaults: ordinals, mode }
         }
         blood.DefKind.Layer { targets, self_type, params, steps, services, ops, fails, rest } => {
             let self_ty: Option<blood.TyId> = match self_type {

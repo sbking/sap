@@ -180,11 +180,43 @@ priv fn print_atom(d: blood.Def, p: blood.Presentation, e: std.meta.Expr, mut o:
             put(mut o, "${punct_text(blood.Punct.RParen)} ")
             print_braced(d, p, body, mut o)?
         }
+        std.meta.ExprNode.Handle { effect, body, arms, ret } => print_handle(d, p, e, effect, body, arms, ret, mut o)?
         std.meta.ExprNode.Provide { .. } => fail print_gap(blood.Construct.Provide, blood.Site.Whole)
         std.meta.ExprNode.Quoted { .. } | std.meta.ExprNode.QuoteRead { .. } | std.meta.ExprNode.QuoteLet { .. } => fail print_gap(blood.Construct.Quote, blood.Site.Whole)
         std.meta.ExprNode.Bool { .. } | std.meta.ExprNode.Int { .. } | std.meta.ExprNode.Uint { .. } | std.meta.ExprNode.LitU64 { .. } | std.meta.ExprNode.LitI64 { .. } | std.meta.ExprNode.Str { .. } => fail print_gap(blood.Construct.PrintLiteral, blood.Site.Whole)
         std.meta.ExprNode.Buffer { .. } => fail print_gap(blood.Construct.Malformed, blood.Site.Whole)
     }
+}
+
+/// `handle { body } with Effect { op(a, k) => expr, return(x) => expr }`: one clause per line,
+/// comma-separated like match arms, `return` last. Clause binders are one flat list in the
+/// order resolve bound them (`scoped_pres_locals`); a binder that binds nothing prints `_`.
+priv fn print_handle(d: blood.Def, p: blood.Presentation, e: std.meta.Expr, effect: std.meta.Def, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>, mut o: Out) fails { blood.Unsupported } {
+    if body.id == e.id { fail print_gap(blood.Construct.Malformed, blood.Site.Whole) }
+    put(mut o, "${expr_head_text(blood.ExprHead.Handle)} ")
+    print_braced(d, p, body, mut o)?
+    put(mut o, " ${context_text(blood.ContextWord.With)} ${ref_name(d, p, effect)?} ${punct_text(blood.Punct.LBrace)}")
+    o.indent = o.indent + 1
+    let total = arms.len() + if ret is Option.Some { 1u64 } else { 0u64 }
+    let k: u64 = 0
+    for i in 0..arms.len() {
+        let arm = arms[i]
+        if arm.body.id == e.id { fail print_gap(blood.Construct.Malformed, blood.Site.Whole) }
+        newline(mut o); put(mut o, escape_ident(arm.op)); put(mut o, punct_text(blood.Punct.LParen))
+        for j in 0..arm.binders.len() {
+            item_comma(j, mut o); put(mut o, closure_binder_name(o, p, e, k, arm.binders[j])); k += 1
+        }
+        put(mut o, "${punct_text(blood.Punct.RParen)} ${punct_text(blood.Punct.FatArrow)} ")
+        print_expr(d, p, arm.body, mut o)?
+        if i + 1 < total { put(mut o, punct_text(blood.Punct.Comma)) }
+    }
+    if ret is Option.Some(r) {
+        if r.body.id == e.id { fail print_gap(blood.Construct.Malformed, blood.Site.Whole) }
+        newline(mut o)
+        put(mut o, "${keyword_text(blood.Keyword.Return)}${punct_text(blood.Punct.LParen)}${closure_binder_name(o, p, e, k, r.binder)}${punct_text(blood.Punct.RParen)} ${punct_text(blood.Punct.FatArrow)} ")
+        print_expr(d, p, r.body, mut o)?
+    }
+    o.indent = o.indent - 1; newline(mut o); put(mut o, punct_text(blood.Punct.RBrace))
 }
 
 /// An unwritten hole annotation resolves to the `mut ()` sentinel (`blood.expr_hole_node`), whose
@@ -629,7 +661,7 @@ priv fn statement_form(n: std.meta.ExprNode) -> bool { n is std.meta.ExprNode.As
 /// An `assert` and a `try` value take a whole expression too, so `(try f()) == x` keeps its parens.
 priv fn block_headed(n: std.meta.ExprNode) -> bool {
     match n {
-        std.meta.ExprNode.If | std.meta.ExprNode.Match | std.meta.ExprNode.Try | std.meta.ExprNode.TailLoop | std.meta.ExprNode.For | std.meta.ExprNode.Closure | std.meta.ExprNode.Let | std.meta.ExprNode.Block | std.meta.ExprNode.Destructure | std.meta.ExprNode.Defer | std.meta.ExprNode.Errdefer | std.meta.ExprNode.Region | std.meta.ExprNode.ProvideItems | std.meta.ExprNode.Scope | std.meta.ExprNode.All | std.meta.ExprNode.Race | std.meta.ExprNode.Fork | std.meta.ExprNode.WithTimeout | std.meta.ExprNode.Quote | std.meta.ExprNode.Assert => true
+        std.meta.ExprNode.If | std.meta.ExprNode.Match | std.meta.ExprNode.Try | std.meta.ExprNode.TailLoop | std.meta.ExprNode.For | std.meta.ExprNode.Closure | std.meta.ExprNode.Let | std.meta.ExprNode.Block | std.meta.ExprNode.Destructure | std.meta.ExprNode.Defer | std.meta.ExprNode.Errdefer | std.meta.ExprNode.Region | std.meta.ExprNode.ProvideItems | std.meta.ExprNode.Scope | std.meta.ExprNode.All | std.meta.ExprNode.Race | std.meta.ExprNode.Fork | std.meta.ExprNode.WithTimeout | std.meta.ExprNode.Handle | std.meta.ExprNode.Quote | std.meta.ExprNode.Assert => true
         std.meta.ExprNode.FailValue { on_fail, .. } => on_fail is std.meta.OnFail.Result
         _ => false
     }
@@ -874,7 +906,7 @@ priv fn cond_trailing_block(d: blood.Def, e: std.meta.Expr) -> bool {
 /// reads that `{` as the branch's, so only a parenthesized condition parses back.
 priv fn cond_headed(n: std.meta.ExprNode) -> bool {
     match n {
-        std.meta.ExprNode.Scope | std.meta.ExprNode.All | std.meta.ExprNode.Race | std.meta.ExprNode.Fork | std.meta.ExprNode.WithTimeout | std.meta.ExprNode.Assign | std.meta.ExprNode.Fail | std.meta.ExprNode.Return | std.meta.ExprNode.Break | std.meta.ExprNode.Recur | std.meta.ExprNode.Quote | std.meta.ExprNode.Assert => true
+        std.meta.ExprNode.Scope | std.meta.ExprNode.All | std.meta.ExprNode.Race | std.meta.ExprNode.Fork | std.meta.ExprNode.WithTimeout | std.meta.ExprNode.Handle | std.meta.ExprNode.Assign | std.meta.ExprNode.Fail | std.meta.ExprNode.Return | std.meta.ExprNode.Break | std.meta.ExprNode.Recur | std.meta.ExprNode.Quote | std.meta.ExprNode.Assert => true
         std.meta.ExprNode.FailValue { on_fail, .. } => on_fail is std.meta.OnFail.Result
         _ => false
     }

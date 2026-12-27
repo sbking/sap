@@ -1016,7 +1016,8 @@ priv fn propagate_outer_gated_node(
         | std.meta.ExprNode.Int { .. } | std.meta.ExprNode.Uint { .. } | std.meta.ExprNode.LitU64 { .. }
         | std.meta.ExprNode.LitI64 { .. } | std.meta.ExprNode.Str { .. } | std.meta.ExprNode.Param { .. }
         | std.meta.ExprNode.Buffer { .. } | std.meta.ExprNode.Provide { .. } | std.meta.ExprNode.Return { .. }
-        | std.meta.ExprNode.Defer { .. } | std.meta.ExprNode.Errdefer { .. } | std.meta.ExprNode.WithTimeout { .. } => handled = false
+        | std.meta.ExprNode.Defer { .. } | std.meta.ExprNode.Errdefer { .. } | std.meta.ExprNode.WithTimeout { .. }
+        | std.meta.ExprNode.Handle { .. } => handled = false
     }
     handled
 }
@@ -1237,6 +1238,11 @@ priv fn propagate_outer_body_node(
         std.meta.ExprNode.WithTimeout { duration, body: dbody, .. } => {
             mark_may_true(mut slots, i, duration.id, mut work, mut in_work)
             mark_may_true(mut slots, i, dbody.id, mut work, mut in_work)
+        }
+        std.meta.ExprNode.Handle { body: hbody, arms, ret, .. } => {
+            mark_may_true(mut slots, i, hbody.id, mut work, mut in_work)
+            for arm in arms { mark_may_true(mut slots, i, arm.body.id, mut work, mut in_work) }
+            if ret is .Some(r) { mark_may_true(mut slots, i, r.body.id, mut work, mut in_work) }
         }
         .Quote { quote } => {
             if !mark_quote_tree(mut slots, i, quote.tree, 0, mut work, mut in_work) {

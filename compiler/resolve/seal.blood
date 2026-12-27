@@ -75,8 +75,8 @@ pub fn seal_bytes(d: blood.Def, at: blood.TextSpan) -> Vec<u8> fails { blood.Rej
 }
 
 /// In-memory variant tag for `seal_read`'s wire-preorder check (never serialized or hashed).
-/// Tags `0..=47` mirror `blood.codec` wire tags (`45` stays reserved for `EXPR_TAG_DEF_TYPED`);
-/// `48..=60` cover `Param` and the 12 non-wire variants. Exhaustive with no wildcard so a new
+/// Tags `0..=48` mirror `blood.codec` wire tags (`45` stays reserved for `EXPR_TAG_DEF_TYPED`);
+/// `49..=61` cover `Param` and the 12 non-wire variants. Exhaustive with no wildcard so a new
 /// `ExprNode` variant fails to compile instead of silently aliasing `255u8`.
 @inline
 priv fn seal_expr_tag(n: std.meta.ExprNode) -> u8 {
@@ -127,19 +127,20 @@ priv fn seal_expr_tag(n: std.meta.ExprNode) -> u8 {
         std.meta.ExprNode.Errdefer { .. } => 43u8
         std.meta.ExprNode.Move { .. } => 44u8
         std.meta.ExprNode.WithTimeout { .. } => 47u8
-        std.meta.ExprNode.Quoted { .. } => 48u8
-        std.meta.ExprNode.QuoteRead { .. } => 49u8
-        std.meta.ExprNode.QuoteLet { .. } => 50u8
-        std.meta.ExprNode.Unit => 51u8
-        std.meta.ExprNode.Bool { .. } => 52u8
-        std.meta.ExprNode.Int { .. } => 53u8
-        std.meta.ExprNode.Uint { .. } => 54u8
-        std.meta.ExprNode.LitU64 { .. } => 55u8
-        std.meta.ExprNode.LitI64 { .. } => 56u8
-        std.meta.ExprNode.Str { .. } => 57u8
-        std.meta.ExprNode.Param { .. } => 58u8
-        std.meta.ExprNode.Buffer { .. } => 59u8
-        std.meta.ExprNode.Provide { .. } => 60u8
+        std.meta.ExprNode.Handle { .. } => 48u8
+        std.meta.ExprNode.Quoted { .. } => 49u8
+        std.meta.ExprNode.QuoteRead { .. } => 50u8
+        std.meta.ExprNode.QuoteLet { .. } => 51u8
+        std.meta.ExprNode.Unit => 52u8
+        std.meta.ExprNode.Bool { .. } => 53u8
+        std.meta.ExprNode.Int { .. } => 54u8
+        std.meta.ExprNode.Uint { .. } => 55u8
+        std.meta.ExprNode.LitU64 { .. } => 56u8
+        std.meta.ExprNode.LitI64 { .. } => 57u8
+        std.meta.ExprNode.Str { .. } => 58u8
+        std.meta.ExprNode.Param { .. } => 59u8
+        std.meta.ExprNode.Buffer { .. } => 60u8
+        std.meta.ExprNode.Provide { .. } => 61u8
     }
 }
 

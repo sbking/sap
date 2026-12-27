@@ -402,3 +402,13 @@ test "reads local, pool-backed and mixed signature rows through sig_view" {
     sig_test_two_pools(first, second)
     assert first.len() == 2 && second.len() == 2
 }
+
+test "Sig.takes_evidence holds for an ordinary service with ops and never for a control effect" {
+    let op = SigOp { name: "next", params: [], ret: Ordinal.of(0), fails: [], symbol: Option.None }
+    let plain = sig_test_sig(move SigNode.Service { origin: NominalOrigin { a: 1, b: 2 }, ops: [op.clone()], foreign: false }, move Types { nodes: [TyNode.Unit] })
+    let once = sig_test_sig(move SigNode.Service { origin: NominalOrigin { a: 1, b: 2 }, ops: [op.clone()], foreign: false, mode: ServiceMode.OneShot }, move Types { nodes: [TyNode.Unit] })
+    let many = sig_test_sig(move SigNode.Service { origin: NominalOrigin { a: 1, b: 2 }, ops: [op.clone()], foreign: false, mode: ServiceMode.MultiShot }, move Types { nodes: [TyNode.Unit] })
+    let empty = sig_test_sig(move SigNode.Service { origin: NominalOrigin { a: 1, b: 2 }, ops: [], foreign: false }, move Types { nodes: [] })
+    assert plain.takes_evidence()
+    assert !once.takes_evidence() && !many.takes_evidence() && !empty.takes_evidence()
+}

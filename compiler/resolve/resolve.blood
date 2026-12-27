@@ -153,8 +153,10 @@ priv const LEX_NONE: u32 = 0xFFFF_FFFFu32
 
 /// A lexical scope is a cursor into the item's append-only binder arena. Sibling scopes
 /// can share a parent without sharing a tail. Levels below `Ctx.params` name parameters.
+/// `in_handler` is set inside a `handle` operation clause, where a bare unbound `resume` or
+/// `abort` call means `std.effect.resume` or `std.effect.abort`.
 @derive(Copy)
-pub struct Scope { top: u32 = 0xFFFF_FFFFu32, depth: u32 = 0, bloom: u64 = 0u64, reach: LoopReach = LoopReach.NoLoop }
+pub struct Scope { top: u32 = 0xFFFF_FFFFu32, depth: u32 = 0, bloom: u64 = 0u64, reach: LoopReach = LoopReach.NoLoop, in_handler: bool = false }
 
 @inline
 @overflow(wrap)

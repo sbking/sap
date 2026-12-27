@@ -646,6 +646,7 @@ priv fn apply_step_children(d: blood.Def, mut r: NamesReader, mut wk: ApplyWork,
         | std.meta.ExprNode.Str { .. }
         | std.meta.ExprNode.Buffer { .. }
         | std.meta.ExprNode.Provide { .. } => fail Gap { what: "names: expression not in canonical codec" }
+        std.meta.ExprNode.Handle { .. } => fail Gap { what: "names: a `handle` expression is not evaluated at compile time" }
     }
 }
 

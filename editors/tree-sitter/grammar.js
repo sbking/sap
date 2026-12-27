@@ -51,14 +51,14 @@ const VIEW_EXCLUDED_WORDS = [
 
 const CONTEXT_WORDS = [
   'pub', 'prop', 'default', 'bundle', 'shareable',
-  'extern', 'service', 'layer', 'trait', 'impl', 'type', 'linear',
+  'extern', 'service', 'effect', 'multishot', 'with', 'layer', 'trait', 'impl', 'type', 'linear',
   'defer', 'errdefer', 'view', 'dyn',
   'fail', 'try', 'provide',
 ];
 
 const FORK_CONTEXT_WORDS = [
   'assert',
-  'scope', 'fork', 'all', 'race', 'race_ok', 'with_timeout', 'quote',
+  'scope', 'fork', 'all', 'race', 'race_ok', 'with_timeout', 'quote', 'handle',
 ];
 
 module.exports = grammar({
@@ -119,6 +119,7 @@ module.exports = grammar({
     [$.all_expr, $._ident],
     [$.race_expr, $._ident],
     [$.with_timeout_expr, $._ident],
+    [$.handle_expr, $._ident],
     // Additional contextual words allowed in `_ident` (compiler/syntax/parse_words.blood).
     [$.assert_expr, $._ident],
     [$.let_statement, $.assert_expr, $._ident],
@@ -331,9 +332,20 @@ module.exports = grammar({
 
     service_item: $ => seq(
       optional($._item_head),
-      optional('shareable'),
-      optional('extern'),
-      $._service_decl,
+      choice(
+        seq(optional('shareable'), optional('extern'), $._service_decl),
+        $._effect_decl,
+      ),
+    ),
+
+    // `effect` / `multishot effect`: a control effect, handled by `handle .. with` (compiler/syntax/parse/item.blood).
+    _effect_decl: $ => seq(
+      optional('multishot'),
+      'effect',
+      $._named_tparams,
+      '{',
+      repeat($._member),
+      '}',
     ),
 
     _service_decl: $ => seq(
@@ -735,6 +747,7 @@ module.exports = grammar({
       $.all_expr,
       $.race_expr,
       $.with_timeout_expr,
+      $.handle_expr,
       $.call_expr,
       $.generic_call_expr,
       $.applied_member_expr,
@@ -1168,6 +1181,27 @@ module.exports = grammar({
       ')',
       field('body', $.block),
     )),
+
+    // `handle { body } with Effect { op(a, k) => expr, return(x) => expr }`; `handle` stays an
+    // identifier unless a block and `with` follow (compiler/syntax/parse/expr.blood).
+    handle_expr: $ => prec.dynamic(1, seq(
+      'handle',
+      field('body', alias($._header_block, $.block)),
+      'with',
+      field('effect', $.type_path),
+      '{',
+      repeat(seq($.handle_clause, optional(','))),
+      '}',
+    )),
+
+    handle_clause: $ => seq(
+      field('op', choice('return', $._ident)),
+      '(',
+      optional(seq(field('binder', $._ident), repeat(seq(',', field('binder', $._ident))), optional(','))),
+      ')',
+      '=>',
+      field('body', $._expr),
+    ),
 
     // `quote` is a keyword only when `{` follows it as a quote expression; otherwise an identifier.
     quote_expr: $ => prec.dynamic(1, seq($.quote_open, alias($._header_block, $.block))),

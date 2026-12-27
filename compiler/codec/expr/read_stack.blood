@@ -27,6 +27,11 @@ priv struct LoopReadFrame {
     priv target: u64, priv total: u64, priv left: u64, priv saved_locals: u64,
     priv saved_arity: Option<u64>, priv inits: Vec<std.meta.LoopInit>,
 }
+/// A `handle` being read: its effect and body, the clauses read so far and how many are left.
+priv struct HandleReadFrame {
+    priv target: u64, priv effect: std.meta.Def, priv body_id: u64, priv saved_locals: u64,
+    priv left: u64, priv arms: Vec<std.meta.HandleArm>,
+}
 priv struct ProvideReadFrame {
     priv target: u64, priv left: u64, priv items: Vec<std.meta.ProvideItem>,
 }
@@ -52,6 +57,8 @@ priv enum ExprReadWork {
     BinRhs { target: u64, op: std.meta.BinOp, lhs_id: u64, saved_locals: u64 }
     Bin2Rhs { target: u64, kind: Bin2Kind, first_id: u64 }
     WithTimeoutBody { target: u64, duration_ty: std.meta.Def, timeout_ty: std.meta.Def, wait_fn: std.meta.Def, dur_id: u64 }
+    HandleAfterBody { frame: HandleReadFrame }
+    HandleArmNext { frame: HandleReadFrame }
     LetBody { target: u64, ty: std.meta.Ty, val_id: u64 }
     IfThen { target: u64, cond_id: u64, saved_locals: u64 }
     IfElse { target: u64, cond_id: u64, then_id: u64 }
@@ -202,7 +209,7 @@ priv fn start_arm(move frame: ArmsReadFrame, bs: [u8], mut r: Reader, mut d: blo
 pub fn read_expr(bs: [u8], mut r: Reader, mut d: blood.Def) -> std.meta.Expr fails { Malformed, Unsupported } {
     let first_tag = read_le(bs, mut r, 1)?.to_u8()
     if read_leaf_expr_direct(first_tag, bs, mut r, mut d)? is Option.Some { value } { return value }
-    if first_tag >= EXPR_TAG_TABLE_END && first_tag != EXPR_TAG_RACE_OK && first_tag != EXPR_TAG_WITH_TIMEOUT { fail Malformed { at: r.at - 1 } }
+    if first_tag >= EXPR_TAG_TABLE_END && !expr_tag_past_table_ok(first_tag) { fail Malformed { at: r.at - 1 } }
     let root_id = d.exprs.len()
     if root_id == 0 {
         let rem = bs.len - r.at
@@ -225,7 +232,7 @@ pub fn read_expr(bs: [u8], mut r: Reader, mut d: blood.Def) -> std.meta.Expr fai
                 let tag_at = r.at
                 let tag = read_le(bs, mut r, 1)?.to_u8()
                 if read_leaf_expr_direct(tag, bs, mut r, mut d)? is Option.Some { have_expr = false; continue }
-                if (tag >= EXPR_TAG_TABLE_END && tag != EXPR_TAG_RACE_OK && tag != EXPR_TAG_WITH_TIMEOUT) || cur_depth >= MAX_WIRE_DEPTH { fail Malformed { at: tag_at } }
+                if (tag >= EXPR_TAG_TABLE_END && !expr_tag_past_table_ok(tag)) || cur_depth >= MAX_WIRE_DEPTH { fail Malformed { at: tag_at } }
                 let child_depth = cur_depth + 1
                 have_expr = dispatch_compound_expr(tag, bs, mut r, mut d, mut work)?
                 while depths.len() < work.len() { depths.push(child_depth) }
@@ -380,6 +387,11 @@ priv fn dispatch_compound_expr(tag: u8, bs: [u8], mut r: Reader, mut d: blood.De
             let wait_fn = read_call_ref(bs, mut r, mut d)?
             if r.copy_at is Option.Some { value } { fail Malformed { at: value } }
             work.push(ExprReadWork.WithTimeoutBody { target: x, duration_ty, timeout_ty, wait_fn, dur_id: x + 1 })
+            true
+        }
+        EXPR_TAG_HANDLE => {
+            let effect = read_ref(bs, mut r, mut d)?
+            work.push(ExprReadWork.HandleAfterBody { frame: HandleReadFrame { target: x, effect, body_id: x + 1, saved_locals: r.locals, left: 0, arms: [] } })
             true
         }
         _ => fail Malformed { at: r.at - 1 }

@@ -446,14 +446,14 @@
 		<key>storage-type</key>
 		<dict>
 			<key>match</key>
-			<string>\b(fn|struct|enum|trait|impl|service|layer|bundle|type|test|prop|namespace)\b</string>
+			<string>\b(fn|struct|enum|trait|impl|service|effect|layer|bundle|type|test|prop|namespace)\b</string>
 			<key>name</key>
 			<string>storage.type.blood</string>
 		</dict>
 		<key>storage-modifier</key>
 		<dict>
 			<key>match</key>
-			<string>\b(pub|priv|mut|move|view|linear|shareable|extern|default|dyn)\b</string>
+			<string>\b(pub|priv|mut|move|view|linear|multishot|shareable|extern|default|dyn)\b</string>
 			<key>name</key>
 			<string>storage.modifier.blood</string>
 		</dict>
@@ -556,14 +556,14 @@
 		<key>keyword-concurrency</key>
 		<dict>
 			<key>match</key>
-			<string>(?&lt;![.#$])\b(?:(scope)(?=\s*(?:\{|\(\s*max_concurrency\s*=))|(with_timeout)(?=\s*\()|(fork|all|race_ok|race)(?=\s*\{))</string>
+			<string>(?&lt;![.#$])\b(?:(scope)(?=\s*(?:\{|\(\s*max_concurrency\s*=))|(with_timeout)(?=\s*\()|(fork|all|race_ok|race|handle)(?=\s*\{))</string>
 			<key>name</key>
 			<string>keyword.control.blood</string>
 		</dict>
 		<key>keyword-other</key>
 		<dict>
 			<key>match</key>
-			<string>\b(let|const|requires|ensures|needs|fails|where|from|is|assert|fail|quote)\b</string>
+			<string>\b(let|const|requires|ensures|needs|fails|where|from|is|with|assert|fail|quote)\b</string>
 			<key>name</key>
 			<string>keyword.other.blood</string>
 		</dict>

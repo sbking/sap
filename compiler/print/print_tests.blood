@@ -55,6 +55,7 @@ test "printer escapes keyword path segments, prints mut binder types, numbered a
     assert escape_ident("iffy") == "iffy"
     assert escape_ident("namespace") == "r#namespace"
     assert escape_ident("with_timeout") == "r#with_timeout"
+    assert escape_ident("handle") == "handle" && escape_ident("with") == "r#with"
     assert escape_ident("r#fn") == "r#fn"
 
     let d_copy = blood.codec.empty_def()
@@ -2219,4 +2220,18 @@ test "with_timeout prints and reparses, refuses self-referential children, and w
     let printed_cond = print(d_cond, p)?
     assert printed_cond.text.contains("(with_timeout(5u64)")
     assert blood.parse(printed_cond.text)?.items.len() == 1
+}
+
+/// `effect` and `multishot effect` print their own keywords, and `handle` prints its body, the
+/// effect, one clause per line with its binders (`_` for one that binds nothing) and `return` last.
+test "printer round-trips effect items and a handle expression" {
+    let (one, two) = reprint_with("namespace t; effect Yield { fn yield(v: u64) }", [])?
+    assert two == one && one.contains("effect Yield") && !one.contains("service")
+    let (three, four) = reprint_with("namespace t; multishot effect Choice { fn choose() -> bool }", [])?
+    assert four == three && three.contains("multishot effect Choice")
+    let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with Gen { next(v, k) => resume(k, v), stop(_) => 0, return(x) => x } }"
+    let (five, six) = reprint_with(src, ["t.Gen", "std.effect.resume"])?
+    assert six == five
+    assert five.contains("handle {") && five.contains("} with ") && five.contains("next(v, k) => ")
+    assert five.contains("stop(_) => 0") && five.contains("return(x) => x")
 }

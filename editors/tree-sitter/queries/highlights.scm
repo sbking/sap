@@ -32,6 +32,9 @@
   "impl"
   "type"
   "service"
+  "effect"
+  "multishot"
+  "with"
   "shareable"
   "extern"
   "default"
@@ -77,6 +80,7 @@
   "race"
   "race_ok"
   "with_timeout"
+  "handle"
 ] @keyword
 
 (self) @variable.special
