@@ -288,6 +288,10 @@ priv fn il_apply_wave(
     layout: IlWaveLayout,
     leaves: Vec<compiler.UnitLeaf>,
 ) -> Option<compiler.BirFunction> {
+    // Splicing renumbers blocks and instructions, which an abort site names: a suspend site's
+    // function, and a callee holding one, stay whole.
+    if before.abort_sites.len() != 0 { return Option.None }
+    for p in layout.plans { if leaves[p.witness.leaf_idx.to_u64()].function.abort_sites.len() != 0 { return Option.None } }
     let old_ns = before.slots.len()
     let new_ns = layout.end_ns
     let new_nb = layout.end_nb
@@ -440,6 +444,7 @@ priv fn il_apply_wave(
         target_mask: before.target_mask,
         signal_safe: before.signal_safe,
         target_features: before.target_features,
+        abort_sites: [],
     }
     il_fill_new_slot_states(out_fn, trap_fillers, old_ns, new_count, mut out_own)
     out_fn.counted = .Some(out_own)

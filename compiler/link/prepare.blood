@@ -438,7 +438,7 @@ pub fn unit_local_cones(
                 | compiler.BirOp.RtStateGet { .. } | compiler.BirOp.RtStateSet { .. }
                 | compiler.BirOp.CallFn { .. } | compiler.BirOp.CCall { .. }
                 | compiler.BirOp.HostIo { .. } | compiler.BirOp.MakeFn { .. }
-                | compiler.BirOp.MakeStackFn { .. } => { arena = true; frame = true }
+                | compiler.BirOp.MakeStackFn { .. } | .PromptPush { .. } | .PromptPop { .. } | .EffectPerform { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. } => { arena = true; frame = true }
                 .DropSlot { slot } => {
                     if !frame && !cone_drop_slot_is_plain(f, inst, slot) { frame = true }
                 }

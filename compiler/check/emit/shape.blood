@@ -212,6 +212,16 @@ pub fn CfgBuilder.step(mut b: CfgBuilder, up: blood.cfg.PlaceId, step: blood.cfg
     place
 }
 
+/// Performs operation `target` of a control effect: the handler the nearest prompt for that
+/// effect installed answers it. The caller ends the block with `CfgBuilder.suspend`.
+pub fn CfgBuilder.perform(mut b: CfgBuilder, ty: blood.TyId, move target: blood.cfg.EffectOp, move args: Vec<blood.cfg.Arg>, move conventions: Vec<blood.Binder>) -> blood.cfg.TempId fails { blood.Unsupported } {
+    if args.len() != conventions.len() { fail emit_malformed() }
+    let sites = [site for arg in args if arg is blood.cfg.Arg.Site { site }]
+    let dst = b.temp(ty)
+    let _ = b.activate(blood.cfg.Op.EffectPerform { dst, target, args, conventions }, sites)?
+    dst
+}
+
 pub fn CfgBuilder.call(mut b: CfgBuilder, ty: blood.TyId, move callee: blood.Callee, move args: Vec<blood.cfg.Arg>, move conventions: Vec<blood.Binder>, move type_args: Vec<blood.TyId>, move evidence: Vec<blood.EvidenceId>) -> blood.cfg.TempId fails { blood.Unsupported } {
     if args.len() != conventions.len() { fail emit_malformed() }
     let sites = [site for arg in args if arg is blood.cfg.Arg.Site { site }]

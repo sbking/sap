@@ -171,6 +171,11 @@ pub fn late_code_names() -> Vec<(blood.Code, str)> {
         (blood.Code.PrivacyViolation, "privacy_violation"),
         (blood.Code.SealedFieldRead, "sealed_field_read"),
         (blood.Code.DbgInExternal, "dbg_in_external"),
+        (blood.Code.MissingEffectClause, "missing_effect_clause"),
+        (blood.Code.DuplicateEffectClause, "duplicate_effect_clause"),
+        (blood.Code.UnknownEffectOp, "unknown_effect_op"),
+        (blood.Code.EffectClauseArity, "effect_clause_arity"),
+        (blood.Code.HandleNeedsEffect, "handle_needs_effect"),
     ]
 }
 

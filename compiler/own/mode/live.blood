@@ -55,7 +55,7 @@ priv enum ModeGkTarget { Root { root: blood.cfg.Root }, Place { place: blood.cfg
 @inline
 priv fn mode_is_exit_term(term: blood.cfg.Term) -> bool {
     match term {
-        blood.cfg.Term.Return { .. } | blood.cfg.Term.Raise { .. } | blood.cfg.Term.Interrupt => true
+        blood.cfg.Term.Return { .. } | blood.cfg.Term.Raise { .. } | blood.cfg.Term.Interrupt | blood.cfg.Term.Abort => true
         blood.cfg.Term.Goto { .. } | blood.cfg.Term.Branch { .. } | blood.cfg.Term.Switch { .. } | blood.cfg.Term.Fallible { .. } | blood.cfg.Term.Unreachable | blood.cfg.Term.Trap { .. } | blood.cfg.Term.Open | blood.cfg.Term.Nonlocal { .. } => false
     }
 }

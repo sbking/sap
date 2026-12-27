@@ -961,8 +961,24 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
             origins[e].push(paths)
         }
     }
-    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt }
+    let control_effects = sg_control_effects(env, g.header.needs)
+    // A handler decides what each perform returns.
+    if control_effects.len() != 0 { deterministic = false }
+    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects }
     out.hash = sig_hash(out)
+    out
+}
+
+/// The distinct definition digests of the control effects in `needs`, in `needs` (slot) order.
+priv fn sg_control_effects(env: blood.Sigs, needs: Vec<blood.SlotPath>) -> Vec<blood.Hash> {
+    let out: Vec<blood.Hash> = []
+    for path in needs {
+        let Option.Some(row) = blood.row_at(env, path) else { continue }
+        if row.to_u64() >= env.sigs.len() { continue }
+        if !(env.sigs[row.to_u64()].node is blood.SigNode.Service { mode: blood.ServiceMode.OneShot, .. } || env.sigs[row.to_u64()].node is blood.SigNode.Service { mode: blood.ServiceMode.MultiShot, .. }) { continue }
+        let Option.Some(h) = blood.def_at(env, path) else { continue }
+        if !out.contains(h) { out.push(h) }
+    }
     out
 }
 

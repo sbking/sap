@@ -158,7 +158,7 @@ priv fn compact_reach(g: Cfg, blocks: Vec<Block>, dead: Set<OpId>, has_folds: bo
                     }
                 }
                 Op.Call | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure
-                | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+                | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
             }
         }
     }
@@ -247,7 +247,7 @@ priv fn compact_is_identity(g: Cfg, n: u64, uses: Vec<UseSite>, table: blood.Col
                 }
             }
             Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Call | Op.Intrinsic
-            | Op.Pure | Op.Assert | Op.ScopeEnd | Op.SpliceMut => ()
+            | Op.Pure | Op.Assert | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
     for bci in 0..g.block_calls.len() {

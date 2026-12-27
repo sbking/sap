@@ -745,7 +745,7 @@ priv fn lower_bare_forwarding_calls(source: Cfg, sigs: blood.Sigs, extern_sigs: 
             let fwd_kind: LowerFwdCallee = match g.op_view(oi) {
                 Op.Call { callee, .. } => if lower_call_is_foreign(env, extern_sigs, oi) is Option.None { lower_callee_fwd(source, sigs, callee) } else { LowerFwdCallee.None }
                 Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Closure
-                | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => LowerFwdCallee.None
+                | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => LowerFwdCallee.None
             }
             if fwd_kind is LowerFwdCallee.None {
                 cur_ops.push(oi)
@@ -840,7 +840,12 @@ priv fn lower_failures_with_owner(source: Cfg, sigs: blood.Sigs, extern_sigs: Ma
     for bi in 0..nb {
         let id: BlockId = blood.Ordinal.of(bi)
         match g.blocks.rows[bi].term {
-            Term.Fallible { ok, failures, interrupt } => {
+            // A suspend-only call keeps its `abort` edge: `emit_bir` writes it as a `Jump` to
+            // `ok` plus a `BirAbortSite`, so the abort chain stays a planned successor.
+            Term.Fallible { failures, interrupt: Option.None, abort: Option.Some { .. }, .. } if failures.len() == 0 => ()
+            // A suspending call that also fails or interrupts lowers with the Phase 1 back ends.
+            Term.Fallible { abort: Option.Some { .. }, .. } => fail blood.Unsupported { feature: blood.Feature.Effects, site: block_term_site(g, id) }
+            Term.Fallible { ok, failures, interrupt, .. } => {
                 if bi >= owner.len() || owner[bi] >= src_nb { fail cfg_malformed() }
                 if preds.len() == 0 { preds = g.incoming_edge_counts() }
                 let fs = failures.clone()
@@ -860,7 +865,7 @@ priv fn lower_failures_with_owner(source: Cfg, sigs: blood.Sigs, extern_sigs: Ma
             }
             Term.Return { value } => if own is Option.Some(r) { lower_wrap(mut g, id, r, 0, value)? }
             Term.Goto | Term.Branch | Term.Switch | Term.Unreachable | Term.Trap
-            | Term.Open | Term.Nonlocal | Term.Interrupt => ()
+            | Term.Open | Term.Nonlocal | Term.Interrupt | Term.Abort => ()
         }
     }
     lower_plain_extern_calls(extern_sigs, g, mut env)?

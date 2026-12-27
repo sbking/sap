@@ -335,6 +335,8 @@ priv fn x_body_mutates(x: XOut, body: Cfg, target: blood.LocalId, mode: XMutQuer
                 }
             }
             Op.Read | Op.Bind | Op.Make | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            // Expansion refuses any graph holding a control op (`x_gate_body`).
+            Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return true
         }
     }
     for ui in 0..body.uses.rows.len() {
@@ -421,10 +423,13 @@ priv fn x_closure_liftable(x: XOut, cl: CfgClosure, depth: u64) -> bool {
                 if target is blood.Callee.SelfRef || target is blood.Callee.Member { return false }
             }
             Op.Pure | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Assert | Op.ScopeEnd | Op.SpliceMut => ()
+            Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return false
         }
     }
     true
 }
+
+priv const X_CONTROL_MSG: str = "a block that performs a control effect cannot be called inside a closure or forked task"
 
 priv const X_BLOCK_DEPTH_MSG: str = "a block nested too deeply cannot be called inside a closure or forked task"
 
@@ -444,6 +449,7 @@ priv fn x_block_ok_in_lifted(x: XOut, body: Cfg, depth: u64) -> Option<str> {
             Op.Call { callee, .. } => if callee is blood.Callee.SelfRef || callee is blood.Callee.Member { return Option.Some { value: self_msg } }
             Op.Pure { scalar: Scalar.Const { target }, .. } => if target is blood.Callee.SelfRef || target is blood.Callee.Member { return Option.Some { value: self_msg } }
             Op.Pure | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Closure | Op.Assert | Op.ScopeEnd | Op.SpliceMut => ()
+            Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return Option.Some { value: X_CONTROL_MSG }
         }
     }
     if !has_region {
@@ -466,7 +472,8 @@ priv fn x_block_ok_in_lifted(x: XOut, body: Cfg, depth: u64) -> Option<str> {
                         Op.Enter => { cur += 1u64 }
                         Op.Leave => if cur == 0u64 { return Option.Some { value: arena_msg } } else { cur -= 1u64 }
                         Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Call | Op.Intrinsic | Op.Pure | Op.Closure
-                        | Op.Assert | Op.ScopeEnd | Op.SpliceMut => if cur == 0u64 && x_op_needs_arena_in(x, body, op) { return Option.Some { value: arena_msg } }
+                        | Op.Assert | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop
+                        | Op.HandlerEvent | Op.ContResume | Op.ContAbort => if cur == 0u64 && x_op_needs_arena_in(x, body, op) { return Option.Some { value: arena_msg } }
                     }
                 }
                 for to in term_targets(body.blocks.rows[bi].term) {
@@ -536,6 +543,7 @@ priv fn x_collect_callee_locals(x: XOut, body: Cfg, outer_caps: Vec<blood.LocalI
             }
             Op.Call | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure
             | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return true
         }
     }
     false
@@ -780,6 +788,8 @@ priv enum XKept { Unavailable, CallbackCeiling, Cold, InlineNever, TargetFeature
 
 priv fn x_gate_body(caller_overflow: std.meta.OverflowMode, b: ExpandCfgBody, g: Cfg) -> XExpandable {
     if g.header.group is Option.Some { XExpandable.Unavailable }
+    // A handle body's prompt, its performs and its continuation ops stay in their own function.
+    else if g.has_control() { XExpandable.Unavailable }
     else if g.header.cold { XExpandable.Cold }
     else if g.header.inline_never { XExpandable.InlineNever }
     else if g.header.target_features != 0u16 { XExpandable.TargetFeature }

@@ -409,6 +409,24 @@ pub fn CfgBuilder.fallible(mut b: CfgBuilder, env: blood.Sigs, errors: Vec<blood
     }
     b.enter(ok)?
 }
+/// A suspend site: the perform or suspending call that ends the open block may never return,
+/// when its handler aborts the continuation. Its `abort` edge leaves every scope on the
+/// `DeferExit.Unwinding` chain a failure takes (each `defer` and `errdefer`, each region's
+/// Leave, each scope's drops) and ends in `Term.Abort`; the open block goes on at `ok`.
+pub fn CfgBuilder.suspend(mut b: CfgBuilder) fails { blood.Unsupported } {
+    let at = b.open()
+    let ops = b.blocks[blood.Ordinal.index(at)].ops
+    if ops.len() == 0 { fail emit_malformed() }
+    let last = b.g.op_view(ops[ops.len() - 1])
+    if !(last is blood.cfg.Op.Call || last is blood.cfg.Op.EffectPerform) { fail emit_malformed() }
+    let ok = b.new_block()
+    let abort = b.new_block()
+    b.end(blood.cfg.Term.Fallible { ok, failures: [], abort: Option.Some(abort) })?
+    b.enter(abort)?
+    emit_unwind_as(mut b, 0, DeferExit.Unwinding, [])?
+    if !b.is_dead() { b.end(blood.cfg.Term.Abort)? }
+    b.enter(ok)?
+}
 /// Like `fallible`, routing the first `errors.len() - 1` concrete failures and leaving the
 /// trailing forwarded-marker landing block open for caller-side `Option<Ei>` slot recovery.
 pub fn CfgBuilder.fallible_forwarding(mut b: CfgBuilder, env: blood.Sigs, errors: Vec<blood.SlotPath>, types: Vec<blood.TyId>) -> (blood.cfg.BlockId, blood.cfg.TempId, blood.cfg.BlockId) fails { blood.Unsupported } {

@@ -788,12 +788,12 @@ priv fn x_op(mut x: XOut, mut d: XG, ctx: XCopyCtx, mut uses: Vec<Option<UseId>>
 fn x_term(m: XMap, ids: Renames, term: Term, site: blood.Site) -> Term fails { ExpandCfgStop } {
     if term is Term.Open { fail ExpandCfgStop.Gap { feature: blood.Feature.Construct { what: blood.Construct.Malformed }, site } }
     let mapped = try { MapIds.map_ids(term, ids)? } catch { blood.Unsupported { .. } => fail x_bad() }
-    if m.origin is XMapOrigin.Callee && mapped is Term.Fallible { ok, failures, interrupt } {
+    if m.origin is XMapOrigin.Callee && mapped is Term.Fallible { ok, failures, interrupt, abort } {
         let edges: Vec<Catch> = []
         for f in failures {
             edges.push(Catch { row: f.row, def: x_path(m, f.def, site)?, to: f.to, error: f.error })
         }
-        return Term.Fallible { ok, failures: edges, interrupt }
+        return Term.Fallible { ok, failures: edges, interrupt, abort }
     }
     mapped
 }

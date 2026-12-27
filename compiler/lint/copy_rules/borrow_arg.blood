@@ -354,6 +354,8 @@ priv fn copy_op_intervening_safe(
             true
         }
         .Assert { .. } | .Enter { .. } | .Leave { .. } => true
+        // A control op may suspend and resume the frame around `target`.
+        .EffectPerform { .. } | .PromptPush { .. } | .PromptPop { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. } => false
     }
 }
 

@@ -164,7 +164,7 @@ priv fn cfg_prior_read_dst(g: Cfg, call_oi: OpId, u: UseSite) -> Option<TempId> 
         match g.ops.rows[u_op_idx] {
             Op.Read { dst, .. } => return .Some(dst)
             Op.Fill | Op.Bind | Op.Make | Op.Call | Op.Intrinsic | Op.Pure | Op.Closure
-            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
     .None

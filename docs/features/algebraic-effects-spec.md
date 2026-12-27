@@ -121,7 +121,7 @@ Tail-resumptive handlers set `PROMPT_TAIL_RESUMPTIVE` on the stack-allocated `Ef
    - Along every structured path out of a handler clause (normal exit, `return`, `fail`/`?`, `break`, `continue`), `k` must be consumed exactly once by `resume(move k, ...)` or `abort(move k)` (enforced by existing `LinearNotConsumed` checking; `defer abort(move k)` is allowed).
 
 2. **Explicit CFG Abort Edge (Linear Safety Across Suspension):**
-   - Every control-effect perform site and every call to a function whose `needs` transitively includes a `OneShot` or `MultiShot` effect emits a `Term.Suspend` (or abort-landing edge on the call) whose abort edge targets the enclosing `DeferExit.Unwinding` cleanup chain (identical to failure unwinding).
+   - Every control-effect perform site and every call to a function whose `needs` transitively includes a `OneShot` or `MultiShot` effect ends its block in `Term.Fallible { abort: Some(bb) }`, whose abort edge runs the enclosing `DeferExit.Unwinding` cleanup chain (identical to failure unwinding) and ends in `Term.Abort`.
    - Consequence:
      - A linear local protected by `defer close(move fd)` before suspending is consumed on the abort edge -> **accepted**.
      - A linear local *not* consumed on the abort edge reaches function exit live -> **statically rejected with `linear_not_consumed`**.
@@ -173,8 +173,8 @@ For every suspend site `S` reachable from a `MultiShot` effect (determined per-s
 | Codec (`expr/wire.blood`) | Allocate explicit tag **`48`** for `ExprKind.Handle` (preserving `45=DefTyped`, `46=RaceOk`, `47=WithTimeout`) | Update `codec_tag_tests.blood` |
 | Codec (`tables.blood`) | Encode `ServiceMode` before `iface_end` | `blood.def.v4` / `b2.sig.v16 -> v17` |
 | Def / Sig / Facts | `DefKind.Service.mode`, `SigNode.Service.mode`, `FactsSig.control_effects` + `sig_hash` | `b2.sig.v16 -> v17`, `b2.facts-sig.v16 -> v17`, `b2.solved-unit.v21 -> v22` |
-| CFG (`cfg/cfg.blood`) | `Op.EffectHandle`, `Op.ContResume { multi: bool, by_move: bool }`, `Op.ContAbort`, `Term.Suspend { call, ok, abort, effect_id, is_multishot }` | `b2.cfg`, `b2.block.expand.cfg`, `b2.block.inst.cfg`, `b2.cfg.instance`: `v8 -> v9` |
-| BIR (`bir/bir.blood`) | `BirOp.{PromptPush, PromptPop, EffectPerform, ContResume, ContAbort}`, abort-landing metadata on suspend sites | `WIRE_VERSION: 31 -> 32` |
+| CFG (`cfg/cfg.blood`) | `Op.{EffectPerform, PromptPush, PromptPop, HandlerEvent, ContResume { multi, by_move }, ContAbort}`; a suspend site ends its block in `Term.Fallible { abort: Some(bb) }` whose chain ends in `Term.Abort` | `b2.cfg`, `b2.block.expand.cfg`, `b2.block.inst.cfg`, `b2.cfg.instance`: `v8 -> v9` |
+| BIR (`bir/bir.blood`) | `BirOp.{PromptPush, PromptPop, EffectPerform, HandlerEvent, ContResume, ContAbort}`; `BirFunction.abort_sites: Vec<BirAbortSite { block, inst, abort_block }>` names each suspend site's abort chain, which ends in `BirTerminator.Interrupt` | `WIRE_VERSION: 31 -> 32` |
 | Cache / Store | `CACHE_FORMAT: 37 -> 38`, verdict seal `v35 -> v36`, selection `v29 -> v30`, regenerate `store_vintage_tests.blood` | `CACHE_FORMAT 37 -> 38` |
 | Stdlib (`std/effect.blood`) | Seed-compatible `pub linear struct Resume<T, R>`, `pub linear struct MultiResume<T, R>`, intrinsic stubs `resume`, `abort` | Seed `v0.0.23` safe |
 

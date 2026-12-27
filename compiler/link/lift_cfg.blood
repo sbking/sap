@@ -46,7 +46,8 @@ priv fn lift_admit_body(body: blood.cfg.Cfg, mut map: Map<blood.LocalId, blood.L
             blood.cfg.Op.Read { .. } | blood.cfg.Op.Make { .. } | blood.cfg.Op.Call { .. }
             | blood.cfg.Op.Intrinsic { .. } | blood.cfg.Op.Pure { .. } | blood.cfg.Op.Closure { .. }
             | blood.cfg.Op.Assert { .. } | blood.cfg.Op.Enter { .. } | blood.cfg.Op.Leave { .. }
-            | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. } => Option.None
+            | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. }
+            | blood.cfg.Op.EffectPerform { .. } | blood.cfg.Op.PromptPush { .. } | blood.cfg.Op.PromptPop { .. } | blood.cfg.Op.HandlerEvent { .. } | blood.cfg.Op.ContResume { .. } | blood.cfg.Op.ContAbort { .. } => Option.None
         }
         if id is .Some(value) && !map.contains(value) { lift_add_local(body, value, mut map, mut locals)? }
     }
@@ -561,7 +562,8 @@ priv fn lift_closure_may_forward(g: blood.cfg.Cfg, start: u64) -> bool {
                 blood.cfg.Op.Read { .. } | blood.cfg.Op.Fill { .. } | blood.cfg.Op.Bind { .. }
                 | blood.cfg.Op.Make { .. } | blood.cfg.Op.Call { .. } | blood.cfg.Op.Intrinsic { .. }
                 | blood.cfg.Op.Pure { .. } | blood.cfg.Op.Assert { .. } | blood.cfg.Op.Enter { .. }
-                | blood.cfg.Op.Leave { .. } | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. } => ()
+                | blood.cfg.Op.Leave { .. } | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. }
+                | blood.cfg.Op.EffectPerform { .. } | blood.cfg.Op.PromptPush { .. } | blood.cfg.Op.PromptPop { .. } | blood.cfg.Op.HandlerEvent { .. } | blood.cfg.Op.ContResume { .. } | blood.cfg.Op.ContAbort { .. } => ()
             }
         }
     }

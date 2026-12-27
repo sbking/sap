@@ -116,7 +116,7 @@ priv fn lower_op_mutates_local(g: Cfg, oi: OpId, target: blood.LocalId) -> bool 
     match g.op_view(oi) {
         Op.Fill { dst, .. } => g.place_view(dst).root == (Root.Local { local: target })
         Op.Bind { local, .. } => local == target
-        Op.Call { args, .. } | Op.Intrinsic { args, .. } => {
+        Op.Call { args, .. } | Op.Intrinsic { args, .. } | Op.EffectPerform { args, .. } => {
             for a in args {
                 if a is Arg.Site { site } {
                     let u = g.use_site(site)
@@ -136,7 +136,10 @@ priv fn lower_op_mutates_local(g: Cfg, oi: OpId, target: blood.LocalId) -> bool 
             }
             false
         }
-        Op.Read | Op.Make | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => false
+        Op.Read | Op.Make | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut
+        | Op.PromptPush | Op.PromptPop | Op.HandlerEvent => false
+        // A continuation op moves or resumes `k` in place.
+        Op.ContResume | Op.ContAbort => true
     }
 }
 
@@ -223,7 +226,7 @@ priv fn lower_trace_assert_cmp(g: Cfg, env: WriteEnv, ops: Vec<OpId>, pos: u64, 
                 }
             }
             Op.Pure | Op.Fill | Op.Bind | Op.Make | Op.Call | Op.Intrinsic | Op.Closure
-            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => return Option.None
+            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return Option.None
         }
     }
     Option.None

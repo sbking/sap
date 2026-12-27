@@ -696,5 +696,8 @@ priv fn s2_xfer_op(ctx: S2XferCtx, oi: blood.cfg.OpId, mut rloans: S2LoanTab, mu
             s2_xfer_call(ctx, S2CallArgs { oi, callee, args, conventions }, idx, dst, mut rloans, mut sloans)
         }
         blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.ScopeEnd | blood.cfg.Op.SpliceMut => ()
+        // A control op's result holds no loan of its operands.
+        blood.cfg.Op.EffectPerform { dst } | blood.cfg.Op.PromptPush { dst } | blood.cfg.Op.PromptPop { dst }
+        | blood.cfg.Op.HandlerEvent { dst } | blood.cfg.Op.ContResume { dst } | blood.cfg.Op.ContAbort { dst } => s2_tab_clear_row(mut rloans, blood.Ordinal.index(dst).to_u32())
     }
 }

@@ -156,6 +156,8 @@ priv fn ensure_borrow_walk(g: blood.cfg.Cfg, mut bw: BorrowWalk) {
             blood.cfg.Op.Read { .. } | blood.cfg.Op.Closure { .. }
             | blood.cfg.Op.Enter { .. } | blood.cfg.Op.Leave { .. }
             | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. } => ()
+            blood.cfg.Op.EffectPerform { .. } | blood.cfg.Op.PromptPush { .. } | blood.cfg.Op.PromptPop { .. }
+            | blood.cfg.Op.HandlerEvent { .. } | blood.cfg.Op.ContResume { .. } | blood.cfg.Op.ContAbort { .. } => { bw.any_unknown_mut = true }
             blood.cfg.Op.Fill { dst, src } => {
                 bw_bump_temp(mut bw, src, o32)
                 let dpi = blood.Ordinal.index(dst)
@@ -234,7 +236,7 @@ priv fn ensure_borrow_walk(g: blood.cfg.Cfg, mut bw: BorrowWalk) {
             for t: blood.cfg.TempId in ea.args { bw_bump_temp(mut bw, t, std.u32.MAX) }
         }
         match blk.term {
-            blood.cfg.Term.Goto { .. } | blood.cfg.Term.Unreachable | blood.cfg.Term.Trap { .. } | blood.cfg.Term.Interrupt | blood.cfg.Term.Open => ()
+            blood.cfg.Term.Goto { .. } | blood.cfg.Term.Unreachable | blood.cfg.Term.Trap { .. } | blood.cfg.Term.Interrupt | blood.cfg.Term.Abort | blood.cfg.Term.Open => ()
             blood.cfg.Term.Branch { cond, .. } => bw_bump_temp(mut bw, cond, std.u32.MAX)
             blood.cfg.Term.Switch { on: sw, .. } => bw_bump_temp(mut bw, sw, std.u32.MAX)
             blood.cfg.Term.Return { value } | blood.cfg.Term.Raise { value, .. } => bw_bump_temp(mut bw, value, std.u32.MAX)

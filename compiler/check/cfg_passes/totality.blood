@@ -233,7 +233,8 @@ priv fn cfg_law_op(ctx: CfgLawContext, id: blood.cfg.OpId, mut edges: Vec<LawEdg
         blood.cfg.Op.Closure => fail cfg_law_gap(ctx, id, blood.Feature.Closure)
         blood.cfg.Op.Assert => fail cfg_law_gap(ctx, id, law_construct(blood.Construct.Assert))
         blood.cfg.Op.Enter | blood.cfg.Op.Leave => fail cfg_law_gap(ctx, id, blood.Feature.Region)
-        blood.cfg.Op.SpliceMut => fail cfg_law_gap(ctx, id, blood.Feature.Effects)
+        blood.cfg.Op.SpliceMut | blood.cfg.Op.EffectPerform | blood.cfg.Op.PromptPush | blood.cfg.Op.PromptPop
+        | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => fail cfg_law_gap(ctx, id, blood.Feature.Effects)
         blood.cfg.Op.ScopeEnd { .. } => ()
         blood.cfg.Op.Read | blood.cfg.Op.Fill | blood.cfg.Op.Bind | blood.cfg.Op.Make | blood.cfg.Op.Pure => ()
     }
@@ -529,7 +530,7 @@ priv fn cfg_law_visit(ctx: CfgLawContext, bb: blood.cfg.BlockId, mut colors: Vec
         // A law callee's own contract may stop it as the calling clause may, and an inclusive
         // slice's `u64::MAX` guard traps `BoundsCheck` just like the admitted slice intrinsics.
         blood.cfg.Term.Trap { kind } => if !blood.cfg.term_is_contract_trap(block.term) && !(kind is compiler.BirTrapKind.BoundsCheck) { fail missing(cfg_block_site(ctx.g, bb), blood.Construct.Totality) }
-        blood.cfg.Term.Interrupt => fail missing(cfg_block_site(ctx.g, bb), blood.Construct.Totality)
+        blood.cfg.Term.Interrupt | blood.cfg.Term.Abort => fail missing(cfg_block_site(ctx.g, bb), blood.Construct.Totality)
         blood.cfg.Term.Goto | blood.cfg.Term.Branch | blood.cfg.Term.Switch | blood.cfg.Term.Fallible
         | blood.cfg.Term.Return | blood.cfg.Term.Unreachable | blood.cfg.Term.Nonlocal => ()
     }

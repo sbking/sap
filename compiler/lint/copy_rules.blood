@@ -157,10 +157,11 @@ priv fn cfg_succ_pred_csr(g: blood.cfg.Cfg) -> (Vec<u32>, Vec<u32>, Vec<u32>, Ve
                 for a in arms { push_edge(a.to, n, mut succ_to, mut pred_deg) }
                 if default is Option.Some(value) { push_edge(value, n, mut succ_to, mut pred_deg) }
             }
-            blood.cfg.Term.Fallible { ok, failures, interrupt } => {
+            blood.cfg.Term.Fallible { ok, failures, interrupt, abort } => {
                 push_edge(ok, n, mut succ_to, mut pred_deg)
                 for f in failures { push_edge(f.to, n, mut succ_to, mut pred_deg) }
                 if interrupt is Option.Some(value) { push_edge(value, n, mut succ_to, mut pred_deg) }
+                if abort is Option.Some(value) { push_edge(value, n, mut succ_to, mut pred_deg) }
             }
             _ => ()
         }
@@ -857,10 +858,12 @@ priv fn copy_term_target(t: blood.cfg.Term, edge: u64) -> Option<blood.cfg.Block
             else if edge == arms.len() { default }
             else { Option.None }
         }
-        blood.cfg.Term.Fallible { ok, failures, interrupt } => {
+        blood.cfg.Term.Fallible { ok, failures, interrupt, abort } => {
+            let irq: u64 = if interrupt is Option.Some { 1 } else { 0 }
             if edge == 0u64 { Option.Some(ok) }
             else if edge - 1u64 < failures.len() { Option.Some(failures[edge - 1u64].to) }
-            else if edge == failures.len() + 1u64 { interrupt }
+            else if irq == 1u64 && edge == failures.len() + 1u64 { interrupt }
+            else if edge == failures.len() + 1u64 + irq { abort }
             else { Option.None }
         }
         blood.cfg.Term.Return { .. }
@@ -868,6 +871,7 @@ priv fn copy_term_target(t: blood.cfg.Term, edge: u64) -> Option<blood.cfg.Block
         | blood.cfg.Term.Unreachable
         | blood.cfg.Term.Trap { .. }
         | blood.cfg.Term.Interrupt
+        | blood.cfg.Term.Abort
         | blood.cfg.Term.Open
         | blood.cfg.Term.Nonlocal { .. } => Option.None
     }

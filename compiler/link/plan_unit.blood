@@ -233,7 +233,8 @@ priv fn plan_bind_refs(mut ps: PlanTyState, g: blood.cfg.Cfg, env: blood.Sigs, m
             }
             blood.cfg.Op.Read | blood.cfg.Op.Fill | blood.cfg.Op.Bind | blood.cfg.Op.Make
             | blood.cfg.Op.Intrinsic | blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave
-            | blood.cfg.Op.ScopeEnd | blood.cfg.Op.SpliceMut => ()
+            | blood.cfg.Op.ScopeEnd | blood.cfg.Op.SpliceMut
+            | blood.cfg.Op.EffectPerform | blood.cfg.Op.PromptPush | blood.cfg.Op.PromptPop | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => ()
         }
     }
 }

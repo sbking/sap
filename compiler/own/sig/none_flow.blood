@@ -193,6 +193,9 @@ priv fn sg_none_step(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, rp
         blood.cfg.Op.ScopeEnd { locals } => {
             if root is blood.cfg.Root.Local { local } && locals.contains(local) { SgNoneStep.Fail } else { SgNoneStep.Pass }
         }
+        // A control op may suspend the frame: no `None` fact survives it.
+        blood.cfg.Op.EffectPerform | blood.cfg.Op.PromptPush | blood.cfg.Op.PromptPop
+        | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => SgNoneStep.Fail
         blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave => SgNoneStep.Pass
     }
 }

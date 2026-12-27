@@ -71,7 +71,7 @@ priv fn provide_bind_one_param(env: Env, mut s: State, r: Request, owner: Target
 /// Whether a block terminator leaves the enclosing argument directly.
 priv fn provide_term_exits(term: blood.cfg.Term) -> bool {
     match term {
-        blood.cfg.Term.Raise | blood.cfg.Term.Return | blood.cfg.Term.Nonlocal | blood.cfg.Term.Interrupt => true
+        blood.cfg.Term.Raise | blood.cfg.Term.Return | blood.cfg.Term.Nonlocal | blood.cfg.Term.Interrupt | blood.cfg.Term.Abort => true
         blood.cfg.Term.Goto | blood.cfg.Term.Branch | blood.cfg.Term.Switch | blood.cfg.Term.Fallible
         | blood.cfg.Term.Unreachable | blood.cfg.Term.Trap | blood.cfg.Term.Open => false
     }
@@ -606,8 +606,8 @@ priv fn provide_state_arg(env: Env, mut s: State, r: Request, owner_sig: blood.S
 pub fn service_call(env: Env, mut s: State, r: Request, move t: Target, member: str, written: Vec<std.meta.Ty>, args: Vec<std.meta.CallArg>) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     if written.len() != 0 { fail reject(at, blood.Code.TypeArgument, [blood.DiagArg.Num { n: 0 }, blood.DiagArg.Num { n: written.len() }, blood.DiagArg.Word { text: "a service op takes no type arguments: drop them" }]) }
-    let (op, index, foreign): (blood.SigOp, u32, bool) = match t.sig.node {
-        blood.SigNode.Service { origin, ops, foreign } => {
+    let (op, index, foreign, control): (blood.SigOp, u32, bool, bool) = match t.sig.node {
+        blood.SigNode.Service { origin, ops, foreign, mode } => {
             let index: u32 = for i in 0..ops.len() {
                 if ops[i].name == member { break i.to_u32() }
             } else {
@@ -615,12 +615,21 @@ pub fn service_call(env: Env, mut s: State, r: Request, move t: Target, member: 
                 let cap = if provide_row_trusted(env, t.path, true) { blood.service_cap(origin, foreign) } else { 0u32 }
                 fail missing_member_diag(env, at, t.path, member, ops, service_guess(cap, member))
             }
-            (ops[index.to_u64()].clone(), index, foreign)
+            (ops[index.to_u64()].clone(), index, foreign, mode.is_control())
         }
         _ => fail missing(at, blood.Construct.DefKind)
     }
     if foreign != (op.symbol is Option.Some) { fail missing(at, blood.Construct.ForeignOpMix) }
     provide_require(env, s, r, t.path, at)?
+    // A control effect's op is a perform: the handler answers it, never a layer's evidence.
+    if control {
+        let inf = infer_start(env, mut s, t.sig, written, MatchSelf.Closed, at)?
+        let checked = call_args(env, mut s, r, t, op.params, mut inf, args)?
+        let expected = Mode.closed(mut s, r.ctx.elab)?
+        let sub = infer_finish(env, mut s, t.sig, t.path, inf, op.ret, expected, at)?
+        let out = import_inst(env, mut s, t.sig.types, t.path, op.ret, sub, at)?
+        return v_perform(env, mut s, t.path.clone(), index, checked, out, r.expr)?
+    }
     let slot = match t.callee {
         blood.Callee.Slot { slot } => slot
         _ => fail missing(at, blood.Construct.DefKind)

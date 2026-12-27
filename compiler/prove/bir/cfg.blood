@@ -271,7 +271,7 @@ priv fn note_inst_flags(inst: compiler.BirInst, mut flags: FnFlags) {
         | compiler.BirOp.TargetOs { .. } | compiler.BirOp.Crc32Ieee { .. }
         | compiler.BirOp.AtomicAddr { .. } | compiler.BirOp.RtCellAddr { .. }
         | compiler.BirOp.RtSlicePtr { .. } | compiler.BirOp.CellLoad { .. }
-        | .VolatileLoad | .VolatileStore => ()
+        | .VolatileLoad | .VolatileStore | .PromptPush { .. } | .PromptPop { .. } | .EffectPerform { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. } => ()
     }
 }
 
@@ -480,6 +480,13 @@ priv fn build_bir_cfg_structural_cbs(m: compiler.BirModule, f: compiler.BirFunct
     let inst_d1 = std.buf.new<u32>()
     let flags = FnFlags { has_field_alias_hazard: has_im_slot }
     let gidx: u64 = 0
+    // Each abort site names a suspending instruction of its block and a block its abort chain enters.
+    for site in f.abort_sites {
+        let sb = site.block.to_u64()
+        if sb >= n || site.inst.to_u64() >= f.blocks[sb].insts.len() || site.abort_block.to_u64() >= n {
+            fail struct_fault(if sb < n { sb } else { 0 }, 0, compiler.VerifyRule.Target, Option.None)
+        }
+    }
     for bi: u64 in 0..n {
         let block = f.blocks[bi]
         if block.id.to_u64() != bi { fail struct_fault(bi, 0, compiler.VerifyRule.BlockId, Option.None) }

@@ -1,0 +1,42 @@
+/// `handle { body } with E { clauses }`: the handler's shape, checked before its body and
+/// clauses are typed. `E` must be a control effect, each of its operations is covered by
+/// exactly one clause, and each clause binds the operation's parameters and then its
+/// continuation `k`.
+namespace blood.check;
+
+pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, arms: Vec<std.meta.HandleArm>) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    let at = site(r.expr)
+    let t = target(env, effect, at)?
+    let name = sig_name(env, t.path)
+    let blood.SigNode.Service { ops, mode, .. } = t.sig.node else {
+        fail reject(at, blood.Code.HandleNeedsEffect, [blood.DiagArg.Word { text: "`$name` is not an effect: `handle ... with E` takes an `effect E { ... }` or a `multishot effect E { ... }`" }])
+    }
+    if !mode.is_control() {
+        fail reject(at, blood.Code.HandleNeedsEffect, [blood.DiagArg.Word { text: "`$name` is an ordinary `service`: hand it to callers with `provide { $name = L }`, or declare it `effect $name { ... }` to handle it" }])
+    }
+    let seen: Vec<bool> = Vec.filled(ops.len(), false)
+    for arm in arms {
+        let found: Option<u64> = for i in 0..ops.len() { if ops[i].name == arm.op { break Option.Some(i) } } else { Option<u64>.None }
+        let Option.Some(i) = found else {
+            fail reject(site(arm.body), blood.Code.UnknownEffectOp, [blood.DiagArg.Word { text: "`$name` declares no operation `${arm.op}`: name one of its operations, or remove this clause" }])
+        }
+        if seen[i] {
+            fail reject(site(arm.body), blood.Code.DuplicateEffectClause, [blood.DiagArg.Word { text: "`$name.${arm.op}` already has a clause in this `handle`: merge the two into one" }])
+        }
+        seen[i] = true
+        let params = ops[i].params.len()
+        if arm.binders.len() == params {
+            fail reject(site(arm.body), blood.Code.EffectClauseArity, [blood.DiagArg.Word { text: "the `${arm.op}` clause binds no continuation: add `k` after its $params parameter(s), as in `${arm.op}(.., k) => ...`, and end the clause with `resume(move k, v)` or `abort(move k)`" }])
+        }
+        if arm.binders.len() != params + 1 {
+            fail reject(site(arm.body), blood.Code.EffectClauseArity, [blood.DiagArg.Word { text: "`$name.${arm.op}` takes $params parameter(s): its clause binds those, then the continuation `k`" }])
+        }
+    }
+    for i in 0..ops.len() {
+        if !seen[i] {
+            fail reject(at, blood.Code.MissingEffectClause, [blood.DiagArg.Word { text: "this `handle` has no clause for `$name.${ops[i].name}`: add `${ops[i].name}(.., k) => ...`" }])
+        }
+    }
+    // The handler is well formed; typing its body and clauses comes with the prompt lowering.
+    fail gap(at, blood.Feature.Effects)
+}

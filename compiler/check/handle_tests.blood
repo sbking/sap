@@ -1,0 +1,103 @@
+/// `handle`'s shape rules, the perform path for control effects and the abort edge every
+/// suspend site carries, from real source through `rc_source`.
+namespace blood.check;
+
+priv const HT_GEN: str = "namespace t;\neffect Gen {\n    fn put(v: u64) -> u64\n    fn stop() -> ()\n}\n"
+
+/// The code `source`'s last item is refused with, or `None` when it checks or stops at a gap.
+priv fn ht_refusal(source: str) -> Option<blood.Code> {
+    try { let _ = rc_source(source)?; Option<blood.Code>.None } catch {
+        blood.Rejected { diags } => if diags.len() != 0 { Option.Some(diags[0].code) } else { Option<blood.Code>.None }
+        blood.Unsupported { .. } => Option<blood.Code>.None
+    }
+}
+
+/// Whether `source`'s last item stops at the named `Feature.Effects` gap.
+priv fn ht_effects_gap(source: str) -> bool {
+    try { let _ = rc_source(source)?; false } catch {
+        blood.Rejected { .. } => false
+        blood.Unsupported { feature, .. } => feature is blood.Feature.Effects
+    }
+}
+
+priv fn ht_handle(clauses: str) -> str {
+    "${HT_GEN}fn run() -> u64 {\n    handle { 1u64 } with Gen {\n$clauses    }\n}\n"
+}
+
+test "handle refuses an ordinary service and points at provide" {
+    let src = "namespace t;\nservice Count {\n    fn get() -> u64\n}\nfn run() -> u64 {\n    handle { 1u64 } with Count {\n        get(k) => 0u64\n    }\n}\n"
+    assert ht_refusal(src) is Option.Some(blood.Code.HandleNeedsEffect)
+}
+
+test "handle refuses an operation its effect does not declare" {
+    assert ht_refusal(ht_handle("        put(v, k) => 0u64\n        stop(k) => 0u64\n        take(k) => 0u64\n")) is Option.Some(blood.Code.UnknownEffectOp)
+}
+
+test "handle refuses a second clause for one operation" {
+    assert ht_refusal(ht_handle("        put(v, k) => 0u64\n        put(w, j) => 1u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.DuplicateEffectClause)
+}
+
+test "handle refuses a handler that leaves an operation uncovered" {
+    assert ht_refusal(ht_handle("        put(v, k) => 0u64\n")) is Option.Some(blood.Code.MissingEffectClause)
+}
+
+test "handle refuses a clause without its continuation binder" {
+    assert ht_refusal(ht_handle("        put(v) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
+    assert ht_refusal(ht_handle("        put(v, w, k) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
+}
+
+test "a well-formed handle reaches the effects lowering gap" {
+    assert ht_effects_gap(ht_handle("        put(v, k) => 0u64\n        stop(k) => 0u64\n"))
+}
+
+/// How many of `g`'s ops are performs, and how many are service-op calls.
+priv fn ht_op_counts(g: blood.cfg.Cfg) -> (u64, u64) {
+    let performs: u64 = 0
+    let op_calls: u64 = 0
+    for op in g.ops.rows {
+        if op is blood.cfg.Op.EffectPerform { target: blood.cfg.EffectOp { op: 0, .. }, .. } { performs += 1 }
+        if op is blood.cfg.Op.Call { callee: blood.Callee.Op { .. }, .. } { op_calls += 1 }
+    }
+    (performs, op_calls)
+}
+
+/// The one block of `g` that ends in an abort edge, and that edge's target.
+priv fn ht_abort_edge(g: blood.cfg.Cfg) -> Option<(blood.cfg.BlockId, blood.cfg.BlockId)> {
+    let found: Option<(blood.cfg.BlockId, blood.cfg.BlockId)> = Option.None
+    for bi in 0..g.blocks.rows.len() {
+        if g.blocks.rows[bi].term is blood.cfg.Term.Fallible { failures, abort: Option.Some(ab), .. } && failures.len() == 0 {
+            if found is Option.Some { return Option.None }
+            found = Option.Some((blood.Ordinal.of(bi), ab))
+        }
+    }
+    found
+}
+
+test "a perform of a control effect ends its block in an abort edge that ends in Term.Abort" {
+    let fx = rc_source("${HT_GEN}fn emit(a: u64) -> u64 needs { Gen } {\n    Gen.put(a)\n}\n")?
+    let g = fx.cfg
+    assert g.has_control()
+    assert ht_op_counts(g) == (1u64, 0u64)
+    let Option.Some((at, ab)) = ht_abort_edge(g) else { assert false; return }
+    let ops = g.blocks.rows[blood.Ordinal.index(at)].ops
+    assert ops.len() != 0 && g.op_view(ops[ops.len() - 1]) is blood.cfg.Op.EffectPerform
+    assert g.blocks.rows[blood.Ordinal.index(ab)].term is blood.cfg.Term.Abort
+}
+
+test "a call into a function that needs a control effect is a suspend site" {
+    let src = "${HT_GEN}fn emit(a: u64) -> u64 needs { Gen } {\n    Gen.put(a)\n}\nfn twice() -> u64 needs { Gen } {\n    emit(1u64) + 1u64\n}\n"
+    let g = rc_source(src)?.cfg
+    assert ht_op_counts(g) == (0u64, 0u64)
+    let Option.Some((at, ab)) = ht_abort_edge(g) else { assert false; return }
+    let ops = g.blocks.rows[blood.Ordinal.index(at)].ops
+    assert ops.len() != 0 && g.op_view(ops[ops.len() - 1]) is blood.cfg.Op.Call
+    assert g.blocks.rows[blood.Ordinal.index(ab)].term is blood.cfg.Term.Abort
+}
+
+test "ordinary service calls emit no control op and no abort edge" {
+    let src = "namespace t;\nservice Count {\n    fn get() -> u64\n}\nfn read() -> u64 needs { Count } {\n    Count.get() + 1u64\n}\n"
+    let g = rc_source(src)?.cfg
+    assert !g.has_control()
+    assert ht_abort_edge(g) is Option.None
+    assert ht_op_counts(g) == (0u64, 1u64)
+}

@@ -183,7 +183,7 @@ priv fn lower_named_fn_slot_body(body: Cfg, params: Vec<blood.LocalId>) -> Optio
                 call_idx = Option.Some(i)
             }
             Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Closure
-            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => return Option.None
+            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return Option.None
         }
     }
     let Term.Return { value } = body.blocks.rows[0].term else { return Option.None }

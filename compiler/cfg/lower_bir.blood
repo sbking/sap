@@ -21,7 +21,22 @@ pub fn lower_bir(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, compiler.
     lower_assert_checks(mut g, mut env)?
     lower_local_declarations(source, g, mut env)?
     lower_const_refs(sigs, g, mut env)
+    lower_effect_defs(sigs, g, mut env)?
     tails
+}
+
+/// Resolves the effect each `EffectPerform` and `PromptPush` names to its definition digest:
+/// BIR identifies a control effect by `DefHash`, never by a frame-relative slot path.
+priv fn lower_effect_defs(sigs: blood.Sigs, g: Cfg, mut env: WriteEnv) fails { blood.Unsupported } {
+    for i in 0..g.ops.rows.len() {
+        let path = match g.ops.rows[i] {
+            Op.EffectPerform { target, .. } => target.effect
+            Op.PromptPush { effect, .. } => effect
+            _ => continue
+        }
+        let h = blood.def_at(sigs, path) ?? fail cfg_malformed()
+        env.effect_defs.insert(blood.Ordinal.of<OpId>(i), h.def())
+    }
 }
 
 priv fn lower_call_temp_needs_place(env: WriteEnv, ty: blood.TyId, binder: blood.Binder) -> bool fails { blood.Unsupported } {
@@ -240,7 +255,8 @@ pub fn lower_stage_declarations(g: Cfg, mut env: WriteEnv) fails { blood.Unsuppo
                     env.ops[ei].staged = staged
                 }
             }
-            Op.Fill | Op.Make | Op.Pure | Op.Closure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            Op.Fill | Op.Make | Op.Pure | Op.Closure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut
+            | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
 }
@@ -252,7 +268,7 @@ priv fn lower_const_refs(sigs: blood.Sigs, g: Cfg, mut env: WriteEnv) {
             Op.Pure { scalar: Scalar.Const { target: blood.Callee.Slot { slot } } } => Option.Some(slot)
             Op.Pure { scalar: Scalar.QuoteDef { slot } } => Option.Some(slot)
             Op.Pure | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Call | Op.Intrinsic
-            | Op.Closure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => Option<u16>.None
+            | Op.Closure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => Option<u16>.None
         }
         if slot is Option.Some(slot) && !env.const_refs.contains(oi) {
             if slot.to_u64() < sigs.slot.len() {

@@ -116,6 +116,45 @@ pub enum Op {
     /// A spliced call still borrows this argument at activation, even if its body never
     /// reads it. Like ScopeEnd this is an ownership marker with no runtime instruction.
     SpliceMut { site: UseId }
+    /// `Effect.op(args)` on a control effect (`effect`, `multishot effect`): suspends the
+    /// computation up to the nearest prompt for `effect` and hands operation `op` with `args` to its
+    /// handler; `dst` is the value the handler resumes with. It never fails. Its block ends in
+    /// `Term.Fallible` whose `abort` edge runs this frame's unwinds when the continuation is dropped.
+    EffectPerform { dst: TempId, target: EffectOp, args: Vec<Arg>, conventions: Vec<blood.Binder> }
+    /// Installs a prompt for `effect` around the `handle` body the next op calls: `handler` (a
+    /// `(u64) -> R` closure) is what a resumed continuation hands its next event to. `dst` is the
+    /// prompt's token. `multi` marks a `multishot effect`; `tail` a handler whose every clause ends
+    /// in a tail `resume(move k, ..)`.
+    PromptPush { dst: TempId, effect: blood.SlotPath, handler: Arg, multi: bool, tail: bool }
+    /// Unlinks prompt `prompt`. `dst` is the token of its first event: the body returning `value`,
+    /// or an operation it performed. `value` is None where the body failed instead.
+    PromptPop { dst: TempId, prompt: TempId, value: Option<TempId> = Option<TempId>.None }
+    /// Part `part` of handler event `event`, moved out of it: the event's tag, the body's value,
+    /// an operation's argument, or its continuation.
+    HandlerEvent { dst: TempId, event: TempId, part: EventPart }
+    /// `resume(k, value)`: runs the continuation `k` captured with `value` as its operation's
+    /// result, under the same handler, and `dst` is the handler's result. `multi` when `k` is a
+    /// `std.effect.MultiResume`; `by_move` when `k` is consumed (`move k`) rather than cloned (`mut k`).
+    ContResume { dst: TempId, k: Arg, value: Arg, multi: bool, by_move: bool }
+    /// `abort(move k)`: drops continuation `k`, running its frames' unwinds innermost first. `dst` is unit.
+    ContAbort { dst: TempId, k: Arg }
+}
+
+/// Operation `op` (its index in the declaration) of the control effect at `effect`.
+@derive(Eq)
+pub struct EffectOp { effect: blood.SlotPath, op: u32 }
+
+/// The part of a handler event an `Op.HandlerEvent` reads.
+@derive(Eq, Copy)
+pub enum EventPart {
+    /// `0` when the handled body returned, else `1 + op` for the operation it performed.
+    Tag
+    /// The handled body's value, for the `return(x)` clause.
+    Value
+    /// Argument `index` of operation `op`.
+    Arg { op: u32, index: u32 }
+    /// The continuation of operation `op` (`std.effect.Resume` or `std.effect.MultiResume`).
+    Cont { op: u32 }
 }
 
 /// Whether a raise starts a new trace (`fail`) or keeps a caught one (`?`, `_ => ?`).
@@ -140,7 +179,10 @@ pub enum Term {
     Branch { cond: TempId, yes: BlockId, no: BlockId }
     /// on is the scrutinee's temp, like Branch.cond; binds are Bind sites on places rooted at it.
     Switch { on: TempId, arms: Vec<Arm>, default: Option<BlockId> }
-    Fallible { ok: BlockId, failures: Vec<Catch>, interrupt: Option<BlockId> = Option<BlockId>.None }
+    /// `abort` is where the frame unwinds when a continuation that suspended at this op is dropped
+    /// instead of resumed: the `DeferExit.Unwinding` chain ending in `Term.Abort`. Only a control
+    /// effect's perform, or a call or `handle` that may suspend to an outer handler, has one.
+    Fallible { ok: BlockId, failures: Vec<Catch>, interrupt: Option<BlockId> = Option<BlockId>.None, abort: Option<BlockId> = Option<BlockId>.None }
     Return { value: TempId }
     Raise { row: ExitRow, value: TempId, trace: Trace }
     /// Nothing reaches the block's end: a bool switch's missing side, which lowering ends with a trap.
@@ -156,6 +198,10 @@ pub enum Term {
     Nonlocal { kind: NonlocalKind, value: Option<TempId> }
     /// Cooperative interruption exit (no value; runs drops and publishes interrupted state).
     Interrupt
+    /// The end of an abort-unwind chain: the frame's unwinds ran because the continuation it was
+    /// suspended in was dropped, and the runtime that entered the chain returns from the frame.
+    /// No ordinary path reaches it.
+    Abort
 }
 
 /// The exits of an inline block that leave its body for the function that wrote it. Fail is only a
@@ -351,13 +397,20 @@ pub fn Cfg.use_consumers(g: Cfg) -> Vec<OpId> {
     for oi in 0..g.ops.rows.len() {
         let consumer: OpId = blood.Ordinal.of(oi)
         match g.ops.rows[oi] {
-            Op.Call { args, .. } | Op.Intrinsic { args, .. } | Op.Pure { args, .. } => {
+            Op.Call { args, .. } | Op.Intrinsic { args, .. } | Op.Pure { args, .. } | Op.EffectPerform { args, .. } => {
                 for ai in 0..args.len() {
                     if args[ai] is Arg.Site { site } { out[blood.Ordinal.index(site)] = consumer }
                 }
             }
+            Op.PromptPush { handler: a, .. } | Op.ContAbort { k: a, .. } => {
+                if a is Arg.Site { site } { out[blood.Ordinal.index(site)] = consumer }
+            }
+            Op.ContResume { k, value, .. } => {
+                if k is Arg.Site { site } { out[blood.Ordinal.index(site)] = consumer }
+                if value is Arg.Site { site } { out[blood.Ordinal.index(site)] = consumer }
+            }
             Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Closure | Op.Assert
-            | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.PromptPop | Op.HandlerEvent => ()
         }
     }
     out
@@ -393,15 +446,16 @@ priv fn term_each_target(t: Term, visit: |BlockId| -> bool) -> bool {
                 Option.None => true
             }
         }
-        Term.Fallible { ok, failures, interrupt } => {
+        Term.Fallible { ok, failures, interrupt, abort } => {
             if !visit(ok) { return false }
             for i in 0..failures.len() { if !visit(failures[i].to) { return false } }
-            match interrupt {
+            if interrupt is Option.Some(value) && !visit(value) { return false }
+            match abort {
                 Option.Some(value) => visit(value)
                 Option.None => true
             }
         }
-        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Open | Term.Nonlocal | Term.Interrupt => true
+        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Open | Term.Nonlocal | Term.Interrupt | Term.Abort => true
     }
 }
 
@@ -467,20 +521,24 @@ pub fn term_retarget(t: Term, edge: u64, to: BlockId) -> Option<Term> {
                 Option.Some(Term.Switch { on, arms: moved, default })
             } else if edge == moved.len() && default is Option.Some { Option.Some { value: Term.Switch { on, arms: moved, default: Option<BlockId>.Some { value: to } } } } else { Option.None }
         }
-        Term.Fallible { ok, failures, interrupt } => {
+        Term.Fallible { ok, failures, interrupt, abort } => {
+            // Edge order: ok, each failure, then the interrupt edge and the abort edge when present.
+            let after = failures.len() + 1 + if interrupt is Option.Some { 1 } else { 0 }
             if edge == 0 {
-                Option.Some(Term.Fallible { ok: to, failures: failures.clone(), interrupt })
+                Option.Some(Term.Fallible { ok: to, failures: failures.clone(), interrupt, abort })
             } else if edge - 1 < failures.len() {
                 let moved = failures.clone()
                 moved[edge - 1].to = to
-                Option.Some(Term.Fallible { ok, failures: moved, interrupt })
+                Option.Some(Term.Fallible { ok, failures: moved, interrupt, abort })
             } else if edge == failures.len() + 1 && interrupt is Option.Some {
-                Option.Some(Term.Fallible { ok, failures: failures.clone(), interrupt: Option<BlockId>.Some(to) })
+                Option.Some(Term.Fallible { ok, failures: failures.clone(), interrupt: Option<BlockId>.Some(to), abort })
+            } else if edge == after && abort is Option.Some {
+                Option.Some(Term.Fallible { ok, failures: failures.clone(), interrupt, abort: Option<BlockId>.Some(to) })
             } else {
                 Option.None
             }
         }
-        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Open | Term.Nonlocal | Term.Interrupt => Option.None
+        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Open | Term.Nonlocal | Term.Interrupt | Term.Abort => Option.None
     }
 }
 
@@ -501,7 +559,8 @@ pub fn op_mints_arena_in(g: Cfg, types: blood.Types, op: Op) -> bool {
             parts.len() > 0 && (shape is Shape.Array || shape is Shape.Repeat) && t < types.nodes.len() && types.nodes[t] is blood.TyNode.Slice
         }
         Op.Read | Op.Fill | Op.Bind | Op.Call | Op.Pure | Op.Closure
-        | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => false
+        | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut
+        | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => false
     }
 }
 /// Whether an op bump-allocates from the arena, reading `dst`'s type from `g.types`. `own`
@@ -553,6 +612,8 @@ impl bind.Pack for blood.intrinsics.IntrinsicId {
 @derive impl bind.Pack for Shape;
 @derive impl bind.Pack for Scalar;
 @derive impl bind.Pack for Op;
+@derive impl bind.Pack for EventPart;
+@derive impl bind.Pack for EffectOp;
 @derive impl bind.Pack for Trace;
 @derive impl bind.Pack for Catch;
 @derive impl bind.Pack for Arm;
@@ -589,7 +650,7 @@ pub fn Cfg.compute_hash(g: Cfg) -> blood.Hash {
     // the zero encoding at the end of that prefix so the body never moves.
     if g.header.hash == blood.zero_hash() {
         bind.Pack.pack(g, mut bytes)
-        return blood.digest("b2.cfg.v8", bytes.view_of())
+        return blood.digest("b2.cfg.v9", bytes.view_of())
     }
     bind.Pack.pack(g.header.hash, mut bytes)
     let width = bytes.len()
@@ -599,5 +660,5 @@ pub fn Cfg.compute_hash(g: Cfg) -> blood.Hash {
     bind.Pack.pack(blood.zero_hash(), mut zero)
     let skip = width - zero.len()
     for i in 0..zero.len() { bytes[skip + i] = zero[i] }
-    blood.digest("b2.cfg.v8", bytes.slice(skip, bytes.len()))
+    blood.digest("b2.cfg.v9", bytes.slice(skip, bytes.len()))
 }

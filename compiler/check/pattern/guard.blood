@@ -168,7 +168,7 @@ priv fn pat_guard_block(env: Env, s: State, bi: u64, e: std.meta.Expr) fails { b
     if s.b.blocks[bi].loop_head is Option.Some { fail reject(at, blood.Code.InvalidPatternGuard, []) }
     match s.b.blocks[bi].term {
         blood.cfg.Term.Fallible | blood.cfg.Term.Raise
-        | blood.cfg.Term.Return | blood.cfg.Term.Nonlocal | blood.cfg.Term.Interrupt => fail reject(at, blood.Code.InvalidPatternGuard, [])
+        | blood.cfg.Term.Return | blood.cfg.Term.Nonlocal | blood.cfg.Term.Interrupt | blood.cfg.Term.Abort => fail reject(at, blood.Code.InvalidPatternGuard, [])
         blood.cfg.Term.Trap { kind } => if !(kind is compiler.BirTrapKind.BoundsCheck) { fail reject(at, blood.Code.InvalidPatternGuard, []) }
         blood.cfg.Term.Goto | blood.cfg.Term.Branch | blood.cfg.Term.Switch | blood.cfg.Term.Unreachable
         | blood.cfg.Term.Open => ()

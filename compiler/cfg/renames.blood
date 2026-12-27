@@ -97,6 +97,9 @@ impl MapIds for ExitRow { fn map_ids(x: Self, _m: Renames) -> Self fails { blood
 impl MapIds for Trace { fn map_ids(x: Self, _m: Renames) -> Self fails { blood.Unsupported } { x } }
 impl MapIds for compiler.BirTrapKind { fn map_ids(x: Self, _m: Renames) -> Self fails { blood.Unsupported } { x } }
 impl MapIds for NonlocalKind { fn map_ids(x: Self, _m: Renames) -> Self fails { blood.Unsupported } { x } }
+// A control effect's slot and operation index name no arena; splicing refuses a body holding one.
+impl MapIds for EffectOp { fn map_ids(x: Self, _m: Renames) -> Self fails { blood.Unsupported } { x.clone() } }
+impl MapIds for EventPart { fn map_ids(x: Self, _m: Renames) -> Self fails { blood.Unsupported } { x } }
 
 impl MapIds for BlockId { fn map_ids(x: Self, m: Renames) -> Self fails { blood.Unsupported } { rename_id(m.blocks, x)? } }
 impl MapIds for TempId { fn map_ids(x: Self, m: Renames) -> Self fails { blood.Unsupported } { rename_id(m.temps, x)? } }

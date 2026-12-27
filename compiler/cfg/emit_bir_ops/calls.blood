@@ -173,6 +173,16 @@ priv fn write_call_site_arg(env: WriteEnv, g: Cfg, site: UseId, binder: blood.Bi
     compiler.BirCallArg.ByPlace { place: write_place(env, g, pid)?, convention }
 }
 
+/// One operand of a control op (`EffectPerform`, `ContResume`, `ContAbort`) as a call argument
+/// under `binder`, written like a direct call's actual.
+pub fn write_control_arg(env: WriteEnv, g: Cfg, arg: Arg, binder: blood.Binder, mut memo: LayoutMemos) -> compiler.BirCallArg fails { WriteGap } {
+    let convention = blood.binder_convention(binder)
+    match arg {
+        Arg.Temp { temp } => compiler.BirCallArg.ByValue { reg: write_id(temp), convention }
+        Arg.Site { site } => write_call_site_arg(env, g, site, binder, convention, mut memo)?
+    }
+}
+
 /// Read-only per-call inputs shared between `write_call_insts`, `write_call_fn_insts`, and `write_call_shared`.
 @derive(Copy)
 priv struct CallWriteCtx {

@@ -7,11 +7,14 @@ namespace blood.cfg;
 /// Drop the call at k. The graph scan holds its unread suffix separately;
 /// a copied formal is split immediately, with its suffix still in the block.
 /// Only the very last operation can own a Fallible terminator. Fails closed with `x_bad()`
-/// before mutating `d` when the final `Term.Fallible` carries an `interrupt` edge (`Option.Some`).
+/// before mutating `d` when the final `Term.Fallible` carries an `interrupt` or `abort` edge.
 priv fn x_split(mut d: XG, bi: u64, k: u64, remaining: u64) -> (BlockId, Vec<XCatch>) fails { ExpandCfgStop } {
     let n = d.blocks[bi].ops.len()
     if k >= n { fail x_bad() }
     if remaining == 0 && k + 1 == n && d.blocks[bi].term is Term.Fallible { interrupt: Option.Some { .. }, .. } {
+        fail x_bad()
+    }
+    if remaining == 0 && k + 1 == n && d.blocks[bi].term is Term.Fallible { abort: Option.Some { .. }, .. } {
         fail x_bad()
     }
     // Swap in a new head, moving the old terminator (including a possibly
@@ -780,7 +783,7 @@ priv fn x_wire(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, keep: Vec<bool>, 
                 d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to }
             }
             Term.Nonlocal => fail x_bad()
-            Term.Interrupt => fail x_bad()
+            Term.Interrupt | Term.Abort => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => ()
         }
     }
@@ -1020,7 +1023,7 @@ priv fn x_splice_block_closure(mut x: XOut, mut d: XG, call: OpId, closure: bloo
                 Option.Some { value: x_fill_landing(mut d, mut s.inner_catches, ci, trace, bb, bs, x_temp(s.c, value)) }
             }
             Term.Nonlocal { kind, .. } => Option.Some { value: x_loop_step_target(step, kind, bs)? ?? fail x_needs("a block that exits to its caller cannot be called inside a closure or forked task", x_site(bs)) }
-            Term.Interrupt => fail x_bad()
+            Term.Interrupt | Term.Abort => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => Option.None
         }
         if to is Option.Some { value } { d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to: value } }
@@ -1175,7 +1178,7 @@ priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, call: OpI
                 let spec = XNonlocalSpec { meta: s.cl.inline, step, kind, value: v, bb, span: bs }
                 Option.Some { value: x_nonlocal(mut x, mut d, mut w, src, spec, mut chain)? }
             }
-            Term.Interrupt => fail x_bad()
+            Term.Interrupt | Term.Abort => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => Option.None
         }
         if to is Option.Some { value } { d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to: value } }
@@ -1220,7 +1223,8 @@ priv fn x_src_successors(src: Cfg, table: blood.Column<blood.ClosureId, CfgClosu
                     if s.cont is Option.Some { value } { out.push(value) }
                 }
             }
-            Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut
+            | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
     out

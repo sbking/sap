@@ -18,7 +18,8 @@ priv fn x_admit_owned_locals(body: Cfg, excluded: Vec<blood.LocalId>, mut owned:
                 }
             }
             Op.Read | Op.Make | Op.Call | Op.Intrinsic | Op.Pure | Op.Closure
-            | Op.Assert | Op.Enter | Op.Leave | Op.SpliceMut => ()
+            | Op.Assert | Op.Enter | Op.Leave | Op.SpliceMut | Op.EffectPerform | Op.PromptPush
+            | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
 }
@@ -178,6 +179,7 @@ priv fn x_check_fn_ptr_uses(x: XOut, top_header: FnHeader, g: Cfg, blocks: Vec<B
                 Op.Fill { dst: place, src } => if src == dst && x_node_is_fn(x.types.nodes, g.place(place).ty) { fail x_needs(msg, x_site(span)) }
                 Op.Read | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Closure
                 | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+                Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => fail x_needs(msg, x_site(span))
             }
         }
         if x_node_is_fn(x.types.nodes, g.header.ret) {
@@ -285,7 +287,8 @@ priv fn x_propagate_closure_caps(mut x: XOut, mut top: XG, made: Vec<bool>) fail
                         if !owned[i].contains(lid) && x_merge_closure_cap(mut rows[i], lid, blood.Binder.View)? { cl_changed = true }
                     }
                     Op.Call | Op.Read | Op.Fill | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure
-                    | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+                    | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform
+                    | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
                 }
             }
             if cl_changed { changed = true }

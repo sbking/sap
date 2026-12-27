@@ -1491,7 +1491,12 @@ pub fn guide_topic_for_code(code: blood.Code) -> str {
         | blood.Code.UnhandledFailure
         | blood.Code.UndeclaredFailure
         | blood.Code.UnreachableCatchArm
-        | blood.Code.EffectKindMismatch => "effects"
+        | blood.Code.EffectKindMismatch
+        | blood.Code.MissingEffectClause
+        | blood.Code.DuplicateEffectClause
+        | blood.Code.UnknownEffectOp
+        | blood.Code.EffectClauseArity
+        | blood.Code.HandleNeedsEffect => "effects"
 
         blood.Code.UseAfterMove
         | blood.Code.LinearCopy

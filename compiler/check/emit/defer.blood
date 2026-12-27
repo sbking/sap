@@ -382,7 +382,7 @@ priv fn defer_op_kind_mask_free(op: blood.cfg.Op) -> bool {
             .Lit | .Unary | .Binary | .Const => true
             .Text | .QuoteDef => false
         }
-        .Call | .Intrinsic | .Closure | .Assert | .Enter | .Leave | .SpliceMut => false
+        .Call | .Intrinsic | .Closure | .Assert | .Enter | .Leave | .SpliceMut | .EffectPerform | .PromptPush | .PromptPop | .HandlerEvent | .ContResume | .ContAbort => false
     }
 }
 /// Whether every operand of an op that already passed `defer_op_kind_mask_free` is plain bits.
@@ -411,7 +411,7 @@ priv fn CfgBuilder.defer_op_types_plain_bits(b: CfgBuilder, env: blood.Sigs, op:
             for l in locals { if !b.defer_local_plain_bits(env, l, mut q) { return false } }
             true
         }
-        .Call | .Intrinsic | .Closure | .Assert | .Enter | .Leave | .SpliceMut => false
+        .Call | .Intrinsic | .Closure | .Assert | .Enter | .Leave | .SpliceMut | .EffectPerform | .PromptPush | .PromptPop | .HandlerEvent | .ContResume | .ContAbort => false
     }
 }
 /// Whether the closed reachable block set `order` contains a cycle (where a loop-backedge
@@ -461,7 +461,7 @@ priv fn CfgBuilder.defer_needs_mask(b: CfgBuilder, env: blood.Sigs, order: Vec<b
             // `Term.Return` in a template is `end_cleanup`'s discarded `header.ret` fall-through
             // sentinel (rewritten to `Goto` below); explicit returns emit `Nonlocal`.
             .Goto | .Unreachable | .Return | .Branch | .Switch => ()
-            .Fallible | .Raise | .Trap | .Open | .Nonlocal | .Interrupt => return true
+            .Fallible | .Raise | .Trap | .Open | .Nonlocal | .Interrupt | .Abort => return true
         }
         for oid in b.blocks[bi].ops {
             if !defer_op_kind_mask_free(b.g.op_view(oid)) { return true }
@@ -481,7 +481,7 @@ priv fn CfgBuilder.defer_needs_mask(b: CfgBuilder, env: blood.Sigs, order: Vec<b
             .Branch { cond, .. } => if !b.defer_temp_plain_bits(env, cond, mut q) { return true }
             .Switch { on, .. } => if !b.defer_temp_plain_bits(env, on, mut q) { return true }
             .Goto | .Unreachable | .Return => ()
-            .Fallible | .Raise | .Trap | .Open | .Nonlocal | .Interrupt => return true
+            .Fallible | .Raise | .Trap | .Open | .Nonlocal | .Interrupt | .Abort => return true
         }
         for bp in b.blocks[bi].params {
             if !b.defer_temp_plain_bits(env, bp.temp, mut q) { return true }

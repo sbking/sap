@@ -273,6 +273,11 @@ priv fn write_term(env: WriteEnv, g: Cfg, regs: Vec<u32>, term: Term, term_span:
             compiler.BirTerminator.Switch { discr: src, discr_ty: scalar, cases, default_bb }
         }
         Term.Interrupt => compiler.BirTerminator.Interrupt { origin: term_span }
+        // The end of an abort chain: the continuation's drop helper leaves the frame here.
+        Term.Abort => compiler.BirTerminator.Interrupt { origin: term_span }
+        // A suspend-only call falls through to `ok`; its abort edge is the block's `BirAbortSite`.
+        Term.Fallible { ok, failures, interrupt: Option.None, abort: Option.Some { .. } } if failures.len() == 0 =>
+            compiler.BirTerminator.Jump { target: blood.Ordinal.index(ok).to_u32() }
         Term.Fallible | Term.Raise | Term.Open | Term.Nonlocal => fail WriteGap.Control
     }
 }
@@ -316,6 +321,20 @@ priv fn emit_block_label(bi: u64) -> str {
         24 => "b24", 25 => "b25", 26 => "b26", 27 => "b27", 28 => "b28", 29 => "b29", 30 => "b30", 31 => "b31",
         _ => "b$bi",
     }
+}
+
+/// The suspending instruction (a call or a control op) the last op of a suspend-only block wrote
+/// into `insts[start..end]`.
+priv fn write_suspend_inst(insts: Vec<compiler.BirInst>, start: u64, end: u64) -> Option<u64> {
+    let i = end
+    while i > start {
+        i -= 1
+        match insts[i].op {
+            compiler.BirOp.Call | compiler.BirOp.CallFn | compiler.BirOp.EffectPerform | compiler.BirOp.ContResume => return Option.Some(i)
+            _ => ()
+        }
+    }
+    Option.None
 }
 
 priv fn write_op_at(env: WriteEnv, g: Cfg, plan: Plan, oi: OpId, regs: Vec<u32>, mut memo: LayoutMemos, mut out: Vec<compiler.BirInst>) fails { WriteGap } {
@@ -368,6 +387,7 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
     let cap_blocks = if needs_trap { n_blocks + 1 } else { n_blocks }
     let blocks = Vec.with_capacity<compiler.BirBlock>(cap_blocks)
     let counts = Vec.with_capacity<compiler.BlockOwnership>(cap_blocks)
+    let abort_sites: Vec<compiler.BirAbortSite> = []
     let is_view_str_ret = bir_is_view_str(env.module, env.header.return_type)
     let pred_spans: Vec<Option<u32>> = if schedule.has_any { write_pred_spans(g) } else { [] }
     for bi in 0..n_blocks {
@@ -407,6 +427,10 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
                     out.counts.push(write_count(plan.temps.ops[i][j], plan.slot_steps.ops[i][j]))
                 }
             }
+            if k + 1 == bops_n && g.blocks.rows[bi].term is Term.Fallible { abort: Option.Some(ab), .. } {
+                let site_inst = write_suspend_inst(out.insts, start, out.insts.len()) ?? fail WriteGap.Control
+                abort_sites.push(compiler.BirAbortSite { block: bi.to_u32(), inst: site_inst.to_u32(), abort_block: blood.Ordinal.index(ab).to_u32() })
+            }
             if schedule.has_any && schedule.after[i].len() != 0 { write_events(mut out, plan.slot_steps, mut schedule.after[i], op_origin) }
         }
         if schedule.has_any && schedule.term[bi].len() != 0 {
@@ -437,6 +461,9 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
         fails: env.header.fails.clone(), wired: env.header.wired.clone(), needs: env.header.needs.clone(), call_caps: env.header.call_caps.clone(),
         call_muts: write_call_muts(env, g),
         counted: Option.Some(compiler.FnOwnership { regs: reg_flags, slots: slot_flags, blocks: counts }),
+        abort_sites,
     }
+    // The block-reordering and instruction-rewriting passes below do not renumber abort sites.
+    if function.abort_sites.len() != 0 { return function }
     cold_trap_tails_last(hoist_loop_guards(env.module.types, lower_str_eq_switches(env.module.types, fold_identity_tag_switches(env.module, move function))))
 }

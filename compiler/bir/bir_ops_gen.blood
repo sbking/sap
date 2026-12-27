@@ -240,6 +240,41 @@ pub enum BirOp {
     /// and caller preconditions (alignment, non-zero in address space 0, initialized/defined bits,
     /// `wasm32` 32-bit truncation, and direct-codegen fallback vs `--no-fallback`) as `VolatileLoad`.
     VolatileStore { @compiler.BirIds(role: "reg", access: "read") addr: u32, @compiler.BirIds(role: "reg", access: "read") val: u32, width: AtomWidth },
+    /// Installs a prompt for the control effect `effect` (its definition digest) around the `handle`
+    /// body the next `CallFn` runs; `handler` is the `(u64) -> R` closure a resumed continuation hands
+    /// its next event to. `dst` is the prompt's token. `multi` marks a `multishot effect`; `tail` a
+    /// handler whose every clause ends in a tail `resume(move k, ..)` (the zero-spill fast path).
+    PromptPush { @compiler.BirIds(role: "reg", access: "def") dst: u32, effect: DefHash, @compiler.BirIds(role: "reg", access: "read") handler: u32, multi: bool, tail: bool },
+    /// Unlinks prompt `prompt`; `dst` is the token of its first event: the body returning `value`,
+    /// or the operation it performed (then `value` holds no value and is not read). `value` is None
+    /// on a failure path, where the event is discarded.
+    PromptPop { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(role: "reg", access: "read") prompt: u32, @compiler.BirIds(role: "reg", access: "read") value: Option<u32> },
+    /// `Effect.op(args)` on a control effect: suspends to the nearest prompt for `effect` and hands
+    /// operation `op` with `args` to its handler; `dst` is the value it resumes with. A suspend site:
+    /// its abort-unwind entry is `BirFunction.abort_sites`' row for this instruction.
+    EffectPerform { @compiler.BirIds(role: "reg", access: "def") dst: u32, effect: DefHash, @compiler.BirIds(role: "plain") op: u32, @compiler.BirIds(access: "convention") args: Vec<BirCallArg> },
+    /// Part `part` of handler event `event`, moved out of it.
+    HandlerEvent { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(role: "reg", access: "read") event: u32, part: BirEventPart },
+    /// `resume(k, value)`: runs continuation `k` with `value` as its operation's result under the
+    /// same handler; `dst` is the handler's result. `multi` for a `MultiResume`; `by_move` when `k`
+    /// is consumed (`move k`, also a multi-shot final shot) rather than cloned for one shot (`mut k`).
+    ContResume { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(access: "convention") k: BirCallArg, @compiler.BirIds(access: "convention") value: BirCallArg, multi: bool, by_move: bool },
+    /// `abort(move k)`: drops continuation `k`, entering each captured frame's abort-unwind block
+    /// innermost first, then frees it. `dst` is unit.
+    ContAbort { @compiler.BirIds(role: "reg", access: "def") dst: u32, @compiler.BirIds(access: "convention") k: BirCallArg },
+}
+
+/// The part of a handler event `BirOp.HandlerEvent` reads.
+@derive(Eq, bind.Pack, Copy, compiler.BirIds)
+pub enum BirEventPart {
+    /// `0` when the handled body returned, else `1 + op` for the operation it performed.
+    Tag,
+    /// The handled body's value, for the `return(x)` clause.
+    Value,
+    /// Argument `index` of operation `op`.
+    Arg { @compiler.BirIds(role: "plain") op: u32, @compiler.BirIds(role: "plain") index: u32 },
+    /// The continuation of operation `op`.
+    Cont { @compiler.BirIds(role: "plain") op: u32 },
 }
 
 /// The two zeroed runtime singletons: one per process, one per thread.
@@ -300,6 +335,7 @@ pub fn bir_op_family(op: BirOp) -> BirOpFamily {
         | BirOp.RtAtomicStoreU64 | BirOp.RtAtomicAddI64 | BirOp.RtStateGet | BirOp.RtStateSet | BirOp.RtTrap | BirOp.RtStrParts
         | BirOp.RtStrFromParts | BirOp.RtSliceFromParts | BirOp.RtJobParts | BirOp.RtSlicePtr | BirOp.RtBindBorrow
         | .VolatileLoad | .VolatileStore => .Gap,
+        BirOp.PromptPush | BirOp.PromptPop | BirOp.EffectPerform | BirOp.HandlerEvent | BirOp.ContResume | BirOp.ContAbort => BirOpFamily.Inst,
         BirOp.MakeStruct | BirOp.MakeTuple | BirOp.MakeArrayRepeat | BirOp.ExtractField | BirOp.MakeEnum | BirOp.ExtractEnumTag
         | BirOp.ExtractEnumField | BirOp.ConstructRec | BirOp.TakeRec | BirOp.ReadRecTag | BirOp.LoadPlace | BirOp.StorePlace
         | BirOp.DropSlot | BirOp.TakeSlot | BirOp.CheckBounds | BirOp.SwapPlaces | BirOp.LendPlace => BirOpFamily.Aggregate,

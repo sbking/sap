@@ -99,6 +99,11 @@ The parser can report a specific code such as `unclosed_delimiter` or fall back 
 | `invalid_repr` | a `@repr` the type cannot take | match the shape `@repr` requires |
 | `jump_out_of_defer` | a jump out of a `defer` action, including early return via `Option` or `Result` `?` | let the body fall through |
 | `effect_kind_mismatch` | a `needs` entry that names something that is not a service | name a service or a service bundle (never a layer, value or plain fn) |
+| `handle_needs_effect` | `handle ... with E` names an ordinary `service` or a non-service | declare `effect E { .. }`, or `provide` the service instead |
+| `missing_effect_clause` | a `handle` leaves an operation of its effect without a clause | add `op(params, k) => ...` for it |
+| `duplicate_effect_clause` | a `handle` has two clauses for one operation | merge them into one clause |
+| `unknown_effect_op` | a `handle` clause names an operation its effect does not declare | name one of the effect's operations, or drop the clause |
+| `effect_clause_arity` | a clause binds the wrong number of names, or no continuation `k` | bind the operation's parameters, then `k` |
 | `loop_move_capture` | a closure in a loop captures a value the loop moves | copy it, or restructure the capture |
 | `block_expand` | a `provide`, `defer` or `scope` block whose expansion was refused | read the inner fault |
 | `missing_runtime` | the program calls into the runtime and the link found none of it | write the definition as a fn, or move it to a .blood file the build loads |

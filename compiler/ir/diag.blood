@@ -422,6 +422,11 @@ pub fn diag_fix(d: Diag) -> str {
             _ => fix_unless_site(d, "that field is `priv`: read it through a `pub` method in the type's own namespace (`pub fn T.f(t: T) -> U`), and call that method")
         }
         Code.DbgInExternal => fix_unless_site(d, "external dependencies may not call `dbg` or `std.dbg`: remove the debug call, or declare `needs { std.Log }` and log through `std.Log` instead")
+        Code.MissingEffectClause => fix_unless_site(d, "a `handle` covers every operation of its effect: add a clause `op(params, k) => ...` for each one it lacks")
+        Code.DuplicateEffectClause => fix_unless_site(d, "a `handle` covers each operation once: merge the two clauses into one `op(params, k) => ...`")
+        Code.UnknownEffectOp => fix_unless_site(d, "the effect declares no such operation: name one of its `fn` operations in the clause, or remove the clause")
+        Code.EffectClauseArity => fix_unless_site(d, "a clause binds the operation's parameters, then its continuation: write `op(a, b, k) => ...` and end it with `resume(move k, v)` or `abort(move k)`")
+        Code.HandleNeedsEffect => fix_unless_site(d, "`handle ... with E` takes an `effect E { ... }` or `multishot effect E { ... }`: hand an ordinary `service` to its callers with `provide { S = L }`")
     }
 }
 

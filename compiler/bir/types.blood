@@ -1,8 +1,8 @@
 /// Core BIR data structures, trap table, and structural Eq/Hash impls.
 namespace compiler;
 
-@derive(bind.Pack, Copy)
-pub struct DefHash { a: u64, b: u64, c: u64, d: u64 }
+@derive(bind.Pack, Copy, compiler.BirIds)
+pub struct DefHash { @compiler.BirIds(role: "plain") a: u64, @compiler.BirIds(role: "plain") b: u64, @compiler.BirIds(role: "plain") c: u64, @compiler.BirIds(role: "plain") d: u64 }
 
 /// A store lineage's two words, carried losslessly so the seed reads `QuoteDef` without a
 /// `blood.store` dependency.
@@ -728,7 +728,18 @@ pub struct BirFunction {
     signal_safe: bool = false,
     /// `DefFn.target_features`: CPU feature bits (`TARGET_FEATURE_WORDS`, `0` when absent).
     target_features: u16 = 0u16,
+    /// Each suspend site (an `EffectPerform`, or a call or `handle` body that may suspend to an outer
+    /// handler) with its abort-unwind entry, in block then instruction order. Empty for a body that
+    /// never suspends. A pass that renumbers blocks or instructions keeps these rows in lockstep.
+    abort_sites: Vec<BirAbortSite> = [],
 }
+
+/// Suspend site `(block, inst)` (block id, instruction index) and `abort_block`, the block the
+/// continuation runtime enters to unwind this frame when a continuation that suspended here is
+/// dropped: the checked `DeferExit.Unwinding` chain, ending in `BirTerminator.Interrupt`, which no
+/// ordinary path reaches. Matches `SiteFrameLayout.abort_block`.
+@derive(Eq, bind.Pack, Copy)
+pub struct BirAbortSite { block: u32, inst: u32, abort_block: u32 }
 
 pub struct BirFunctionEntry { def: u32, function: BirFunction }
 @derive(bind.Pack, Copy)

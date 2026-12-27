@@ -64,8 +64,11 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
     let operands = v_pass(mut s, pending)
     let conventions = [a.access for a in args]
     v_at(mut s, origin.id.to_u32())
+    let suspends = v_callee_suspends(env, callee, site(origin))
+    if suspends && (errors.len() != 0 || s.b.template is Option.Some || s.b.nested) { fail gap(site(origin), blood.Feature.Effects) }
     let dst = s.b.call(ty, callee, operands, conventions, type_args.clone(), evidence.clone())?
     let op: blood.cfg.OpId = blood.Ordinal.of(s.b.g.ops.rows.len() - 1)
+    if suspends { s.b.suspend()? }
     if errors.len() != 0 {
         let types: Vec<blood.TyId> = Vec.with_capacity(errors.len())
         for e in errors { types.push(v_error_ty(env, mut s, e, ty, origin)?) }
@@ -84,6 +87,39 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
     }
     let shape = if s.b.g.types.nodes[blood.Ordinal.index(ty)] is blood.TyNode.Never { s.b.end(blood.cfg.Term.Unreachable)?; VShape.Dead } else { VShape.Temp { temp: dst } }
     v_new_info(mut s, shape, ty, origin, VInfo.Call { fails: errors.clone(), op })
+}
+
+/// `Eff.op(args)` for a control effect: its operands formed like a call's, then the perform and
+/// its suspend edge. Performing inside a `defer` action or a closure body waits for the
+/// handle-body lowering, as does a perform whose result owns resources.
+pub fn v_perform(env: Env, mut s: State, move effect: blood.SlotPath, op: u32, args: Vec<CArg>, ty: blood.TyId, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
+    if s.b.template is Option.Some || s.b.nested { fail gap(site(origin), blood.Feature.Effects) }
+    let first = v_first(s, args)
+    let passed: Vec<CArg> = [CArg { access: if a.access is blood.Binder.View && v_small(s, a.value) { blood.Binder.Move } else { a.access }, ..a } for a in args]
+    let Option.Some(pending) = v_operands(env, mut s, passed, VForming.Read, first)? else { return v_dead(mut s, ty, origin) }
+    let operands = v_pass(mut s, pending)
+    let conventions = [a.access for a in args]
+    v_at(mut s, origin.id.to_u32())
+    let dst = s.b.perform(ty, blood.cfg.EffectOp { effect, op }, operands, conventions)?
+    s.b.suspend()?
+    let shape = if s.b.g.types.nodes[blood.Ordinal.index(ty)] is blood.TyNode.Never { s.b.end(blood.cfg.Term.Unreachable)?; VShape.Dead } else { VShape.Temp { temp: dst } }
+    v_new(mut s, shape, ty, origin)
+}
+
+/// Whether a direct call into `callee` may suspend: its signature's `needs` names a control
+/// effect, so a handler above the caller may abort the continuation at this call.
+priv fn v_callee_suspends(env: Env, callee: blood.Callee, at: blood.Site) -> bool {
+    let owner: blood.SlotPath = match callee {
+        blood.Callee.Slot { slot } => blood.SlotPath { slots: [slot] }
+        blood.Callee.SelfRef | blood.Callee.Member | blood.Callee.Op | blood.Callee.Local => return false
+    }
+    let sig = try { nominal_sig(env, owner, at)? } catch { _ => return false }
+    let blood.SigNode.Fn { needs, .. } = sig.node else { return false }
+    for need in needs {
+        let t = try { target_path(env, owner, need, at)? } catch { _ => continue }
+        if t.sig.node is blood.SigNode.Service { mode: blood.ServiceMode.OneShot, .. } || t.sig.node is blood.SigNode.Service { mode: blood.ServiceMode.MultiShot, .. } { return true }
+    }
+    false
 }
 
 /// The type of error `error`'s definition, interned here when the body has not named it yet: a

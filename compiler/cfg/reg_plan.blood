@@ -137,7 +137,7 @@ pub fn temp_term(term: Term) -> Option<TempId> {
         Term.Return { value } => Option.Some(value)
         Term.Raise { value, .. } => Option.Some(value)
         Term.Nonlocal { value, .. } => value
-        Term.Goto | Term.Fallible | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open => Option.None
+        Term.Goto | Term.Fallible | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Abort => Option.None
     }
 }
 
@@ -212,12 +212,13 @@ priv fn temp_or_term_exit(term: Term, entry: Vec<u64>, nw: u64, mut after: Vec<u
             for ai in 0..arms.len() { let tb = blood.Ordinal.index(arms[ai].to) * nw; for w in 0..nw { after[w] = after[w] | entry[tb + w] } }
             if default is .Some(value) { let tb = blood.Ordinal.index(value) * nw; for w in 0..nw { after[w] = after[w] | entry[tb + w] } }
         }
-        Term.Fallible { ok, failures, interrupt } => {
+        Term.Fallible { ok, failures, interrupt, abort } => {
             let to = blood.Ordinal.index(ok) * nw; for w in 0..nw { after[w] = after[w] | entry[to + w] }
             for fi in 0..failures.len() { let tb = blood.Ordinal.index(failures[fi].to) * nw; for w in 0..nw { after[w] = after[w] | entry[tb + w] } }
             if interrupt is Option.Some(value) { let tb = blood.Ordinal.index(value) * nw; for w in 0..nw { after[w] = after[w] | entry[tb + w] } }
+            if abort is Option.Some(value) { let tb = blood.Ordinal.index(value) * nw; for w in 0..nw { after[w] = after[w] | entry[tb + w] } }
         }
-        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal => ()
+        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal | Term.Abort => ()
     }
 }
 
@@ -230,13 +231,14 @@ priv fn temp_or_term_exit1(term: Term, entry: Vec<u64>) -> u64 {
             for ai in 0..arms.len() { acc = acc | entry[blood.Ordinal.index(arms[ai].to)] }
             acc
         }
-        Term.Fallible { ok, failures, interrupt } => {
+        Term.Fallible { ok, failures, interrupt, abort } => {
             let acc = entry[blood.Ordinal.index(ok)]
             for fi in 0..failures.len() { acc = acc | entry[blood.Ordinal.index(failures[fi].to)] }
             if interrupt is Option.Some(value) { acc = acc | entry[blood.Ordinal.index(value)] }
+            if abort is Option.Some(value) { acc = acc | entry[blood.Ordinal.index(value)] }
             acc
         }
-        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal => 0u64
+        Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal | Term.Abort => 0u64
     }
 }
 
@@ -605,6 +607,12 @@ priv fn seal_op(h: u64, g: Cfg, op: Op) -> u64 {
         Op.Closure { captures } => for uid in captures { x = seal_place_reads(x, g, g.use_site(uid).place) }
         Op.Assert { cond } => x = seal_temp(x, cond)
         Op.Enter | Op.Leave | Op.ScopeEnd => ()
+        Op.EffectPerform { target, args } => { x = seal_mix(seal_mix(x, 0xeff1u64), target.op.to_u64()); for a in args { x = seal_arg(x, g, a) } }
+        Op.PromptPush { handler, multi, tail } => { x = seal_arg(seal_mix(x, 0xeff2u64 + (if multi { 1u64 } else { 0u64 }) + (if tail { 2u64 } else { 0u64 })), g, handler) }
+        Op.PromptPop { prompt, value } => { x = seal_temp(seal_mix(x, 0xeff3u64), prompt); if value is Option.Some(v) { x = seal_temp(x, v) } }
+        Op.HandlerEvent { event } => x = seal_temp(seal_mix(x, 0xeff4u64), event)
+        Op.ContResume { k, value, by_move } => x = seal_arg(seal_arg(seal_mix(x, if by_move { 0xeff5u64 } else { 0xeff6u64 }), g, k), g, value)
+        Op.ContAbort { k } => x = seal_arg(seal_mix(x, 0xeff7u64), g, k)
     }
     seal_opt_temp(seal_mix(x, 2), op.defined_temp())
 }
@@ -661,13 +669,15 @@ priv fn temp_plan_seal(g: Cfg, tp: TempPlan) -> u64 {
                 for ai in 0..arms.len() { h = seal_mix(h, blood.Ordinal.index(arms[ai].to)) }
                 if default is .Some(value) { h = seal_mix(h, blood.Ordinal.index(value)) }
             }
-            Term.Fallible { ok, failures, interrupt } => {
+            Term.Fallible { ok, failures, interrupt, abort } => {
                 let extra: u64 = if interrupt is Option.Some { 1 } else { 0 }
-                h = seal_mix(seal_mix(h, failures.len() + 1 + extra), blood.Ordinal.index(ok))
+                let aborts: u64 = if abort is Option.Some { 1 } else { 0 }
+                h = seal_mix(seal_mix(h, failures.len() + 1 + extra + aborts), blood.Ordinal.index(ok))
                 for fi in 0..failures.len() { h = seal_mix(seal_mix(h, blood.Ordinal.index(failures[fi].to)), blood.Ordinal.index(failures[fi].error)) }
                 if interrupt is Option.Some(value) { h = seal_mix(h, blood.Ordinal.index(value)) }
+                if abort is Option.Some(value) { h = seal_mix(seal_mix(h, 0xab07u64), blood.Ordinal.index(value)) }
             }
-            Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal => { h = seal_mix(h, 0) }
+            Term.Return | Term.Raise | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Nonlocal | Term.Abort => { h = seal_mix(h, 0) }
         }
     }
     for oi in 0..no { h = seal_op(h, g, g.ops.rows[oi]) }
@@ -761,6 +771,11 @@ priv fn temp_refs_valid(g: Cfg, op: Op) -> bool {
         Op.Fill { dst, src } => cfg_has_place(g, dst) && temp_in(g, src)
         Op.Assert { cond } => temp_in(g, cond)
         Op.Enter | Op.Leave | Op.ScopeEnd => true
+        Op.EffectPerform { args } => temp_args_valid(g, args)
+        Op.PromptPush { handler } | Op.ContAbort { k: handler } => temp_arg_valid(g, handler)
+        Op.PromptPop { prompt, value } => temp_in(g, prompt) && (if value is Option.Some(v) { temp_in(g, v) } else { true })
+        Op.HandlerEvent { event } => temp_in(g, event)
+        Op.ContResume { k, value } => temp_arg_valid(g, k) && temp_arg_valid(g, value)
     }
 }
 
@@ -768,6 +783,7 @@ priv fn temp_touches_valid(g: Cfg, op: Op) -> bool {
     if !temp_refs_valid(g, op) { return false }
     if op.defined_temp() is .Some(dst) && !temp_in(g, dst) { return false }
     if op is Op.Call { args, conventions } && args.len() != conventions.len() { return false }
+    if op is Op.EffectPerform { args, conventions } && args.len() != conventions.len() { return false }
     true
 }
 

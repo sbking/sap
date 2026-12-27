@@ -45,7 +45,7 @@ priv fn term_temps_in_bounds(t: Term, n_temps: u64) -> bool {
             Option.Some(tmp) => blood.Ordinal.index(tmp) < n_temps
             Option.None => true
         }
-        Term.Goto | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open => true
+        Term.Goto | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Open | Term.Abort => true
     }
 }
 
@@ -89,7 +89,7 @@ priv fn cfg_validate_in(g: Cfg, table: blood.Column<blood.ClosureId, CfgClosure>
             Term.Open => fail cfg_malformed()
             Term.Nonlocal { kind, value } => if !cfg_nonlocal_ok(meta, kind, value) { fail cfg_malformed() }
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Return | Term.Raise
-            | Term.Unreachable | Term.Trap | Term.Interrupt => if !term_targets_in_bounds(blk.term, n_blocks) { fail cfg_malformed() }
+            | Term.Unreachable | Term.Trap | Term.Interrupt | Term.Abort => if !term_targets_in_bounds(blk.term, n_blocks) { fail cfg_malformed() }
         }
         if !term_temps_in_bounds(blk.term, n_temps) { fail cfg_malformed() }
         for bpi in 0..blk.params.len() {
@@ -175,6 +175,22 @@ priv fn cfg_validate_in(g: Cfg, table: blood.Column<blood.ClosureId, CfgClosure>
             }
             Op.Enter { arena } | Op.Leave { arena } => {
                 if blood.Ordinal.index(arena) >= n_blocks { fail cfg_malformed() }
+            }
+            Op.EffectPerform { dst, args, conventions, .. } => {
+                if blood.Ordinal.index(dst) >= n_temps || args.len() != conventions.len() || !cfg_args_in_bounds(args, n_temps, n_uses) { fail cfg_malformed() }
+            }
+            Op.PromptPush { dst, handler: a, .. } | Op.ContAbort { dst, k: a } => {
+                if blood.Ordinal.index(dst) >= n_temps || !cfg_args_in_bounds([a], n_temps, n_uses) { fail cfg_malformed() }
+            }
+            Op.ContResume { dst, k, value, .. } => {
+                if blood.Ordinal.index(dst) >= n_temps || !cfg_args_in_bounds([k, value], n_temps, n_uses) { fail cfg_malformed() }
+            }
+            Op.PromptPop { dst, prompt, value } => {
+                if blood.Ordinal.index(dst) >= n_temps || blood.Ordinal.index(prompt) >= n_temps { fail cfg_malformed() }
+                if value is Option.Some(v) && blood.Ordinal.index(v) >= n_temps { fail cfg_malformed() }
+            }
+            Op.HandlerEvent { dst, event, .. } => {
+                if blood.Ordinal.index(dst) >= n_temps || blood.Ordinal.index(event) >= n_temps { fail cfg_malformed() }
             }
         }
     }
@@ -462,7 +478,7 @@ priv fn planned_stores(g: Cfg, p: Plan) -> bool {
             }
             Op.Call { args, conventions, .. } => if args.len() != conventions.len() { return false }
             Op.Read | Op.Bind | Op.Make | Op.Intrinsic | Op.Pure | Op.Closure
-            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
+            | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => ()
         }
     }
     if stores != p.stores.len() { return false }

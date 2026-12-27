@@ -676,6 +676,8 @@ priv fn ha_op_alloc_kind(
         | BirOp.RtJobParts { .. } | BirOp.RtBufFromParts { .. } | BirOp.AtomicLoad { .. } | BirOp.AtomicStore { .. } | BirOp.AtomicRmw { .. } | BirOp.AtomicCmpXchg { .. }
         | BirOp.AtomicFence { .. } | BirOp.AtomicAddr { .. } | BirOp.CellLoad { .. } | BirOp.CellStore { .. }
         | .VolatileLoad | .VolatileStore | BirOp.Park { .. } | BirOp.SwapPlaces { .. } | BirOp.LendPlace { .. } => (AllocKind.Never, AllocReason.Op)
+        // A handler's result may be anything the clause built.
+        .PromptPush { .. } | .PromptPop { .. } | .EffectPerform { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. } => (AllocKind.Maybe, AllocReason.Op)
     }
 }
 

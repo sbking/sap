@@ -84,7 +84,12 @@ priv fn pat_view_edge_target(term: blood.cfg.Term, edge: u64) -> Option<blood.cf
         blood.cfg.Term.Goto { to } => if edge == 0 { .Some(to) } else { .None }
         blood.cfg.Term.Branch { yes, no, .. } => if edge == 0 { .Some(yes) } else if edge == 1 { .Some(no) } else { .None }
         blood.cfg.Term.Switch { arms, default, .. } => if edge < arms.len() { .Some(arms[edge].to) } else if edge == arms.len() { default } else { .None }
-        blood.cfg.Term.Fallible { ok, failures, interrupt } => if edge == 0 { .Some(ok) } else if edge - 1 < failures.len() { .Some(failures[edge - 1].to) } else if edge - 1 == failures.len() { interrupt } else { .None }
+        blood.cfg.Term.Fallible { ok, failures, interrupt, abort } => {
+            let irq: u64 = if interrupt is .Some { 1 } else { 0 }
+            if edge == 0 { .Some(ok) } else if edge - 1 < failures.len() { .Some(failures[edge - 1].to) }
+            else if irq == 1 && edge - 1 == failures.len() { interrupt }
+            else if edge - 1 == failures.len() + irq { abort } else { .None }
+        }
         _ => .None
     }
 }
@@ -529,6 +534,11 @@ priv fn pat_view_bump_args(mut uses: Vec<u32>, mut val_uses: Vec<u32>, args: Vec
             pat_view_bump_temp(mut val_uses, temp)
         }
     }
+}
+
+priv fn pat_view_note_control(g: blood.cfg.Cfg, args: Vec<blood.cfg.Arg>, mut sc: PatViewScan) {
+    pat_view_bump_args(mut sc.temp_uses, mut sc.temp_val_uses, args)
+    for a in args { if a is blood.cfg.Arg.Site { site } { pat_view_note_site(g, site, mut sc, false) } }
 }
 
 priv fn pat_view_bump_val(mut sc: PatViewScan, t: blood.cfg.TempId) {
@@ -995,6 +1005,15 @@ priv fn pat_view_scan_op(
         blood.cfg.Op.Closure { captures, .. } => for site in captures { pat_view_note_site(g, site, mut sc, false) }
         blood.cfg.Op.SpliceMut { site } => pat_view_note_site(g, site, mut sc, false)
         blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.ScopeEnd => ()
+        // Control ops hand their operands across a prompt: no view of them may be rewritten.
+        blood.cfg.Op.EffectPerform { args, .. } => pat_view_note_control(g, args, mut sc)
+        blood.cfg.Op.PromptPush { handler: a, .. } | blood.cfg.Op.ContAbort { k: a, .. } => pat_view_note_control(g, [a], mut sc)
+        blood.cfg.Op.ContResume { k, value, .. } => pat_view_note_control(g, [k, value], mut sc)
+        blood.cfg.Op.PromptPop { prompt, value, .. } => {
+            pat_view_bump_val(mut sc, prompt)
+            if value is Option.Some(v) { pat_view_bump_val(mut sc, v) }
+        }
+        blood.cfg.Op.HandlerEvent { event, .. } => pat_view_bump_val(mut sc, event)
     }
 }
 

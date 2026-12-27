@@ -46,7 +46,7 @@ pub struct SccMemberInput {
     target_os_mask: u8 = 255u8
 }
 
-/// Hashes every summary field (origins, escapes, worker-safety, `unshared_extern`, `host_reach`, `op_host_reach`, `may_interrupt`, `op_may_interrupt`).
+/// Hashes every summary field (origins, escapes, worker-safety, `unshared_extern`, `host_reach`, `op_host_reach`, `may_interrupt`, `op_may_interrupt`, `control_effects`).
 pub fn sig_hash(s: blood.FactsSig) -> blood.Hash {
     let bytes = std.buf.new<u8>()
     bind.Pack.pack(blood.zero_hash(), mut bytes)
@@ -66,6 +66,7 @@ pub fn sig_hash(s: blood.FactsSig) -> blood.Hash {
     bind.Pack.pack(s.op_host_reach, mut bytes)
     bind.Pack.pack(s.may_interrupt, mut bytes)
     bind.Pack.pack(s.op_may_interrupt, mut bytes)
+    bind.Pack.pack(s.control_effects, mut bytes)
     blood.digest(blood.FACTS_SIG_DOMAIN, bytes.view_of())
 }
 

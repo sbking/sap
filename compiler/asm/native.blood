@@ -840,6 +840,7 @@ fn NativeCode.instruction(mut c: NativeCode, b: NativeBody, op: BirOp) fails { N
         .CryptoSha1Blocks { .. } => fail NativeGap.Op(.CryptoSha1Blocks)
         .VolatileLoad => fail .Op(.VolatileLoad)
         .VolatileStore => fail .Op(.VolatileStore)
+        .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort => fail NativeGap.Op(.ControlEffect)
         .HostIo => fail NativeGap.Op(.HostIo)
     }
 }

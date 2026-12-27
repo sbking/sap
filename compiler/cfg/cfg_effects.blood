@@ -36,8 +36,33 @@ pub fn Op.defined_temp(op: Op) -> Option<TempId> {
         Op.Intrinsic { dst } => Option.Some(dst)
         Op.Pure { dst } => Option.Some(dst)
         Op.Closure { dst } => Option.Some(dst)
+        Op.EffectPerform { dst } | Op.PromptPush { dst } | Op.PromptPop { dst } | Op.HandlerEvent { dst }
+        | Op.ContResume { dst } | Op.ContAbort { dst } => Option.Some(dst)
         Op.Fill | Op.Bind | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => Option.None
     }
+}
+
+/// Whether op is a control-effect op (`EffectPerform`, a prompt, a handler event or a
+/// continuation op). Ordinary services, layers and `provide` never emit one.
+pub fn Op.is_control(op: Op) -> bool {
+    match op {
+        Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => true
+        Op.Read | Op.Make | Op.Call | Op.Intrinsic | Op.Pure | Op.Closure
+        | Op.Fill | Op.Bind | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => false
+    }
+}
+
+/// Whether g, or a closure it makes at any depth, holds a control-effect op or an abort edge.
+/// Expansion, lifting and the native back ends refuse such a graph until the outlined
+/// handle-body path covers them.
+pub fn Cfg.has_control(g: Cfg) -> bool {
+    for op in g.ops.rows { if op.is_control() { return true } }
+    for b in g.blocks.rows {
+        if b.term is Term.Abort { return true }
+        if b.term is Term.Fallible { abort: Option.Some { .. }, .. } { return true }
+    }
+    for cl in g.closures.rows { if cl.body.has_control() { return true } }
+    false
 }
 
 /// One operand of an op as the op states it. A use site's access is its written form's, which only
@@ -92,10 +117,48 @@ pub fn Cfg.each_role<S: RoleSink>(g: Cfg, op: Op, mut s: S) {
         }
         Op.Assert { cond } => RoleSink.role(mut s, g, role_stated(Operand.Temp { temp: cond }, Access.Inspect))
         Op.Enter | Op.Leave | Op.ScopeEnd => ()
+        // A perform passes its arguments as a call does; the handler receives them.
+        Op.EffectPerform { dst, args, conventions, .. } => {
+            for i in 0..args.len() { RoleSink.role(mut s, g, role_arg(args[i], call_access(conventions[i]))) }
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
+        // The prompt token holds the handler closure until the prompt is popped.
+        Op.PromptPush { dst, handler, .. } => {
+            RoleSink.role(mut s, g, role_arg(handler, Access.Hold { kind: blood.LoanKind.View }))
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
+        // The body's value moves into the event; the prompt token is bits.
+        Op.PromptPop { dst, prompt, value } => {
+            RoleSink.role(mut s, g, role_stated(Operand.Temp { temp: prompt }, Access.Inspect))
+            if value is Option.Some(v) { RoleSink.role(mut s, g, role_stated(Operand.Temp { temp: v }, Access.Consume)) }
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
+        Op.HandlerEvent { dst, event, .. } => {
+            RoleSink.role(mut s, g, role_stated(Operand.Temp { temp: event }, Access.Inspect))
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
+        // `resume(move k, v)` consumes the continuation; `resume(mut k, v)` lends it for one shot.
+        Op.ContResume { dst, k, value, by_move, .. } => {
+            RoleSink.role(mut s, g, role_arg(k, if by_move { Access.Consume } else { Access.Hold { kind: blood.LoanKind.Mut } }))
+            RoleSink.role(mut s, g, role_arg(value, Access.Consume))
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
+        Op.ContAbort { dst, k } => {
+            RoleSink.role(mut s, g, role_arg(k, Access.Consume))
+            RoleSink.role(mut s, g, role_defines(dst))
+        }
     }
 }
 
 priv fn role_stated(operand: Operand, access: Access) -> Role { Role.Stated { touch: Touch { operand, access } } }
+/// A call-like argument's access as its convention states it.
+priv fn call_access(b: blood.Binder) -> Access {
+    match b {
+        blood.Binder.View => Access.Hold { kind: blood.LoanKind.View }
+        blood.Binder.Mut => Access.Hold { kind: blood.LoanKind.Mut }
+        blood.Binder.Move => Access.Consume
+    }
+}
 @inline(always)
 priv fn role_defines(t: TempId) -> Role { role_stated(Operand.Temp { temp: t }, Access.Define) }
 
@@ -268,14 +331,19 @@ priv fn each_body_write<S: LocalWriteSink>(g: Cfg, uses: Vec<UseSite>, defs: Vec
                     if !emit_mutate_root<S>(g, write_arg_root(g, uses, defs, args[i]), mut s) { return false }
                 }
             }
-            .Call { args, conventions, .. } => {
+            .Call { args, conventions, .. } | .EffectPerform { args, conventions, .. } => {
                 for k in 0..args.len() {
                     if k < conventions.len() && conventions[k] is .Mut {
                         if !emit_mutate_root<S>(g, write_arg_root(g, uses, defs, args[k]), mut s) { return false }
                     }
                 }
             }
-            .Read | .Make | .Pure | .Closure | .Assert | .Enter | .Leave | .ScopeEnd | .SpliceMut => ()
+            // `resume(mut k, v)` takes the continuation for one shot.
+            .ContResume { k, by_move: false, .. } => {
+                if !emit_mutate_root<S>(g, write_arg_root(g, uses, defs, k), mut s) { return false }
+            }
+            .Read | .Make | .Pure | .Closure | .Assert | .Enter | .Leave | .ScopeEnd | .SpliceMut
+            | .PromptPush | .PromptPop | .HandlerEvent | .ContResume | .ContAbort => ()
         }
     }
     for site in uses {

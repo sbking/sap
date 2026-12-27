@@ -130,7 +130,7 @@ priv fn instance_proofs(src: Vec<blood.Evidence>, types: Vec<blood.TyId>, bounds
 priv fn instance_hash(graph: blood.Hash, key: blood.Hash) -> blood.Hash {
     let bytes: buf<u8> = std.buf.new<u8>()
     bytes.reserve(128)
-    std.buf.push_str(mut bytes, "b2.cfg.instance.v8")
+    std.buf.push_str(mut bytes, "b2.cfg.instance.v9")
     bind.Pack.pack(graph, mut bytes)
     bind.Pack.pack(key, mut bytes)
     blood.hash_from_bytes(std.hash.blake3(bytes.view_of()))
@@ -804,7 +804,8 @@ priv fn inst_cfg_graph(mut g: blood.cfg.Cfg, move types: blood.Types, ctx: InstC
                 })
                 || (!traps && inst_cfg_traps(g, scalar, args))
             blood.cfg.Op.Read | blood.cfg.Op.Fill | blood.cfg.Op.Make | blood.cfg.Op.Closure
-            | blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.SpliceMut => false
+            | blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.SpliceMut
+            | blood.cfg.Op.EffectPerform | blood.cfg.Op.PromptPush | blood.cfg.Op.PromptPop | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => false
         }
         if !needs_edit { continue }
         let prev = std.mem.replace<blood.cfg.Op>(mut orows[i], blood.cfg.Op.Enter { arena: blood.Ordinal.of(0) })
@@ -945,7 +946,8 @@ priv fn inst_cfg_capture_sites(mut g: blood.cfg.Cfg, state_caps: Vec<Vec<blood.L
             blood.cfg.Op.Read { .. } | blood.cfg.Op.Fill { .. } | blood.cfg.Op.Bind { .. }
             | blood.cfg.Op.Make { .. } | blood.cfg.Op.Call { .. } | blood.cfg.Op.Intrinsic { .. }
             | blood.cfg.Op.Pure { .. } | blood.cfg.Op.Assert { .. } | blood.cfg.Op.Enter { .. }
-            | blood.cfg.Op.Leave { .. } | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. } => false
+            | blood.cfg.Op.Leave { .. } | blood.cfg.Op.ScopeEnd { .. } | blood.cfg.Op.SpliceMut { .. }
+            | blood.cfg.Op.EffectPerform { .. } | blood.cfg.Op.PromptPush { .. } | blood.cfg.Op.PromptPop { .. } | blood.cfg.Op.HandlerEvent { .. } | blood.cfg.Op.ContResume { .. } | blood.cfg.Op.ContAbort { .. } => false
         }
         if !needs_caps { continue }
         let prev = std.mem.replace<blood.cfg.Op>(mut orows[i], blood.cfg.Op.Enter { arena: blood.Ordinal.of(0) })

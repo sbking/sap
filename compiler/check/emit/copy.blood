@@ -118,13 +118,14 @@ priv fn EmitCopy.term_ref(m: EmitCopy, term: blood.cfg.Term) -> blood.cfg.Term {
         blood.cfg.Term.Goto { to } => blood.cfg.Term.Goto { to: m.block(to) }
         blood.cfg.Term.Branch { cond, yes, no } => blood.cfg.Term.Branch { cond: m.temp(cond), yes: m.block(yes), no: m.block(no) }
         blood.cfg.Term.Switch { on, arms, default } => blood.cfg.Term.Switch { on: m.temp(on), arms: [blood.cfg.Arm { tag: a.tag, to: m.block(a.to) } for a in arms], default: match default { Option.Some(value) => Option.Some(m.block(value)), Option.None => Option.None } }
-        blood.cfg.Term.Fallible { ok, failures, interrupt } => blood.cfg.Term.Fallible { ok: m.block(ok), failures: [blood.cfg.Catch { row: c.row, def: c.def.clone(), to: m.block(c.to), error: m.temp(c.error) } for c in failures], interrupt: match interrupt { Option.Some(ib) => Option.Some(m.block(ib)), Option.None => Option.None } }
+        blood.cfg.Term.Fallible { ok, failures, interrupt, abort } => blood.cfg.Term.Fallible { ok: m.block(ok), failures: [blood.cfg.Catch { row: c.row, def: c.def.clone(), to: m.block(c.to), error: m.temp(c.error) } for c in failures], interrupt: match interrupt { Option.Some(ib) => Option.Some(m.block(ib)), Option.None => Option.None }, abort: match abort { Option.Some(ab) => Option.Some(m.block(ab)), Option.None => Option.None } }
         blood.cfg.Term.Return { value } => blood.cfg.Term.Return { value: m.temp(value) }
         blood.cfg.Term.Raise { row, value, trace } => blood.cfg.Term.Raise { row, value: m.temp(value), trace }
         blood.cfg.Term.Nonlocal { kind, value } => blood.cfg.Term.Nonlocal { kind, value: match value { Option.Some(v) => Option.Some(m.temp(v)), Option.None => Option.None } }
         blood.cfg.Term.Unreachable => blood.cfg.Term.Unreachable
         blood.cfg.Term.Trap { kind } => blood.cfg.Term.Trap { kind }
         blood.cfg.Term.Interrupt => blood.cfg.Term.Interrupt
+        blood.cfg.Term.Abort => blood.cfg.Term.Abort
         blood.cfg.Term.Open => blood.cfg.Term.Open
     }
 }

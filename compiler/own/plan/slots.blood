@@ -470,10 +470,11 @@ priv fn plan_build_succs(g: blood.cfg.Cfg) -> (Vec<u32>, Vec<u32>) {
                 for a in arms { succ_ids.push(blood.Ordinal.index(a.to).to_u32()) }
                 if default is .Some(value) { succ_ids.push(blood.Ordinal.index(value).to_u32()) }
             }
-            blood.cfg.Term.Fallible { ok, failures, interrupt } => {
+            blood.cfg.Term.Fallible { ok, failures, interrupt, abort } => {
                 succ_ids.push(blood.Ordinal.index(ok).to_u32())
                 for f in failures { succ_ids.push(blood.Ordinal.index(f.to).to_u32()) }
                 if interrupt is .Some(value) { succ_ids.push(blood.Ordinal.index(value).to_u32()) }
+                if abort is .Some(value) { succ_ids.push(blood.Ordinal.index(value).to_u32()) }
             }
             _ => ()
         }

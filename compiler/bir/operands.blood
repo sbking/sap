@@ -60,6 +60,8 @@ pub struct LocalOperands {
         AtomTarget,
         BirCallArg,
         BirBranchWeights,
+        BirEventPart,
+        DefHash,
         BirLiteral,
         BirMem,
         BirOp,
@@ -467,6 +469,11 @@ priv fn any_call_arg_place(args: Vec<BirCallArg>, stack_fn: bool, visit: |BirPla
     false
 }
 
+/// `any_call_arg_place` for one continuation operand.
+priv fn any_cont_arg_place(a: BirCallArg, visit: |BirPlace, BirPlaceAccess| -> bool) -> bool {
+    if a is BirCallArg.ByPlace { place, convention } { visit(place, BirPlaceAccess.Call { convention }) } else { false }
+}
+
 /// Visit every `BirPlace` operand of `op` in `@compiler.BirIds` order, returning `true` on the
 /// first match (short-circuiting). Exhaustive over all `BirOp` variants (no wildcard) so adding a
 /// new op fails to compile here until its place accesses are classified; bare-slot ops carrying a
@@ -498,6 +505,9 @@ pub fn any_op_place(op: BirOp, visit: |BirPlace, BirPlaceAccess| -> bool) -> boo
         | BirOp.AtomicCmpXchg { target: AtomTarget.Place { place }, .. } => visit(place, BirPlaceAccess.AtomicWrite)
         BirOp.SwapPlaces { a, b } => visit(a, BirPlaceAccess.Write) || visit(b, BirPlaceAccess.Write)
         BirOp.Call { args, .. } | BirOp.CallFn { args, .. } | BirOp.CCall { args, .. } => any_call_arg_place(args, false, visit)
+        BirOp.EffectPerform { args, .. } => any_call_arg_place(args, false, visit)
+        BirOp.ContResume { k, value, .. } => any_cont_arg_place(k, visit) || any_cont_arg_place(value, visit)
+        BirOp.ContAbort { k, .. } => any_cont_arg_place(k, visit)
         BirOp.MakeStackFn { captures, .. } => any_call_arg_place(captures, true, visit)
         BirOp.Const | BirOp.LoadConstDef | BirOp.QuoteDef | BirOp.Copy | BirOp.Unary | BirOp.Binary
         | BirOp.Cast | BirOp.MathUnary | BirOp.BlackBox | BirOp.LaneBinary | BirOp.LaneSplat | BirOp.LaneGet
@@ -516,7 +526,7 @@ pub fn any_op_place(op: BirOp, visit: |BirPlace, BirPlaceAccess| -> bool) -> boo
         | BirOp.RtTrap | BirOp.RtStrParts | BirOp.RtStrFromParts | BirOp.AtomicFence | BirOp.CellLoad | BirOp.CellStore
         | BirOp.Park | BirOp.BufIntoStr | BirOp.RtJobParts | BirOp.RtBufFromParts | BirOp.TypeSize | BirOp.RtCellAddr
         | BirOp.CurrentTid | BirOp.TargetOs | BirOp.RtSlicePtr | BirOp.Crc32Ieee | BirOp.RtFreeGuarded | BirOp.CarryArith
-        | BirOp.InterruptTake | BirOp.CpuHas | .VolatileLoad | .VolatileStore
+        | BirOp.InterruptTake | BirOp.CpuHas | .VolatileLoad | .VolatileStore | .PromptPush | .PromptPop | .HandlerEvent
         | BirOp.LaneOp { place: Option.None, .. }
         | BirOp.BufLen { source: BirBufRead.Const { .. }, .. } | BirOp.BufGet { source: BirBufRead.Const { .. }, .. }
         | BirOp.AtomicLoad { target: AtomTarget.Addr { .. }, .. } | BirOp.AtomicStore { target: AtomTarget.Addr { .. }, .. }
@@ -561,7 +571,7 @@ pub fn any_op_bare_slot(op: BirOp, visit: |u32| -> bool) -> bool {
         | BirOp.RtCellAddr | BirOp.CurrentTid | BirOp.TargetOs | BirOp.RtSlicePtr | BirOp.Crc32Ieee
         | BirOp.CryptoAesCtrXor | BirOp.CryptoGhashBlocks | BirOp.CryptoSha512Blocks | BirOp.RtFreeGuarded
         | BirOp.CryptoSha1Blocks | BirOp.RtBindBorrow | BirOp.CarryArith | BirOp.InterruptTake | BirOp.CpuHas
-        | BirOp.BufPushWithinCap | .VolatileLoad | .VolatileStore => false
+        | BirOp.BufPushWithinCap | .VolatileLoad | .VolatileStore | .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort => false
     }
 }
 

@@ -401,3 +401,22 @@ test "VolatileZero accepts zeroable typed slices and rejects views, bufs, str, e
     assert verify_rule_is(verify_issue(md, verify_body(ops, [0], [bv_slot(0, sl64)], 0)), VerifyRule.StoreType)
     assert verify_rule_is(verify_issue(md, verify_body(ops, [0], [bv_slot(0, sl_shared)], 0)), VerifyRule.StoreType)
 }
+
+test "BIR verify accepts an abort site inside the function and refuses one past it" {
+    let m = empty_module()
+    m.types = [BirTypeNode.Unit]
+    let f = views_fn_full(
+        m, [], [], [0], 0,
+        [
+            views_block(0, [views_inst(BirOp.Const { dst: 0, value: BirLiteral.Unit })], BirTerminator.Jump { target: 1 }),
+            views_block(1, [], BirTerminator.Return { value: 0, origin: Option.None }),
+            views_block(2, [], BirTerminator.Interrupt { origin: Option.None }),
+        ],
+    )
+    f.abort_sites = [BirAbortSite { block: 0, inst: 0, abort_block: 2 }]
+    assert verify_issue(m, f) is Option.None
+    f.abort_sites = [BirAbortSite { block: 0, inst: 0, abort_block: 7 }]
+    assert verify_rule_is(verify_issue(m, f), VerifyRule.Target)
+    f.abort_sites = [BirAbortSite { block: 1, inst: 0, abort_block: 2 }]
+    assert verify_rule_is(verify_issue(m, f), VerifyRule.Target)
+}

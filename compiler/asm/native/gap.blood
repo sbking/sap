@@ -7,7 +7,7 @@ pub enum NativeOpGap {
     ArenaRestore, ArenaSave, BitcastWidth, BufStrView, CellRuntime, Crc32Ieee, CryptoAesCtrXor, CryptoGhashBlocks, CryptoSha1Blocks, CryptoSha512Blocks, FloatBinary, FloatCast, FloatSwitch,
     FloatToIntCast, HostIo, IntBinary, IntCast, IntClmul, IntFloatNeg, IntToFloatCast, MonotonicNs, NoTlsProvider,
     PerfCounter, QuoteDef, RecursiveFieldRuntime, RtFreeGuarded, RtTrap, SiteHere, StrConcat, StrFromChar,
-    BufPushWithinCap, StrFromUtf8Unchecked, StrPush, StrSlice, TestCheckRuntime, VolatileLoad, VolatileStore, VolatileZero, WallNs
+    BufPushWithinCap, StrFromUtf8Unchecked, StrPush, StrSlice, TestCheckRuntime, VolatileLoad, VolatileStore, VolatileZero, WallNs, ControlEffect
 }
 
 @derive(Copy, Eq)
@@ -107,6 +107,7 @@ pub fn NativeOpGap.text(r: NativeOpGap) -> str {
         .TestCheckRuntime => "TestCheck runtime"
         .VolatileLoad => "VolatileLoad"
         .VolatileStore => "VolatileStore"
+        .ControlEffect => "control effects (`handle`, `resume`, `abort`) need the LLVM back end"
         .VolatileZero => "VolatileZero"
         .WallNs => "WallNs"
     }

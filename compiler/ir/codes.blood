@@ -96,6 +96,11 @@ pub enum Code {
     PrivacyViolation
     SealedFieldRead
     DbgInExternal
+    MissingEffectClause
+    DuplicateEffectClause
+    UnknownEffectOp
+    EffectClauseArity
+    HandleNeedsEffect
 }
 
 /// Stable oracle spelling, from the same registry as Code.

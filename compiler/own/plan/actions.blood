@@ -114,6 +114,27 @@ priv fn plan_op_scan(g: blood.cfg.Cfg, env: Option<view blood.cfg.WriteEnv>, oi:
         }
         blood.cfg.Op.Assert { cond, .. } => plan_scan_temp(env, cond, query, mut used)
         blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.ScopeEnd => false
+        blood.cfg.Op.EffectPerform { dst, args, .. } => {
+            if include_defs && plan_scan_temp(env, dst, query, mut used) { return true }
+            plan_scan_args(g, env, args, query, mut used)
+        }
+        blood.cfg.Op.PromptPush { dst, handler: a, .. } | blood.cfg.Op.ContAbort { dst, k: a, .. } => {
+            if include_defs && plan_scan_temp(env, dst, query, mut used) { return true }
+            plan_scan_args(g, env, [a], query, mut used)
+        }
+        blood.cfg.Op.ContResume { dst, k, value, .. } => {
+            if include_defs && plan_scan_temp(env, dst, query, mut used) { return true }
+            plan_scan_args(g, env, [k, value], query, mut used)
+        }
+        blood.cfg.Op.PromptPop { dst, prompt, value, .. } => {
+            if include_defs && plan_scan_temp(env, dst, query, mut used) { return true }
+            if plan_scan_temp(env, prompt, query, mut used) { return true }
+            if value is Option.Some(v) { plan_scan_temp(env, v, query, mut used) } else { false }
+        }
+        blood.cfg.Op.HandlerEvent { dst, event, .. } => {
+            if include_defs && plan_scan_temp(env, dst, query, mut used) { return true }
+            plan_scan_temp(env, event, query, mut used)
+        }
     }
 }
 
