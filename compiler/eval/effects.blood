@@ -252,7 +252,21 @@ priv fn eff_call_handler(m: compiler.BirModule, mut bc: ByteCode, handler: Val, 
             }
             .StackClosure { func: code, owner_depth, frame, captures } => {
                 func = code
-                env = .Some(StackEnvResume { owner_depth, frame, captures: captures.clone() })
+                // A re-entrant clause must see its resumer's mutations before
+                // the original handler returns its captures to their owner.
+                // Use the normal stack-closure writeback path at each return.
+                if f.func == code && !captures.is_empty() {
+                    let params = m.functions[code.to_u64()].function.params
+                    if params.len() != captures.len() + 1 { fail eff_gap("handler capture arity") }
+                    let local: Vec<compiler.BirCallArg> = []
+                    for j in 1..params.len() {
+                        let p = params[j]
+                        local.push(.ByPlace { place: compiler.BirPlace { root: p.slot, projections: [] }, convention: p.convention })
+                    }
+                    env = .Some(StackEnvResume { owner_depth: (fib.cur.to_u64() << 32) | stack.len(), frame: f.id, captures: local })
+                } else {
+                    env = .Some(StackEnvResume { owner_depth, frame, captures: captures.clone() })
+                }
             }
             _ => fail eff_gap("a handler that is not a closure")
         }

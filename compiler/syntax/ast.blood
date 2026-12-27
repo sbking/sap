@@ -402,7 +402,8 @@ pub enum ExprKind {
     /// Note: `with_timeout(d) { body }` sits past the derived 45-row table at `EXPR_TAG_WITH_TIMEOUT` (47),
     /// alongside `EXPR_TAG_DEF_TYPED` (45) and `EXPR_TAG_RACE_OK` (46), on `std.meta.ExprNode.WithTimeout`.
     /// Note: `handle { body } with E { op(a, k) => .., return(x) => .. }` sits past it too, at
-    /// `EXPR_TAG_HANDLE` (48), on `std.meta.ExprNode.Handle`: the effect, the body, the clause count,
+    /// `EXPR_TAG_HANDLE` (48), on `std.meta.ExprNode.Handle`: the effect, optional continuation type references,
+    /// the body, the clause count,
     /// each clause's operation name, binder count and body (its binders fresh levels over the body),
     /// then a flag and the `return` clause's body over one fresh level.
     /// `fork { body }`: starts `body` as a child of the enclosing scope and returns a `Task<T>`

@@ -81,7 +81,7 @@ test "emitter_helper_defs follows RT_HELPERS" {
     assert defs.len() == 25 && !defs.contains(99)
     for i in 0..blood.link.RT_HELPERS.len() {
         let n = blood.link.RT_HELPERS[i].need
-        assert defs.contains(i.to_u32()) == (!blood.link.rt_need_reads_host(n) && !blood.link.rt_is_print_need(n) && !(n is .Flush | .RtAlloc))
+        assert defs.contains(i.to_u32()) == (!blood.link.rt_need_reads_host(n) && !blood.link.rt_is_print_need(n) && !(n is .Flush | .RtAlloc | .Continuation))
     }
 }
 

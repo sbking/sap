@@ -1395,8 +1395,6 @@ priv fn inst_bir_op_nondet(op: compiler.BirOp) -> bool {
         // Ok/Err depends on allocator-defined capacity slack and host BLOOD_RT_GUARD settings.
         | compiler.BirOp.BufPushWithinCap
         | .VolatileLoad | .VolatileStore
-        // A handler decides what a perform returns.
-        | .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort
         // Fail-closed until k2_host_crypto_hw_mask folds the 4 AVX-512 bits (b257 PR 4).
         | compiler.BirOp.InterruptTake | compiler.BirOp.CurrentTid | compiler.BirOp.CpuHas => true
 
@@ -1407,6 +1405,9 @@ priv fn inst_bir_op_nondet(op: compiler.BirOp) -> bool {
         | compiler.BirOp.LaneOp | compiler.BirOp.ContractBegin | compiler.BirOp.ContractEnd
         | compiler.BirOp.UnwindBegin | compiler.BirOp.UnwindEnd | compiler.BirOp.TraceFail
         | compiler.BirOp.TestCheck
+        // The VM executes the prompt and its handler. The handler's own calls
+        // contribute their tiers when the cone closes.
+        | .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort
         | compiler.BirOp.TargetLinux | compiler.BirOp.TargetOs | compiler.BirOp.TypeSize
         | compiler.BirOp.SiteHere | compiler.BirOp.MakeStruct | compiler.BirOp.MakeTuple
         | compiler.BirOp.MakeArrayRepeat | compiler.BirOp.ExtractField | compiler.BirOp.MakeEnum
@@ -1450,9 +1451,9 @@ priv fn inst_unit_tier(lu: blood.link.LinkUnit, move planned: Option<compiler.Bi
 /// `steps() == 0` guard. The VM answers these operations from guest cells or raises a Gap if
 /// reached. Any other nondeterministic operation still requires native execution.
 priv fn inst_fn_tier(f: compiler.BirFunction) -> TestTier {
+    if f.has_host_interrupt() { return .HostEffectful }
     let tier = TestTier.Pure
     for block in f.blocks {
-        if block.term is .Interrupt { return .HostEffectful }
         for inst in block.insts {
             if !inst_bir_op_nondet(inst.op) { continue }
             match inst.op {
@@ -1585,7 +1586,7 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
         .None => name.pkg == "std"
     }
     let (raw_unit, raw_refs, planned_fn) = if !deterministic && (flags & UNIT_FLAG_PROCESS) == 0 {
-        if unit.body.len() == 0 || (scan_calls.len() == 0 && !source_is_std) {
+        if unit.body.len() == 0 {
             flags = flags | UNIT_FLAG_PROCESS
             (move unit, move refs, move function)
         } else {
@@ -1594,8 +1595,10 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
             let (tier, reused) = inst_unit_tier(lu, move function)
             if tier is .RunDependent && !(source_is_std && FrontReads.pkg_meta(mut ctx, "std")? is .Some(meta) && meta.trust is .Std) {
                 flags = flags | UNIT_FLAG_PROCESS
-            } else if tier is .Pure && scan_calls.len() == 0 {
-                // A nondeterministic leaf with no visible reason is still unproved.
+            } else if tier is .Pure && scan_calls.is_empty()
+                && !(reused is .Some(f) && f.blocks.any({ block => block.insts.any({ inst => inst.op.is_control() }) })) {
+                // A perform has no callee until its enclosing handler is known.
+                // Keep every other unexplained nondeterministic leaf unproved.
                 flags = flags | UNIT_FLAG_PROCESS
             } else {
                 flags = flags | tier.flags()

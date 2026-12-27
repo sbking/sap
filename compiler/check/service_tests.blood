@@ -1498,7 +1498,7 @@ test "provide rejects non-provider declarations with ServiceWiring and names the
 
 test "a layer over a control effect is refused because handle discharges an effect" {
     let u64_t = blood.TyNode.Int { signed: false, bits: 64 }
-    let eff = fx_sig([u64_t.clone()], blood.SigNode.Service {
+    let eff = fx_sig([u64_t], blood.SigNode.Service {
         origin: blood.NominalOrigin { a: 92, b: 1 }, foreign: false,
         ops: [blood.SigOp { name: "next", params: [], ret: blood.Ordinal.of(0), fails: [], symbol: Option.None }],
         mode: blood.ServiceMode.OneShot,

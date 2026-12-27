@@ -12,14 +12,6 @@ priv fn ht_refusal(source: str) -> Option<blood.Code> {
     }
 }
 
-/// Whether `source`'s last item, checked after `HT_STD`, stops at the `Feature.Effects` gap.
-priv fn ht_effects_gap(source: str) -> bool {
-    try { let _ = ht_source(source)?; false } catch {
-        blood.Rejected { .. } => false
-        blood.Unsupported { feature, .. } => feature is blood.Feature.Effects
-    }
-}
-
 /// The code `source`'s last item, checked after `HT_STD`, is refused with.
 priv fn ht_std_refusal(source: str) -> Option<blood.Code> {
     try { let _ = ht_source(source)?; Option<blood.Code>.None } catch {
@@ -120,12 +112,20 @@ pub linear struct std.effect.MultiResume<T, R> {
     priv handle: u64
 }
 pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
-    let std.effect.Resume { .. } = move k
-    loop {}
+    std.effect.resume(move k, move value)
 }
 pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) {
-    let std.effect.Resume { .. } = move k
+    std.effect.abort(move k)
 }
+"""
+
+priv const HT_RT: str = """
+namespace std.rt
+pub fn cont_prompt_push(prompt: u64) {}
+pub fn cont_prompt_pop(prompt: u64) {}
+pub fn cont_prompt_find(effect: u64) -> u64 { 0 }
+pub fn cont_scratch_reserve_c(scratch: u64, bytes: u64, align: u64, state: u64) -> u64 { 0 }
+pub fn cont_drop_chain(header: u64) {}
 """
 
 /// `rc_source` over two files, `HT_STD` as std then `source`, with each row's name recorded so
@@ -221,6 +221,13 @@ priv fn ht_needs_named(f: RcFixture, needs: Vec<blood.SlotPath>, name: str) -> b
 
 priv const HT_ASK: str = "namespace t;\neffect Ask {\n    fn ask() -> u64\n}\n"
 
+test "returning the continuation directly diagnoses its escape" {
+    for clause in ["k", "move k", "{ return move k }", "if true { move k } else { resume(move k, 0) }"] {
+        let src = "${HT_ASK}fn run() -> u64 { handle { Ask.ask() } with Ask { ask(k) => $clause } }"
+        assert ht_std_refusal(src) is .Some(.ContinuationEscapes)
+    }
+}
+
 test "a one-shot handle without a return clause lowers to a prompt, its body and a handler" {
     let f = ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => resume(move k, 41u64)\n    }\n}\n")?
     let c = ht_counts(f.cfg)
@@ -281,9 +288,10 @@ test "a multi-shot clause resumes by mut, then by move" {
     assert c.resumes == 2u64 && c.multi_resumes == 2u64 && c.moved_resumes == 1u64
 }
 
-test "a multi-shot handle with no MultiResume in reach waits on the resolver join" {
+test "a multi-shot clause needs no explicit MultiResume annotation" {
     let src = "namespace t;\nmultishot effect Pick {\n    fn pick() -> u64\n}\nfn run() -> u64 {\n    handle { Pick.pick() } with Pick {\n        pick(k) => resume(move k, 1u64)\n    }\n}\n"
-    assert ht_effects_gap(src)
+    let c = ht_counts(ht_source(src)?.cfg)
+    assert c.multi_resumes == 1
 }
 
 test "a handle inside a frame that needs another effect leaves that effect to the body" {
@@ -355,7 +363,7 @@ test "a call that can fail and suspend carries both its failures and an abort ed
 /// stopped.
 priv fn ht_bir_status(source: str) -> str fails { compiler.InvalidBir, blood.prove.OwnInvalid, blood.drive.CloseFault, NotFound } {
     try {
-        let m = check_k2_link([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT)], source, "ht.entry")?
+        let m = check_k2_link([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], source, "ht.entry")?
         let push: u64 = 0
         let resumes: u64 = 0
         for fe in m.functions {
@@ -385,12 +393,43 @@ priv fn ht_bir_status(source: str) -> str fails { compiler.InvalidBir, blood.pro
     }
 }
 
-// The source spells `std.effect.resume`: a load's name slice does not yet carry the bare
-// clause names `resume` and `abort` (`implicit_std_names`). Checking accepts the frame; closing
-// it stops where the BIR writer meets the prompt's handler, which the graph holds as a place
-// (`Arg.Site`) and `write_arg` takes only as a temp. When the writer takes a held place this
-// reads "ok push=1 resumes=1".
-test "a checked handle closes up to the BIR writer's prompt-handler gap" {
-    let src = "namespace ht\neffect Ask {\n    fn ask() -> u64\n}\npub fn entry() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => std.effect.resume(move k, 41u64)\n    }\n}\n"
-    assert ht_bir_status(src)? == "unsup:construct: write_shape:0@ht.entry"
+test "a handler loaded from a place closes, verifies and resumes the body" {
+    let src = "namespace ht\neffect Ask {\n    fn ask() -> u64\n}\npub fn entry() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => resume(move k, 41u64)\n    }\n}\n"
+    assert ht_bir_status(src)? == "ok push=1 resumes=1"
+    assert check_k2_run([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], src, "ht.entry", 200000)? == 42
+}
+
+test "the abort site stays on the call before fallible result dispatch" {
+    let src = """
+namespace ht
+effect Ask { fn ask() -> u64 }
+enum Error { Missing }
+fn request() -> u64 needs { Ask } fails { Error } {
+    if Ask.ask() == 0 { fail .Missing }
+    1
+}
+pub fn entry() -> u64 {
+    handle { request() catch { Error.Missing => 41 } } with Ask {
+        ask(k) => 1 + resume(move k, 0)
+    }
+}
+"""
+    let files: Vec<(str, str)> = [("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)]
+    let m = check_k2_link(files, src, "ht.entry")?
+    let found = false
+    for fe in m.functions {
+        let f = fe.function
+        compiler.verify_fn(m, f)?
+        blood.prove.verify_bir_own(m, f)?
+        for ab in f.abort_sites {
+            for b in f.blocks {
+                if b.id == ab.block && b.insts[ab.inst.to_u64()].op is .Call {
+                    assert b.term is .Jump
+                    found = true
+                }
+            }
+        }
+    }
+    assert found
+    assert check_k2_run(files, src, "ht.entry", 200000)? == 42
 }

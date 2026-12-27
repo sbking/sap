@@ -82,6 +82,8 @@ pub enum ContReenter {
     /// A resumed operation gets its result from the matching prompt, which
     /// can be below a just-restored intervening prompt.
     Perform { effect: DefHash, bytes: u64 },
+    /// Re-enter the suspended body or its dispatch clause with a fresh result cell.
+    Resume { dst: u32 },
     /// Direct `BirOp.Call`: re-enters `callee_sym` with zero-valued args matching `abi`, stores the
     /// result according to `dest`, and jumps to `labels.check`.
     DirectCall {
@@ -660,6 +662,7 @@ priv fn cont_emit_resume_block(
     let kind_ok: bool = match sf.kind {
         .DirectPark => reenter is .DirectPark,
         .Perform => reenter is .Perform,
+        .Resume { dst } => reenter is .Resume { dst: result } && result == dst,
         FrameSiteKind.DirectCall => reenter is ContReenter.DirectCall,
         FrameSiteKind.IndirectCall => reenter is ContReenter.IndirectCall,
     }
@@ -685,6 +688,20 @@ priv fn cont_emit_resume_block(
     out.push("  store ptr %ctr_nxt_"); out.push_u64(n); out.push(", ptr %ctr_ep_"); out.push_u64(n); out.push(", align 8\n")
 
     match reenter {
+        .Resume { dst } => {
+            let prompt = "%resumed_prompt_$dst"
+            let code = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_REENTER)
+            let dispatch = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_DISPATCH)
+            // A dispatch runs outside the prompt. Only the body reinstalls it.
+            inst_push(mut out, fe, "  %in_clause_$n = icmp eq ptr $code, $dispatch")
+            push_ir_cond_br(mut out, fe, "%in_clause_$n", "reenter_$n", "relink_$n")
+            push_ir_label(mut out, "relink_$n")
+            cont_link_prompt(mut out, mut fe, prompt)
+            push_ir_br(mut out, fe, "reenter_$n")
+            push_ir_label(mut out, "reenter_$n")
+            inst_push(mut out, fe, "  call fastcc void $code(ptr $prompt, ptr %resume_result_$dst)")
+            push_ir_br(mut out, fe, labels.check)
+        }
         .Perform { effect, bytes } => {
             let prompt = cont_find_prompt(mut out, mut fe, effect)
             if bytes != 0 {
@@ -887,6 +904,12 @@ priv fn cont_find_prompt(mut out: str, mut fe: FnEmitter, effect: DefHash) -> st
 
 priv fn cont_transfer_prompts(mut out: str, mut fe: FnEmitter, sf: SiteFrameLayout, frame: str, action: ContTransfer) {
     if action is .Drop { return }
+    if sf.kind is .Resume { dst } {
+        let prompt = "%resumed_prompt_$dst"
+        let saved = cont_addr_ir(mut out, mut fe, frame, sf.prompt_offset + sf.prompts.len() * std.rt.CONT_PROMPT_BYTES)
+        if action is .Save { push_memcpy(mut out, fe, saved, 8, prompt, 16, std.rt.CONT_PROMPT_BYTES) }
+        else { push_memcpy(mut out, fe, prompt, 16, saved, 8, std.rt.CONT_PROMPT_BYTES) }
+    }
     for j in 0..sf.prompts.len() {
         let i = if action is .Save { sf.prompts.len() - 1 - j } else { j }
         let prompt = "%prompt_${sf.prompts[i]}"
@@ -951,12 +974,24 @@ priv fn cont_prompt_thunk(
     cont_emit_resume_call_instr(mut body, h, 0, abi, code, args, dest)?
     if kind is .Root {
         inst_push(mut body, h, "  call void @${RT_HOOK_CONT_PROMPT_POP}(i64 $token)")
+        // Popping the target consumes the parking request. If it still names
+        // an outer prompt the body has no result or handler event yet.
+        let tls = cont_tls(mut body, mut h)
+        let target = cont_read_word(mut body, mut h, tls, std.rt.TLS_CAPTURE_TARGET_PROMPT)
+        inst_push(mut body, h, "  %escaped = icmp ne i64 $target, 0")
+        push_ir_cond_br(mut body, h, "%escaped", "suspended", "deliver")
+        push_ir_label(mut body, "suspended")
+        inst_push(mut body, h, "  ret void")
+        push_ir_label(mut body, "deliver")
         let hdr = cont_read_word(mut body, mut h, "%p", std.rt.CONT_PROMPT_CAPTURED)
         let packet = cont_read_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_ARGS)
         inst_push(mut body, h, "  %completed = icmp eq i64 $hdr, 0")
         inst_push(mut body, h, "  %event = select i1 %completed, ptr %returned, ptr $packet")
         cont_write_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_ARGS, "%event")
         let dispatch = cont_read_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_DISPATCH)
+        // Any further suspension now belongs to the clause. The captured
+        // header already has its own copy of the original body entry.
+        cont_write_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_REENTER, dispatch)
         inst_push(mut body, h, "  call fastcc void $dispatch(ptr %p, ptr %out)")
     }
     body.push("  ret void\n}\n")
@@ -1176,7 +1211,7 @@ priv fn cont_resume(
         .ByPlace { place, .. } => place_ty(c.f, place)
     }
     let arg = "%resume_arg_$n"
-    let result = "%resume_result_$n"
+    let result = "%resume_result_$dst"
     let size = cont_effect_cell(mut fe, m, mut memo, ty, arg)?
     let bytes = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, dst), result)?
     cont_effect_arg(mut out, mut fe, c, m, mut memo, value, arg)?
@@ -1192,7 +1227,7 @@ priv fn cont_resume(
 
     push_ir_label(mut out, "deep_resume_$n")
     let hdr = cont_as_ptr(mut out, mut fe, handle)
-    let prompt = "%resumed_prompt_$n"
+    let prompt = "%resumed_prompt_$dst"
     cont_prompt_alloc(mut fe, prompt)
     let saved = cont_addr_ir(mut out, mut fe, hdr, std.rt.CONT_PROMPT_SAVED)
     push_memcpy(mut out, fe, prompt, 16, saved, 8, std.rt.CONT_PROMPT_BYTES)
@@ -1209,6 +1244,12 @@ priv fn cont_resume(
     inst_push(mut out, fe, "  call fastcc void $root(ptr $prompt, ptr $result)")
     push_ir_br(mut out, fe, "resume_done_$n")
     push_ir_label(mut out, "resume_done_$n")
+    if std.mem.replace(mut fe.cont_call, Option<ContActiveCall>.None) is .Some(ac) {
+        let labels = cont_site_labels(ac.state_id)
+        push_ir_br(mut out, fe, labels.check)
+        cont_emit_park_check(mut out, mut fe, c, labels, ac.prompt)
+        push_ir_label(mut out, labels.ok)
+    }
     push_load(mut out, fe, c, m, mut memo, dst, result)?
 }
 

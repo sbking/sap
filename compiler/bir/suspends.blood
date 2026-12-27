@@ -384,6 +384,24 @@ priv fn push_term_succs(term: BirTerminator, id_to_idx: Map<u32, u64>, mut out: 
     }
 }
 
+/// A control operation runs under the enclosing handler, including in a
+/// sealed unit whose source CFG has already been discarded.
+pub fn BirOp.is_control(op: BirOp) -> bool {
+    op is .EffectPerform | .PromptPush | .ContResume | .ContAbort | .HandlerEvent | .PromptPop
+}
+
+/// An abort ladder ends in Interrupt to stop unwinding a suspended frame. Only
+/// an interrupt reachable through ordinary control flow touches host TLS.
+pub fn BirFunction.has_host_interrupt(f: BirFunction) -> bool {
+    if !f.blocks.any({ b => b.term is .Interrupt }) { return false }
+    if f.abort_sites.is_empty() { return true }
+    let live = reachable_blocks(f)
+    for i in 0..live.len() {
+        if live[i] && f.blocks[i].term is .Interrupt { return true }
+    }
+    false
+}
+
 priv fn reachable_blocks(f: BirFunction, entry: u64 = 0) -> Vec<bool> {
     let nb: u64 = f.blocks.len()
     if nb == 0u64 { return [] }
@@ -531,14 +549,52 @@ priv fn suspend_abort_site(f: BirFunction, site: SuspendCallSite) -> Option<u32>
 
 /// Resolve a statically constructed closure even when the outlined body is called
 /// indirectly. Unknown closure calls retain the existing parking fallback.
-priv fn suspend_closures(f: BirFunction) -> Map<u32, u32> {
-    let found = Map.new<u32, u32>()
+priv fn suspend_closures(f: BirFunction) -> KnownClosures {
+    let found = KnownClosures {}
     for block in f.blocks {
         for inst in block.insts {
-            if inst.op is .MakeFn { dst, code, .. } | .MakeStackFn { dst, code, .. } { found.insert(dst, code) }
+            if inst.op is .MakeFn { dst, code, .. } | .MakeStackFn { dst, code, .. } {
+                found.code.insert(dst, code)
+                if inst.op is .MakeStackFn { captures, .. } && captures.is_empty() { found.empty.insert(dst) }
+            }
+        }
+    }
+    if found.empty.is_empty() { return found }
+    // A handle binds both lifted functions to locals before reading the handler
+    // for PromptPush and the two callees for CallFn. Follow only a single whole
+    // initialization, disqualifying any other use that could write or alias it.
+    let excluded = Set.new<u32>()
+    for block in f.blocks {
+        for inst in block.insts {
+            match inst.op {
+                .StorePlace { place, src } if place.projections.is_empty() && found.empty.contains(src) => {
+                    let slot = place.root
+                    if found.slots.contains(slot) || slot.to_u64() >= f.slots.len() || !(f.slots[slot.to_u64()].kind is .Local | .Temp) {
+                        excluded.insert(slot)
+                    } else { found.slots.insert(slot, src) }
+                }
+                .LoadPlace | .DropSlot => ()
+                _ => for slot in local_operands(inst.op).slots { excluded.insert(slot) }
+            }
+        }
+    }
+    for slot in excluded.items_view() { let _ = found.slots.remove(slot) }
+    for block in f.blocks {
+        for inst in block.insts {
+            if inst.op is .LoadPlace { dst, place } && place.projections.is_empty()
+                && found.slots.lookup(place.root) is .Some(src) && found.code.lookup(src) is .Some(code) {
+                found.empty.insert(dst)
+                found.code.insert(dst, code)
+            }
         }
     }
     found
+}
+
+priv struct KnownClosures {
+    priv code: Map<u32, u32> = Map.new(),
+    priv empty: Set<u32> = Set.new(),
+    priv slots: Map<u32, u32> = Map.new(),
 }
 
 /// Computes `Suspends` inference over `m.functions` via [[csr_sccs]] in reverse topological order
@@ -611,7 +667,7 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                         }
                     },
                     BirOp.CallFn { callee, .. } => {
-                        if closures.lookup(callee) is .Some(def) && def_to_idx.lookup(def) is .Some(dst) {
+                        if closures.code.lookup(callee) is .Some(def) && def_to_idx.lookup(def) is .Some(dst) {
                             edge_targets.push(dst)
                             edge_masks.push(scopes.lookup(site) ?? [])
                             edge_sites.push(site)
@@ -796,7 +852,7 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                 let reason: SuspendReason = control ?? (match op {
                     BirOp.Park { op: ParkOp.Wait, .. } => SuspendReason.LeafPark,
                     BirOp.CallFn { callee, .. } => {
-                        if closures.lookup(callee) is .Some(def) && def_to_idx.lookup(def) is .Some(dst) {
+                        if closures.code.lookup(callee) is .Some(def) && def_to_idx.lookup(def) is .Some(dst) {
                             if may_suspend_park[dst] { .TransitiveCall { callee_def: def } } else { .None }
                         } else if cfg.sync_call_sites.contains(site) { .None } else { .IndirectCall }
                     },

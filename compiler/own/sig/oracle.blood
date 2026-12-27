@@ -82,7 +82,7 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
     let group_cache: Vec<u32> = Vec.filled(group_sigs.len(), std.u32.MAX)
     let self_idx: u32 = std.u32.MAX
     let op_joins_task: Vec<bool> = Vec.filled(nops, false)
-    let has_closures = g.closures.rows.len() > 0
+    let has_closures = cl_tbl.closures.rows.len() > 0
     let call_captures: Vec<Vec<blood.cfg.UseId>> = if has_closures { Vec.filled(nops, Vec.new<blood.cfg.UseId>()) } else { [] }
     let op_args: Vec<Vec<blood.cfg.Arg>> = []
     let intrinsic_cache: Map<u64, u32> = Map.new()
@@ -111,12 +111,15 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
                             callback_ceiling_with(g, env, domains, op, local, false, false)?
                         } else {
                             let ci = sg_local_closure(g, local) ?? fail sg_gap(oi.to_u32(), blood.Feature.Closure)
-                            if blood.Ordinal.index(ci) >= g.closures.rows.len() { fail sg_gap(oi.to_u32(), blood.Feature.Closure) }
-                            let cl = g.closure(ci)
-                            if !caps_built { closure_caps = sg_closure_caps(g); caps_built = true }
+                            // Nested bodies retain the enclosing table's closure ids, but
+                            // their capture sites refer to the remapped locals in g.
+                            if blood.Ordinal.index(ci) >= cl_tbl.closures.rows.len() { fail sg_gap(oi.to_u32(), blood.Feature.Closure) }
+                            let cl = cl_tbl.closure(ci)
+                            if cl.body.blocks.rows.len() == 0 { fail sg_gap(oi.to_u32(), blood.Feature.Closure) }
+                            if !caps_built { closure_caps = sg_closure_caps(g, cl_tbl.closures.rows.len()); caps_built = true }
                             call_captures[oi] = closure_caps[blood.Ordinal.index(ci)].clone()
-                            let next_caps = sg_closure_cap_formal(g, cap_formal, cl)
-                            let cbody = check_closure_input(g, cl)?
+                            let next_caps = sg_closure_cap_formal_sites(g, cap_formal, call_captures[oi])
+                            let cbody = check_closure_input(cl_tbl, cl)?
                             let next_tbl = if cbody.closures.rows.len() != 0 && !cbody.closures.rows.any(|c| c.body.blocks.rows.len() == 0) { cbody } else { cl_tbl }
                             sg_closure_sig_with_tbl(cbody, owner, next_tbl, self_row, env, slot_sigs, self_sig, group_sigs, next_caps, target_os_mask)?
                         }
@@ -339,8 +342,8 @@ priv fn build_callee_oracle_owned_tables(g: blood.cfg.Cfg, self_row: Option<u32>
 
 /// Each closure's captures, from the last `Op.Closure` in `g` that builds it (empty when none
 /// does), so `Callee.Local` calls skip a per-call scan of `g.ops`.
-priv fn sg_closure_caps(g: blood.cfg.Cfg) -> Vec<Vec<blood.cfg.UseId>> {
-    let out: Vec<Vec<blood.cfg.UseId>> = Vec.filled(g.closures.rows.len(), Vec.new<blood.cfg.UseId>())
+priv fn sg_closure_caps(g: blood.cfg.Cfg, count: u64) -> Vec<Vec<blood.cfg.UseId>> {
+    let out: Vec<Vec<blood.cfg.UseId>> = Vec.filled(count, Vec.new<blood.cfg.UseId>())
     for op in g.ops.rows {
         if op is blood.cfg.Op.Closure { closure, captures } && blood.Ordinal.index(closure) < out.len() { out[blood.Ordinal.index(closure)] = captures.clone() }
     }

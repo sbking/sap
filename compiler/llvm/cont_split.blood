@@ -243,6 +243,10 @@ pub fn cont_bind_emit_plan(
                 if !(sf.kind is .Perform) { fail BodyGap { reason: "perform site kind mismatch" } }
                 (d, return_abi(m, mut memo.abi, body_reg_ty(c, d)))
             }
+            .ContResume { dst: d, .. } => {
+                if !(sf.kind is .Resume { dst: reg } && reg == d) { fail BodyGap { reason: "resume site kind mismatch" } }
+                (d, return_abi(m, mut memo.abi, body_reg_ty(c, d)))
+            }
             BirOp.Call { dst: d, callee, .. } => {
                 if !(sf.kind is FrameSiteKind.DirectCall) { fail BodyGap { reason: "site kind mismatch for BirOp.Call" } }
                 let ti: u64 = fn_row_or_gap(memo.abi.functions, callee)?
@@ -363,7 +367,7 @@ pub fn cont_find_site_idx(plan: ContEmitPlan, block_id: u32, inst_idx: u64) -> O
 pub fn cont_make_active_call(m: BirModule, c: FnCtx, plan: ContEmitPlan, op: BirOp, site_idx: u64) -> ContActiveCall {
     let sid: u16 = plan.layout.sites[site_idx].state_id
     let dst_reg: Option<u32> = match op {
-        BirOp.Call { dst, .. } | BirOp.CallFn { dst, .. } | .EffectPerform { dst, .. } => Option.Some(dst),
+        BirOp.Call { dst, .. } | BirOp.CallFn { dst, .. } | .EffectPerform { dst, .. } | .ContResume { dst, .. } => Option.Some(dst),
         _ => Option.None,
     }
     let dst_is_unit: bool = match dst_reg {
@@ -478,12 +482,14 @@ priv fn cont_build_result_dest(
 
 /// An abort callback has its own LLVM frame. Recreate the same entry cells, then
 /// restore exactly the same values and flags as resume, without re-entering a callee.
-priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule) fails { BodyGap } {
+priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entry_allocas: u64) fails { BodyGap } {
     let .Some(plan) = run.cont_plan else { return }
     let count = plan.layout.sites.len()
     let main_body = std.mem.replace(mut e.out, "")
     run.state.debug = .Off
-    let cells = run.state.allocas.clone()
+    // An abort ladder emits its own call argument cells when it walks the
+    // deferred calls. Only the cells from prepare_function are shared.
+    let cells = std.mem.take(mut run.state.allocas)
     for k in 0..count {
         let .Some(active) = run.cont_plan else { fail BodyGap { reason: "missing continuation plan" } }
         let sf = active.layout.sites[k]
@@ -493,7 +499,7 @@ priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule) fails
         let width = active.layout.ptr_bytes
         let row = "$desc = private constant { ptr, ptr, i32, i16, i16 } { ptr $drop, ptr null, i32 ${sf.size}, i16 ${sf.state_id}, i16 0 }, align $width"
         cont_push_decl_once(mut run.state, global_row(desc, row, true))
-        run.state.allocas = cells.clone()
+        run.state.allocas = [cells[i].clone() for i in 0..entry_allocas]
         e.out = active.entry_cells.clone()
         let _ = cont_transfer_fields(mut e.out, mut run.state, run.ctx, active.layout, sf, active.reg_cells.view_of(),
             active.slot_cells.view_of(), active.resume_slots[k], "%frame", .Drop)?
@@ -553,6 +559,7 @@ pub fn cont_emit_all_site_blocks(
         let op = c.f.blocks[bi].insts[sf.site.inst_idx.to_u64()].op
         let reenter: ContReenter = match op {
             .EffectPerform { dst, effect, .. } => .Perform { effect, bytes: type_size_align(m, mut memo.abi, body_reg_ty(c, dst)).size },
+            .ContResume { dst, .. } => .Resume { dst },
             BirOp.Park { op: ParkOp.Wait, .. } => ContReenter.DirectPark,
             BirOp.Call { dst, callee, .. } => {
                 let ti: u64 = fn_row_or_gap(memo.abi.functions, callee)?
@@ -592,7 +599,7 @@ pub fn cont_emit_all_site_blocks(
 priv fn cont_prepare_production(mut e: Emit, mut run: FnEmit, m: BirModule) fails { BodyGap } {
     let has_control = !run.ctx.f.abort_sites.is_empty()
     for op in run.ops {
-        if op is .EffectPerform | .PromptPush | .ContResume | .ContAbort | .HandlerEvent | .PromptPop {
+        if op.is_control() {
             has_control = true
             break
         }

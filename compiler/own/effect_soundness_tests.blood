@@ -177,7 +177,7 @@ test "continuations cannot become results, fields or generic arguments" {
         ] {
             let p = handler_probe(name, code)?
             let actual = probe_actual(p)
-            assert actual == "continuation_escapes_handler"
+            assert actual == "continuation_escapes"
         }
     }
 }

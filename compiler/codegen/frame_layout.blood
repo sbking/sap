@@ -76,6 +76,8 @@ pub enum FrameSiteKind {
     IndirectCall,
     DirectPark,
     Perform,
+    /// A resumed computation may itself perform an operation on an outer prompt.
+    Resume { dst: u32 },
 }
 
 /// Item stored in one [[FrameField]] of a saved callee frame.
@@ -458,13 +460,18 @@ priv fn fl_site_kind_opt(op: BirOp) -> Option<FrameSiteKind> {
         BirOp.CallFn { .. } => Option.Some(FrameSiteKind.IndirectCall),
         BirOp.Park { op: ParkOp.Wait, .. } => Option.Some(FrameSiteKind.DirectPark),
         .EffectPerform => .Some(.Perform),
+        .ContResume { dst, .. } => .Some(.Resume { dst }),
         _ => Option.None,
     }
 }
 
 priv fn fl_op_is_clean_producer(op: BirOp) -> bool {
     match op {
-        BirOp.Const
+        // PromptPush produces a stable id. PromptPop hands the handler an
+        // event, independently of the returned value stored in the prompt.
+        BirOp.PromptPush
+        | BirOp.PromptPop
+        | BirOp.Const
         | BirOp.StrConst
         | BirOp.MonotonicNs
         | BirOp.WallNs
@@ -488,6 +495,7 @@ priv fn fl_op_is_clean_producer(op: BirOp) -> bool {
         | BirOp.Crc32Ieee
         | BirOp.RtAlloc
         | BirOp.RtMemcmp => true,
+        BirOp.MakeStackFn { captures, .. } => captures.is_empty(),
         BirOp.RtCellAddr { cell, .. } => !(cell is RtCell.Tls),
         BirOp.Binary { op: bop, .. } => is_comparison(bop),
         _ => false,
@@ -876,6 +884,7 @@ priv fn fl_step_forward_inst(
     f: BirFunction,
     cfg: FrameLayoutConfig,
     pure_intra_defs: Set<u32>,
+    closures: KnownClosures,
     op: BirOp,
     lo: LocalOperands,
     site: SuspendCallSite,
@@ -995,7 +1004,7 @@ priv fn fl_step_forward_inst(
                     // Do not assume `Static`: LLVM may materialize an owned recursive copy.
                     ()
                 },
-                BirOp.Call { callee, .. } => {
+                BirOp.Call { callee, .. } | BirOp.CallFn { callee, .. } => {
                     let in_t: u8 = 0u8
                     for r in lo.reads { in_t = fl_combine_taint(in_t, reg_taint[r.to_u64()]) }
                     for s in lo.slots {
@@ -1004,29 +1013,14 @@ priv fn fl_step_forward_inst(
                         if addr_taken[su] || slot_is_ref[su] { in_t = fl_combine_taint(in_t, mem_taint) }
                     }
                     for pl in lo.places { if fl_place_has_deref(pl) { in_t = fl_combine_taint(in_t, mem_taint) } }
-                    let proved_ret_clean: bool = fl_all_targets_in(f, callee, pure_intra_defs) || fl_all_targets_in(f, callee, cfg.clean_return_defs)
+                    let proved_ret_clean: bool = if op is .CallFn {
+                        closures.code.lookup(callee) is .Some(code)
+                            && (pure_intra_defs.contains(code) || cfg.clean_return_defs.contains(code))
+                    } else { fl_all_targets_in(f, callee, pure_intra_defs) || fl_all_targets_in(f, callee, cfg.clean_return_defs) }
                     if !proved_ret_clean {
                         in_t = fl_combine_taint(in_t, mem_taint)
                         if cfg.unknown_call_taint { in_t = fl_combine_taint(in_t, 2u8) }
                     }
-                    if in_t != 0u8 {
-                        for d in lo.defs {
-                            if !fl_type_is_bool_or_unit(m, f.reg_types[d.to_u64()]) {
-                                fl_bump_reg_taint(mut reg_taint, d, in_t, mut reg_changed)
-                            }
-                        }
-                    }
-                },
-                BirOp.CallFn { .. } => {
-                    let in_t: u8 = mem_taint
-                    for r in lo.reads { in_t = fl_combine_taint(in_t, reg_taint[r.to_u64()]) }
-                    for s in lo.slots {
-                        let su: u64 = s.to_u64()
-                        in_t = fl_combine_taint(in_t, slot_taint[su])
-                        if addr_taken[su] || slot_is_ref[su] { in_t = fl_combine_taint(in_t, mem_taint) }
-                    }
-                    for pl in lo.places { if fl_place_has_deref(pl) { in_t = fl_combine_taint(in_t, mem_taint) } }
-                    if cfg.unknown_call_taint { in_t = fl_combine_taint(in_t, 2u8) }
                     if in_t != 0u8 {
                         for d in lo.defs {
                             if !fl_type_is_bool_or_unit(m, f.reg_types[d.to_u64()]) {
@@ -1613,6 +1607,9 @@ priv fn fl_layout_run_with(
         return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
 
+    // A zero-capture MakeStackFn has a null environment. Its code pointer
+    // and the immutable local holding it survive frame relocation.
+    let closures = suspend_closures(f)
     // Precompute per-slot and per-reg type properties once.
     let slot_needs_drop: Vec<bool> = Vec.filled(ns, false)
     let slot_is_linear: Vec<bool> = Vec.filled(ns, false)
@@ -1639,7 +1636,7 @@ priv fn fl_layout_run_with(
         slot_is_ref[si] = fl_slot_is_param_ref(s)
         slot_needs_drop[si] = fl_type_needs_drop(m, mut memo, s.ty)
         slot_is_linear[si] = ty_linear[s.ty.to_u64()]
-        slot_has_borrow_ty[si] = ty_borrow[s.ty.to_u64()]
+        slot_has_borrow_ty[si] = ty_borrow[s.ty.to_u64()] && !closures.slots.contains(s.id)
         slot_is_imut[si] = inline_interior_mut_in(m, mut memo, s.ty)
     }
 
@@ -1655,7 +1652,7 @@ priv fn fl_layout_run_with(
         let r_borrowed: bool = match f.counted { Option.Some(own) => own.regs[ri].borrowed, Option.None => false }
         reg_is_linear[ri] = rl && !r_borrowed
         if rl && !r_borrowed { reg_to_lin[ri] = lin_regs.len(); lin_regs.push(ri.to_u32()) }
-        reg_has_borrow_ty[ri] = ty_borrow[ty.to_u64()]
+        reg_has_borrow_ty[ri] = ty_borrow[ty.to_u64()] && !closures.empty.contains(ri.to_u32())
     }
 
     // Forward dataflow: slot state (when !has_counted), slot/reg taint, mem_taint, addr_taken,
@@ -1683,7 +1680,7 @@ priv fn fl_layout_run_with(
         if f.counted is Option.Some(own) {
             for s in 0u64..ns {
                 st_in[s] = fl_slot_state_code(own.blocks[0u64].entry[s])
-                if own.slots[s].borrowed && fl_type_is_borrowed_carrier(m, f.slots[s].ty) {
+                if own.slots[s].borrowed && !closures.slots.contains(s.to_u32()) && fl_type_is_borrowed_carrier(m, f.slots[s].ty) {
                     taint_in[s] = 1u8
                 }
             }
@@ -1718,7 +1715,7 @@ priv fn fl_layout_run_with(
                 let reg_ch: bool = false
                 let isite = SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: ii.to_u32() }
                 fl_step_forward_inst(
-                    m, f, cfg, clean_defs, op, lo, isite, ns, nr,
+                    m, f, cfg, clean_defs, closures, op, lo, isite, ns, nr,
                     slot_needs_drop.view_of(), slot_is_linear.view_of(), slot_is_ref.view_of(), slot_has_borrow_ty.view_of(), slot_is_imut.view_of(),
                     reg_needs_drop.view_of(), reg_is_linear.view_of(), has_counted,
                     mut cur_st, mut cur_taint, mut cur_addr, mut cur_mem_t, mut cur_scap,
@@ -1867,7 +1864,7 @@ priv fn fl_layout_run_with(
             }
             let dummy_ch: bool = false
             fl_step_forward_inst(
-                m, f, cfg, clean_defs, op, lo, isite, ns, nr,
+                m, f, cfg, clean_defs, closures, op, lo, isite, ns, nr,
                 slot_needs_drop.view_of(), slot_is_linear.view_of(), slot_is_ref.view_of(), slot_has_borrow_ty.view_of(), slot_is_imut.view_of(),
                 reg_needs_drop.view_of(), reg_is_linear.view_of(), has_counted,
                 mut cur_st, mut cur_taint, mut cur_addr, mut cur_mem_t, mut cur_scap,
@@ -2145,7 +2142,7 @@ priv fn fl_layout_run_with(
             BirOp.Call { args, .. } | BirOp.CallFn { args, .. } => {
                 if op is BirOp.CallFn { callee, .. } {
                     let cu: u64 = callee.to_u64()
-                    let c_stat: bool = reg_static[cu]
+                    let c_stat: bool = reg_static[cu] || closures.empty.contains(callee)
                     let c_bor: bool = match f.counted {
                         Option.Some(own) => own.regs[cu].borrowed && !c_stat,
                         Option.None => false,
@@ -2292,7 +2289,7 @@ priv fn fl_layout_run_with(
             let rt: u8 = reg_taint[ri]
             let is_stat: bool = reg_static[ri]
             let counted_borrow: bool = match f.counted {
-                Option.Some(own) => own.regs[ri].borrowed && !is_stat && (reg_needs_drop[ri] || reg_is_linear[ri] || reg_has_borrow_ty[ri] || fl_type_is_borrowed_carrier(m, ty)),
+                Option.Some(own) => own.regs[ri].borrowed && !is_stat && !closures.empty.contains(rid) && (reg_needs_drop[ri] || reg_is_linear[ri] || reg_has_borrow_ty[ri] || fl_type_is_borrowed_carrier(m, ty)),
                 Option.None => false,
             }
             let is_tls: bool = rt == 2u8
@@ -2343,7 +2340,7 @@ priv fn fl_layout_run_with(
             let live_s: bool = fl_bit_get(site_live_s.view_of(), k * sw, si)
             let live_rs: bool = fl_bit_get(site_live_rs.view_of(), k * sw, si)
             let counted_borrow: bool = match f.counted {
-                Option.Some(own) => own.slots[si].borrowed && (slot_needs_drop[si] || slot_is_linear[si] || slot_has_borrow_ty[si] || fl_type_is_borrowed_carrier(m, s.ty)),
+                Option.Some(own) => own.slots[si].borrowed && !closures.slots.contains(s.id) && (slot_needs_drop[si] || slot_is_linear[si] || slot_has_borrow_ty[si] || fl_type_is_borrowed_carrier(m, s.ty)),
                 Option.None => false,
             }
             let is_ref: bool = slot_is_ref[si]
@@ -2459,10 +2456,13 @@ priv fn fl_layout_run_with(
             packet_size = bytes
             sz = align_up(checked_add(packet_offset, bytes) ?? std.u32.MAX.to_u64(), al) ?? std.u32.MAX.to_u64()
         }
-        if !prompts.is_empty() {
+        // A deep resume owns one more prompt in its re-entry thunk. The thunk
+        // unlinks it before returning to the surrounding handler's save path.
+        let prompt_count = prompts.len() + (if vs.kind is .Resume { 1u64 } else { 0u64 })
+        if prompt_count != 0 {
             if al < 8 { al = 8 }
             prompt_offset = align_up(sz, al) ?? std.u32.MAX.to_u64()
-            sz = prompt_offset + prompts.len() * std.rt.CONT_PROMPT_BYTES
+            sz = prompt_offset + prompt_count * std.rt.CONT_PROMPT_BYTES
         }
         if p_err == 0u8 {
             let df_off: u64 = 0u64

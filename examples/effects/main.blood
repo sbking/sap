@@ -1,0 +1,158 @@
+namespace effects
+
+pub effect Ask {
+    fn ask() -> u64
+}
+
+pub effect Yield {
+    fn yield(value: u64)
+}
+
+priv fn answer() -> u64 {
+    handle { Ask.ask() } with Ask {
+        ask(k) => resume(move k, 42)
+    }
+}
+
+priv fn sum(n: u64) -> u64 {
+    let total: u64 = 0
+    handle {
+        for i in 0..n { Yield.yield(i) }
+        n
+    } with Yield {
+        yield(i, k) => {
+            total += i
+            resume(move k, ())
+        }
+        return(x) => x + total
+    }
+}
+
+priv fn around() -> u64 {
+    handle { Ask.ask() * 2 } with Ask {
+        ask(k) => 10 + resume(move k, 16)
+    }
+}
+
+priv fn nested() -> u64 {
+    handle {
+        let first = Ask.ask()
+        let inner: u64 = handle { Ask.ask() } with Ask {
+            ask(k) => resume(move k, 2)
+        }
+        first + inner
+    } with Ask {
+        ask(k) => 10 + resume(move k, 30)
+    }
+}
+
+priv fn interleaved() -> u64 {
+    handle {
+        handle {
+            let value = Ask.ask()
+            Yield.yield(value)
+            value
+        } with Yield {
+            yield(i, k) => i + resume(move k, ())
+        }
+    } with Ask {
+        ask(k) => 10 + resume(move k, 16)
+    }
+}
+
+priv enum Error { Missing }
+
+priv fn request() -> u64 needs { Ask } fails { Error } {
+    let n = Ask.ask()
+    if n == 0 { fail .Missing }
+    n
+}
+
+priv fn fallible(n: u64) -> u64 {
+    handle { request() catch { Error.Missing => 7 } } with Ask {
+        ask(k) => 1 + resume(move k, n)
+    }
+}
+
+priv linear struct File { priv raw: u64 }
+
+priv fn close(move file: File) { let File { .. } = move file }
+
+priv fn record(mut log: u64, digit: u64) {
+    log = log * 10 + digit
+}
+
+priv fn discard<T>(move owner: T) { let _ = move owner }
+
+priv fn inner(mut log: u64, keep: bool) -> u64 needs { Ask } {
+    let fd = File { raw: 7 }
+    defer close(move fd)
+    defer record(mut log, 3)
+    errdefer record(mut log, 4)
+    let values: Vec<u64> = [1, 2, 3]
+    if !keep { discard(move values); return Ask.ask() }
+    // Keep the owner live through the perform on this path. Last-use
+    // analysis could otherwise drop it before the suspension.
+    defer discard(move values)
+    Ask.ask()
+}
+
+priv fn outer(mut log: u64, keep: bool) -> u64 needs { Ask } {
+    defer record(mut log, 1)
+    errdefer record(mut log, 2)
+    let message = "a heap-backed owner in the suspended caller"
+    message.push("!")
+    if !keep { discard(move message); return inner(mut log, keep) }
+    defer discard(move message)
+    inner(mut log, keep)
+}
+
+priv fn unwind(keep: bool, cancel: bool) -> u64 {
+    let log: u64 = 0
+    let result: u64 = handle { outer(mut log, keep) } with Ask {
+        ask(k) => if cancel { abort(move k); 9u64 } else { resume(move k, 8) }
+    }
+    log * 10 + result
+}
+
+priv fn borrow(cancel: bool) -> u64 {
+    let v: Vec<u64> = [10, 20]
+    let result: u64 = handle {
+        Yield.yield(v[0])
+        v[1]
+    } with Yield {
+        yield(i, k) => if cancel { abort(move k); i } else { i + resume(move k, ()) }
+    }
+    v.push(result)
+    v[2]
+}
+
+priv service Read {
+    fn get() -> u64
+}
+
+priv layer Constant: Read {
+    fn get() -> u64 { 42 }
+}
+
+priv fn read() -> u64 needs { Read } { Read.get() }
+
+pub fn ordinary() -> u8 {
+    let value = provide { Read = Constant } { read() }
+    if value == 42 { 0 } else { 1 }
+}
+
+pub fn main() -> u8 {
+    if answer() != 42 { return 1 }
+    if sum(6) != 21 { return 2 }
+    if around() != 42 { return 3 }
+    if nested() != 42 { return 4 }
+    if interleaved() != 42 { return 5 }
+    if fallible(0) != 8 || fallible(41) != 42 { return 6 }
+    for keep in [true, false] {
+        if unwind(keep, true) != 43219 { return 7 }
+        if unwind(keep, false) != 318 { return 8 }
+    }
+    if borrow(true) != 10 || borrow(false) != 30 { return 9 }
+    ordinary()
+}

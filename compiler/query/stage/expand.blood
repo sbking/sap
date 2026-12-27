@@ -813,7 +813,9 @@ pub fn stage_deriver<R: blood_core.Reads + FrontReads>(mut ctx: R, product: bloo
         }
         .Executable => {
             let host = host_triple(mut ctx)?
-            let runtime = runtime_target(mut ctx)?
+            // A deriver runs in the VM. Pulling the native prompt machinery
+            // into its cone would depend on the derives of the scheduler itself.
+            let runtime = [rt.clone() for rt in runtime_target(mut ctx)? if !(blood.link.rt_need_of(rt.name) is .Some(.Continuation))]
             let target = CloseTarget { triple: move host.triple, runtime }
             let cone = try { close_walk_from(mut ctx, [id], target, .None, .None, .None)? } catch {
                 blood_core.ReadFault.Need(p) => fail blood_core.ReadFault.Need(p)

@@ -650,7 +650,15 @@ priv fn write_op(
         }
         Op.PromptPush { dst, handler, multi, tail, .. } => {
             let effect = env.effect_defs.lookup(oi) ?? fail WriteGap.Call
-            out.push(write_inst(compiler.BirOp.PromptPush { dst: write_id(dst), effect, handler: write_arg(handler)?, multi, tail }, Option.None, origin))
+            let reg = match handler {
+                .Temp { temp } => write_id(temp)
+                .Site { site } => {
+                    let r = op_fn_callee_reg(env, oi) ?? fail WriteGap.Expansion
+                    write_read_op(ctx, r, site, mut out)?
+                    write_id(r)
+                }
+            }
+            out.push(write_inst(compiler.BirOp.PromptPush { dst: write_id(dst), effect, handler: reg, multi, tail }, Option.None, origin))
         }
         Op.PromptPop { dst, prompt, value } => {
             let v = match value { Option.Some(t) => Option.Some(write_id(t)), Option.None => Option<u32>.None }

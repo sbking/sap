@@ -12,7 +12,7 @@ priv struct PromptCaptures {
 
 priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>) -> Vec<PromptCaptures> {
     if !ctx.g.ops.rows.any({ op => op is .PromptPush }) { return [] }
-    let caps = sg_closure_caps(ctx.g)
+    let caps = sg_closure_caps(ctx.g, ctx.g.closures.rows.len())
     let prompts: Vec<PromptCaptures> = []
     for bid in ctx.m.rpo.order {
         let ops = ctx.g.blocks.rows[blood.Ordinal.index(bid)].ops

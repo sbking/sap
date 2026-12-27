@@ -144,6 +144,11 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
             let has_ret = ret is .Some
             let id = reserve_expr(mut c)
             let handled = control_handled_effect(mut c, effect)?
+            // The effect's mode is known only at check time. Both binder types must be
+            // reachable even when no clause explicitly names its continuation type.
+            let continuations: Option<std.meta.HandleTypes> = if std_binding(c, "effect.Resume") is .Some(one) && std_binding(c, "effect.MultiResume") is .Some(many) {
+                .Some(std.meta.HandleTypes { one: def_ref(mut c, one), many: def_ref(mut c, many) })
+            } else { .None }
             let bd = expr(mut c, scope, body)?
             let out: Vec<std.meta.HandleArm> = Vec.with_capacity<std.meta.HandleArm>(n)
             let clause = scope
@@ -158,7 +163,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
                 let (binders, inner) = control_handle_binders(mut c, scope, arm.binders)?
                 .Some(std.meta.HandleReturn { binder: binders[0].clone(), body: expr(mut c, inner, arm.body)? })
             } else { .None }
-            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled, body: bd, arms: out, ret: handled_ret })
+            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled, continuations, body: bd, arms: out, ret: handled_ret })
             id
         }
         blood.SurfaceExprKind.List { items } => {

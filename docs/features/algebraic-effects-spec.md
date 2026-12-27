@@ -117,7 +117,7 @@ Tail-resumptive handlers set `PROMPT_TAIL_RESUMPTIVE` on the stack-allocated `Ef
 
 1. **Linear & Scoped Capability (`Resume<T, R>`):**
    - `Resume<T, R>` (and `MultiResume<T, R>`) is `pub linear struct` (`?Discard`, non-`Copy`, non-`Clone`, non-`Portable`, non-`Shareable`).
-   - Additionally enforced as **scoped & non-storable** in `compiler/check/` + `compiler/own/`: cannot be stored in structs, enums, `Vec`, `Box`, globals, closures, or returned from the handler clause, nor passed to generic `<U: ?Discard>` parameters or FFI (`continuation_escapes_handler`).
+   - Additionally enforced as **scoped & non-storable** in `compiler/check/` + `compiler/own/`: cannot be stored in structs, enums, `Vec`, `Box`, globals, closures, or returned from the handler clause, nor passed to generic `<U: ?Discard>` parameters or FFI (`continuation_escapes`).
    - Along every structured path out of a handler clause (normal exit, `return`, `fail`/`?`, `break`, `continue`), `k` must be consumed exactly once by `resume(move k, ...)` or `abort(move k)` (enforced by existing `LinearNotConsumed` checking; `defer abort(move k)` is allowed).
 
 2. **Explicit CFG Abort Edge (Linear Safety Across Suspension):**
@@ -238,14 +238,13 @@ Extend `SuspendAnalysis` beyond a single boolean:
 
 ## 6. Eval VM Mirror (`compiler/eval/`)
 
-Mirror the exact semantics in `compiler/eval/interp.blood` + `vm_exec.blood`:
-- Add `PromptFrame { prompt_id, effect_id, stack_depth, handler_block, ... }` stack to VM execution state.
-- Add `Val.Cont(ContId)` backed by `ContTable` storing `DetachedCont { frames: Vec<EvalResume>, active: EvalFrame, active_pc: EvalPc, prompt_id, effect_id, consumed: bool, multi: bool, module_gen: u64 }`.
-- `EffectPerform`: locate matching `PromptFrame`, detach `stack[prompt.stack_depth..]` + active frame into `ContTable`, truncate `stack`, jump to handler dispatch with `Val.Cont(id)`.
-- `ContResume(move k, val)`: mark `consumed = true`, re-push `PromptFrame`, splice frames onto `stack`, write `val` to leaf destination, resume execution.
-- `ContAbort(move k)`: mark `consumed = true`, unwind detached frames innermost-first by executing each frame's compiled CFG abort-unwind block (exact parity with LLVM!).
-- Phase 2 `ContResume(mut k, val)`: deep-clone detached `EvalFrame`s and guest heap values (`CellId` deep clone via `value/clone.blood`), splice cloned frames onto `stack`, run to completion.
-- **VM GC & resource safety:** Register all `ContTable` live frames/values in `value/gc.blood` (both root marking and compaction rewriting) and extend pool-holder checks in `vm_fibers.blood` so suspended continuations never hold dangling `CellId`s or prematurely released budget pools.
+Each fiber has a stack of `PromptFrame`s. In `compiler/eval/effects.blood`, `EffectPerform` finds the nearest matching prompt and saves the active frame, suspended callers, inner prompts and budget pools in a `DetachedCont`. The handler receives an event through `PromptPop`.
+
+- `HandlerEvent.Cont` constructs the ordinary `std.effect.Resume<T, R>` struct as a guest `Cell.Record`. Its single `handle: u64` field holds a generation and slot index into `VmEffects.conts`. Taking the entry checks the fiber and generation and consumes the token exactly once.
+- `ContResume(move k, val)` reinstalls the handler and inner prompts, restores the frames and writes `val` to the performing instruction’s destination. Normal completion passes through the return clause.
+- `ContAbort(move k)` runs each suspended frame’s compiled `abort_sites` cleanup through `Interrupt`, innermost first.
+- GC marks and rewrites references in live events and detached frames. Their budget pools stay live until the frames release them.
+- Phase 2 will clone the detached frames and owned guest values for `ContResume(mut k, val)`, preserving the original entry for another shot.
 
 ---
 

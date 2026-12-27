@@ -449,7 +449,7 @@ test "resolve seal expr tag assigns unique tags to all expr node variants" {
         (std.meta.ExprNode.Errdefer { action: e, body: e }, 43u8),
         (std.meta.ExprNode.Move { value: e }, 44u8),
         (std.meta.ExprNode.WithTimeout { duration_ty: d, timeout_ty: d, wait_fn: d, duration: e, body: e }, 47u8),
-        (std.meta.ExprNode.Handle { effect: d, body: e, arms: [], ret: .None }, 48u8),
+        (std.meta.ExprNode.Handle { effect: d, continuations: .None, body: e, arms: [], ret: .None }, 48u8),
     ]
     let extra = seal_tag_formerly_wildcard_samples()
     assert extra.len() == 13

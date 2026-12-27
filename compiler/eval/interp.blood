@@ -2325,6 +2325,11 @@ priv fn eval_return_writebacks_fn(m: compiler.BirModule, ret_fn: compiler.BirFun
         if ci < m.functions.len() { eval_site_outputs_fn(m.functions[ci].function, pc, ret_fn, mut child, mut caller, mut ret_val, mut stack, mut fib, mut h, mut clk)? }
         else if ci - m.functions.len() < m.consts.len() { eval_site_outputs_fn(m.consts[ci - m.functions.len()].init_fn, pc, ret_fn, mut child, mut caller, mut ret_val, mut stack, mut fib, mut h, mut clk)? }
         else { fail Gap { what: "caller function ${caller.func} outside module" } }
+    } else if stack_env is .Some(se) {
+        // Synthetic calls (including a resumed handler's event) pass values
+        // directly. Captures still occupy the trailing parameter slots.
+        if se.captures.len() > ret_fn.params.len() { fail Gap { what: "capture outside frame" } }
+        ret_fn.params.len() - se.captures.len()
     } else { 0u64 }
     if stack_env is .Some(se) {
         eval_stack_env_outputs(se, explicit, ret_fn, mut child, mut caller, mut ret_val, mut stack, mut fib, mut h, mut clk)?

@@ -58,6 +58,7 @@ pub fn implicit_std_names() -> Vec<str> {
         "std.Eq", "std.Eq.eq", "std.Ord", "std.Ord.cmp", "std.Ordering",
         "std.Hash", "std.Hash.hash", "std.Iter", "std.Iter.next", "std.Range", "std.iter.range",
         "std.Option", "std.Result", "std.NotFound", "std.Malformed",
+        "std.effect.Resume", "std.effect.MultiResume", "std.effect.resume", "std.effect.abort",
         "std.Vec", "std.Vec.new", "std.Vec.push",
         "std.Map", "std.Map.new", "std.Map.insert",
         "std.Set", "std.Set.new", "std.Set.insert",

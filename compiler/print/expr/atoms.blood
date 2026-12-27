@@ -180,7 +180,7 @@ priv fn print_atom(d: blood.Def, p: blood.Presentation, e: std.meta.Expr, mut o:
             put(mut o, "${punct_text(blood.Punct.RParen)} ")
             print_braced(d, p, body, mut o)?
         }
-        std.meta.ExprNode.Handle { effect, body, arms, ret } => print_handle(d, p, e, effect, body, arms, ret, mut o)?
+        std.meta.ExprNode.Handle { effect, body, arms, ret, .. } => print_handle(d, p, e, effect, body, arms, ret, mut o)?
         std.meta.ExprNode.Provide { .. } => fail print_gap(blood.Construct.Provide, blood.Site.Whole)
         std.meta.ExprNode.Quoted { .. } | std.meta.ExprNode.QuoteRead { .. } | std.meta.ExprNode.QuoteLet { .. } => fail print_gap(blood.Construct.Quote, blood.Site.Whole)
         std.meta.ExprNode.Bool { .. } | std.meta.ExprNode.Int { .. } | std.meta.ExprNode.Uint { .. } | std.meta.ExprNode.LitU64 { .. } | std.meta.ExprNode.LitI64 { .. } | std.meta.ExprNode.Str { .. } => fail print_gap(blood.Construct.PrintLiteral, blood.Site.Whole)

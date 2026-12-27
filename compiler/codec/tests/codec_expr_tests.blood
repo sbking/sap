@@ -431,7 +431,7 @@ test "handle wire tag 48 round-trips clauses, binders and its return clause" {
     d.refs = [blood.DefRef.External { slot: 0 }]
     d.exprs = [
         std.meta.ExprNode.Handle {
-            effect: std.meta.Def { id: 0 },
+            effect: std.meta.Def { id: 0 }, continuations: .None,
             body: std.meta.Expr { id: 1 },
             arms: [
                 std.meta.HandleArm { op: "yield", binders: ["v0", "v1"], body: std.meta.Expr { id: 2 } },
@@ -452,7 +452,7 @@ test "handle wire tag 48 round-trips clauses, binders and its return clause" {
     let e = read_expr(wire.view_of(), mut r, mut back)?
     assert r.at == wire.len() && back.exprs.len() == 5
     assert match back.exprs[e.id] {
-        std.meta.ExprNode.Handle { effect, body, arms, ret } =>
+        std.meta.ExprNode.Handle { effect, body, arms, ret, .. } =>
             effect.id == 0 && body.id == 1 && arms.len() == 2
             && arms[0].op == "yield" && arms[0].binders == ["v0", "v1"] && arms[0].body.id == 2
             && arms[1].op == "stop" && arms[1].binders == ["v0"] && arms[1].body.id == 3
@@ -469,7 +469,7 @@ test "handle wire tag 48 round-trips clauses, binders and its return clause" {
     bare.slots = d.slots.clone()
     bare.refs = d.refs.clone()
     bare.exprs = [
-        std.meta.ExprNode.Handle { effect: std.meta.Def { id: 0 }, body: std.meta.Expr { id: 1 }, arms: [], ret: Option<std.meta.HandleReturn>.None },
+        std.meta.ExprNode.Handle { effect: std.meta.Def { id: 0 }, continuations: .None, body: std.meta.Expr { id: 1 }, arms: [], ret: Option<std.meta.HandleReturn>.None },
         std.meta.ExprNode.Lit { lit: std.meta.Literal.Unit {} },
     ]
     let wb: Vec<u8> = []
@@ -482,7 +482,7 @@ test "handle wire tag 48 round-trips clauses, binders and its return clause" {
     // A binder that is not the codec's next level is refused on write; a cut stream on read.
     let named = d.clone()
     named.exprs[0] = std.meta.ExprNode.Handle {
-        effect: std.meta.Def { id: 0 },
+        effect: std.meta.Def { id: 0 }, continuations: .None,
         body: std.meta.Expr { id: 1 },
         arms: [std.meta.HandleArm { op: "yield", binders: ["k", "v1"], body: std.meta.Expr { id: 2 } }],
         ret: Option<std.meta.HandleReturn>.None,

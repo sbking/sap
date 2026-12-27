@@ -19,7 +19,7 @@ pub struct HandleFrame { pub residual: bool }
 @derive(Copy)
 pub enum HandleCont { Resume, Abort }
 
-pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
+pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     let t = target(env, effect, at)?
     let name = sig_name(env, t.path)
@@ -56,9 +56,16 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, bod
         }
     }
     if env.own.node is blood.SigNode.Const || env.own.node is blood.SigNode.Refined { fail reject(at, blood.Code.InvalidConstExpression, []) }
-    handle_exits(env, body, arms, ret)?
+    handle_exits(env, body, .None)?
+    if ret is .Some(rc) { handle_exits(env, rc.body, .None)? }
+    for arm in arms { handle_exits(env, arm.body, .Some(arm.binders[arm.binders.len() - 1].clone()))? }
     let multi = mode is blood.ServiceMode.MultiShot
-    let cont = handle_cont_slot(env, multi, at)?
+    let .Some(std.meta.HandleTypes { one, many }) = continuations else {
+        fail reject(at, blood.Code.LinearNotConsumed, [blood.DiagArg.Word { text: "no clause of this `handle` resumes or aborts its continuation: end each clause with `resume(move k, v)` or `abort(move k)`" }])
+    }
+    let cont = target_path_only(env, if multi { many } else { one }, at)?
+    let want = if multi { "std.effect.MultiResume" } else { "std.effect.Resume" }
+    if !vouched_std_row(env, cont, want, false, false) { fail gap(at, blood.Feature.Effects) }
     let u64_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 64 }, at)?
     // What the frame may still perform once `E` is handled here: the body suspends for an outer
     // handler only through an effect other than `E`, a clause through any of them.
@@ -84,7 +91,7 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, bod
     v_at(mut s, r.expr.id.to_u32())
     let ev = s.b.prompt_pop(u64_ty, prompt, Option.Some(bt))?
     let evn = v_temp(mut s, ev, u64_ty, r.expr)
-    let out = v_call(env, mut s, blood.Callee.Local { local: handler_l }, [v_carg(s, evn, blood.Binder.Move)], [], [], [], r_ty, r.expr)?
+    let out = v_call(env, mut s, blood.Callee.Local { local: handler_l }, [v_carg(s, evn, blood.Binder.View)], [], [], [], r_ty, r.expr)?
     if ambient.len() != 0 && !s.b.is_dead() { s.b.suspend()? }
     out
 }
@@ -257,46 +264,31 @@ priv fn handle_event(env: Env, mut s: State, ev_l: u32, part: blood.cfg.EventPar
     v_temp(mut s, dst, t, o)
 }
 
-/// The continuation type's definition: `std.effect.Resume` (one-shot) or `std.effect.MultiResume`
-/// (multi-shot), named by this definition directly or reached from a `std.effect` row it names
-/// (the `resume` and `abort` its clauses call take a `Resume`). With none in reach a clause can
-/// neither resume nor abort its `k`.
-priv fn handle_cont_slot(env: Env, multi: bool, at: blood.Site) -> blood.SlotPath fails { blood.Rejected, blood.Unsupported } {
-    let want = if multi { "std.effect.MultiResume" } else { "std.effect.Resume" }
-    for i in 0..env.sigs.slot.len() {
-        if !blood.slot_rows_ok(i + 1) { break }
-        let p = blood.SlotPath { slots: [i.to_u16()] }
-        if vouched_std_row(env, p, want, false, false) { return p }
-    }
-    for i in 0..env.sigs.slot.len() {
-        if !blood.slot_rows_ok(i + 1) { break }
-        let row = env.sigs.slot[i].to_u64()
-        if row >= env.sigs.names.len() || !env.sigs.names[row].starts_with("std.effect.") || row >= env.sigs.edges.len() { continue }
-        for e in 0..env.sigs.edges[row].len() {
-            if !blood.slot_rows_ok(e + 1) { break }
-            let q = blood.SlotPath { slots: [i.to_u16(), e.to_u16()] }
-            if vouched_std_row(env, q, want, false, false) { return q }
-        }
-    }
-    if multi {
-        // Resolve joins only what a body names; nothing a multishot clause names reaches
-        // `std.effect.MultiResume` until `handle` joins its continuation types itself.
-        fail gap(at, blood.Feature.Effects)
-    }
-    fail reject(at, blood.Code.LinearNotConsumed, [blood.DiagArg.Word { text: "no clause of this `handle` resumes or aborts its continuation: end each clause with `resume(move k, v)` or `abort(move k)`" }])
-}
-
 /// A body or clause that leaves the function writing the `handle` by `return` waits on the
 /// handle-body lowering; a closure inside one returns from itself.
-priv fn handle_exits(env: Env, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) fails { blood.Unsupported } {
+priv fn handle_exits(env: Env, body: std.meta.Expr, k: Option<str>) fails { blood.Rejected, blood.Unsupported } {
+    if k is .Some(name) { handle_check_result(env, body, name)? }
     let work: Vec<(u64, bool)> = [(body.id, false)]
-    for arm in arms { work.push((arm.body.id, false)) }
-    if ret is Option.Some(rc) { work.push((rc.body.id, false)) }
     while work.len() != 0 {
         let (id, _) = work.pop() ?? break
         if id >= env.d.exprs.len() || env.d.exprs[id] is std.meta.ExprNode.Closure { continue }
-        if env.d.exprs[id] is std.meta.ExprNode.Return { fail gap(blood.Site.Expr { id: id.to_u32() }, blood.Feature.Effects) }
+        if env.d.exprs[id] is std.meta.ExprNode.Return { value } {
+            if k is .Some(name) { handle_check_result(env, value, name)? }
+            fail gap(blood.Site.Expr { id: id.to_u32() }, blood.Feature.Effects)
+        }
         sn_push_children(env.d.exprs[id], false, mut work)
+    }
+}
+
+/// Returning k itself would first unify R with Resume<T, R>. Diagnose the
+/// escape before that type error or an unsupported non-local return hides it.
+priv fn handle_check_result(env: Env, body: std.meta.Expr, name: str) fails { blood.Rejected } {
+    let work: Vec<std.meta.Expr> = [body]
+    while !work.is_empty() {
+        let e = work.pop() ?? break
+        if e.id >= env.d.exprs.len() { continue }
+        if handle_names(env, e, name) { fail reject(site(e), blood.Code.ContinuationEscapes, []) }
+        let _ = expr_push_result_children(env.d.exprs[e.id], mut work)
     }
 }
 
@@ -361,9 +353,10 @@ priv fn handle_mentions(env: Env, e: std.meta.Expr, k: str) -> bool {
 
 /// Which continuation op `path` names, when it is the vouched `std.effect.resume` or `abort`.
 pub fn handle_cont_kind(env: Env, path: blood.SlotPath) -> Option<HandleCont> {
-    if path.slots.len() == 0 { return Option.None }
-    if vouched_std_row(env, path, "std.effect.resume", false, false) { return Option.Some(HandleCont.Resume) }
-    if vouched_std_row(env, path, "std.effect.abort", false, false) { return Option.Some(HandleCont.Abort) }
+    // A vouched stub refers to itself so its body consumes k through the same instruction
+    // as a clause. No definition gets permission to destructure a continuation.
+    if vouched_std_row(env, path, "std.effect.resume", true, false) { return Option.Some(HandleCont.Resume) }
+    if vouched_std_row(env, path, "std.effect.abort", true, false) { return Option.Some(HandleCont.Abort) }
     Option.None
 }
 

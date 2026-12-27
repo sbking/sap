@@ -605,17 +605,28 @@ priv fn lower_fallible_targets_ok(
     true
 }
 
-priv fn lower_fallible(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, compiler.CSignature>, mut g: Cfg, mut env: WriteEnv, id: BlockId, src_owner: u64, preds: Vec<u32>, ok: BlockId, failures: Vec<Catch>, interrupt: Option<BlockId>) fails { blood.Unsupported } {
+/// Only normal completion has a result to inspect. Leave the suspending call last in its
+/// block so ownership and the BIR writer see the same abort edge as for a plain perform.
+priv fn lower_dispatch_block(mut g: Cfg, id: BlockId, abort: Option<BlockId>, mut ops: Vec<OpId>, span: Option<u32>) -> BlockId fails { blood.Unsupported } {
+    if abort is .None { return id }
+    let next = blood.push_id(mut g.blocks, Block { ops: [], term: .Unreachable, loop_head: .None, term_span: span })
+    lower_set_block(mut g, id, std.mem.take(mut ops), .Fallible { ok: next, failures: [], abort })?
+    next
+}
+
+priv fn lower_fallible(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, compiler.CSignature>, mut g: Cfg, mut env: WriteEnv, id: BlockId, src_owner: u64, preds: Vec<u32>, ok: BlockId, failures: Vec<Catch>, interrupt: Option<BlockId>, abort: Option<BlockId>) fails { blood.Unsupported } {
     let ops = g.block_view(id).ops.clone()
     if ops.len() == 0 || (failures.len() == 0 && interrupt is Option.None) { fail cfg_malformed() }
     let src_nb = source.blocks.rows.len()
     let block_limit = std.num.min<u64>(src_nb, g.blocks.rows.len())
     if !lower_fallible_targets_ok(ok, failures, interrupt, block_limit, src_owner, id) { fail cfg_malformed() }
+    if abort is .Some(ab) && (!lower_fallible_target_ok(ab, block_limit, src_owner, id)
+        || ab == ok || interrupt == .Some(ab) || failures.any({ f => f.to == ab })) { fail cfg_malformed() }
     let call = ops[ops.len() - 1]
     let Op.Call { dst, callee, args, type_args, evidence, conventions } = g.op(call) else { fail cfg_malformed() }
     let foreign = lower_call_is_foreign(env, extern_sigs, call)
     if foreign is Option.Some(sig) && sig.errno {
-        if interrupt is Option.Some { fail cfg_malformed() }
+        if interrupt is Option.Some || abort is .Some { fail cfg_malformed() }
         if failures.len() == 1 && !lower_pred_is_unique(preds, failures[0].to) { fail cfg_malformed() }
         lower_foreign_fallible(mut g, mut env, id, call, dst, sig.clone(), ok, failures)?
         return
@@ -639,8 +650,9 @@ priv fn lower_fallible(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, com
     if failures.len() == 0 && fwd_kind is LowerFwdCallee.None {
         // Plain infallible call with an interrupt exit: keep its own result and only branch on the take.
         let Option.Some(irq_bb) = interrupt else { fail cfg_malformed() }
+        let dispatch = lower_dispatch_block(mut g, id, abort, mut ops, span)?
         let irq_t = lower_emit_interrupt_take(mut g, mut env, mut ops, span)
-        lower_set_block(mut g, id, ops, Term.Branch { cond: irq_t, yes: irq_bb, no: ok })?
+        lower_set_block(mut g, dispatch, ops, Term.Branch { cond: irq_t, yes: irq_bb, no: ok })?
         return
     }
     let result: LowerResult = if fwd_kind is LowerFwdCallee.Local {
@@ -689,6 +701,7 @@ priv fn lower_fallible(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, com
         failures[failures.len() - 1].to
     }
     let switch_term = Term.Switch { on: w, arms, default: Option.Some(default_bb) }
+    let dispatch = lower_dispatch_block(mut g, id, abort, mut ops, span)?
     match interrupt {
         Option.Some(irq_bb) => {
             // Take the interrupt check first: `BirTerminator.Interrupt` returns a zero result with
@@ -698,9 +711,9 @@ priv fn lower_fallible(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, com
             let irq_t = lower_emit_interrupt_take(mut g, mut env, mut ops, span)
             // `id` stays the source tail (not advanced to `dispatch_bb`) so plan_loans/plan_actions
             // block-exit actions in `id` cover both `irq_bb` and `dispatch_bb`.
-            lower_set_block(mut g, id, ops, Term.Branch { cond: irq_t, yes: irq_bb, no: dispatch_bb })?
+            lower_set_block(mut g, dispatch, ops, Term.Branch { cond: irq_t, yes: irq_bb, no: dispatch_bb })?
         }
-        Option.None => lower_set_block(mut g, id, ops, switch_term)?
+        Option.None => lower_set_block(mut g, dispatch, ops, switch_term)?
     }
 }
 
@@ -843,13 +856,11 @@ priv fn lower_failures_with_owner(source: Cfg, sigs: blood.Sigs, extern_sigs: Ma
             // A suspend-only call keeps its `abort` edge: `emit_bir` writes it as a `Jump` to
             // `ok` plus a `BirAbortSite`, so the abort chain stays a planned successor.
             Term.Fallible { failures, interrupt: Option.None, abort: Option.Some { .. }, .. } if failures.len() == 0 => ()
-            // A suspending call that also fails or interrupts lowers with the Phase 1 back ends.
-            Term.Fallible { abort: Option.Some { .. }, .. } => fail blood.Unsupported { feature: blood.Feature.Effects, site: block_term_site(g, id) }
-            Term.Fallible { ok, failures, interrupt, .. } => {
+            Term.Fallible { ok, failures, interrupt, abort } => {
                 if bi >= owner.len() || owner[bi] >= src_nb { fail cfg_malformed() }
                 if preds.len() == 0 { preds = g.incoming_edge_counts() }
                 let fs = failures.clone()
-                lower_fallible(source, sigs, extern_sigs, mut g, mut env, id, owner[bi], preds, ok, fs, interrupt)?
+                lower_fallible(source, sigs, extern_sigs, mut g, mut env, id, owner[bi], preds, ok, fs, interrupt, abort)?
             }
             Term.Raise { row, value, trace: _ } => {
                 let at = blood.Ordinal.index(row)

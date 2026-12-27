@@ -33,9 +33,11 @@ test "effect items refuse a default layer, default bodies, generic ops, op needs
 
 test "handle binds clause binders at the codec's levels and calls std.effect.resume" {
     let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with E { op(a, k) => resume(k, a), return(x) => x } }"
-    let d = spec_resolve(src, spec_names(["t.E", "std.effect.resume"]))?.def
+    let d = spec_resolve(src, spec_names(["t.E", "std.effect.resume", "std.effect.Resume", "std.effect.MultiResume"]))?.def
     let found = for n in d.exprs {
-        if n is std.meta.ExprNode.Handle { arms, ret, .. } {
+        if n is std.meta.ExprNode.Handle { arms, ret, continuations: .Some(std.meta.HandleTypes { one, many }), .. } {
+            assert d.refs[one.id] is .External { slot: a } && d.slots[a.to_u64()].target == spec_hash(3)
+            assert d.refs[many.id] is .External { slot: b } && d.slots[b.to_u64()].target == spec_hash(4)
             break arms.len() == 1 && arms[0].op == "op" && arms[0].binders == ["v1", "v2"]
                 && ret is Option.Some(r) && r.binder == "v1"
         }
@@ -52,8 +54,9 @@ test "resume is a plain name outside a handler clause and a local shadows it ins
         blood.Unsupported => false
     }
     assert outside
-    let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with E { op(resume) => resume, return(x) => x } }"
-    let d = spec_resolve(src, spec_names(["t.E", "std.effect.resume"]))?.def
-    let calls_resume = for s in d.slots { if s.target == spec_hash(2) { break true } } else { false }
-    assert !calls_resume
+    for name in ["resume", "abort"] {
+        let src = "namespace t; fn f(g: u64) -> u64 { handle { g } with E { op($name) => $name, return(x) => x } }"
+        let d = spec_resolve(src, spec_names(["t.E", "std.effect.$name"]))?.def
+        assert !d.slots.any({ s => s.target == spec_hash(2) })
+    }
 }

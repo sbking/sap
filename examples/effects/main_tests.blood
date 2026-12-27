@@ -1,0 +1,22 @@
+namespace effects
+
+test "a tail resume supplies the operation result" { assert answer() == 42 }
+test "a stateful handler transforms the final value once" { assert sum(6) == 21 }
+test "the clause continues after a non-tail resume" { assert around() == 42 }
+test "the nearest prompt handles each operation" { assert nested() == 42 }
+test "resuming an outer operation reinstalls the inner prompt" { assert interleaved() == 42 }
+test "a resumed call can succeed or fail" {
+    assert fallible(41) == 42
+    assert fallible(0) == 8
+}
+test "abort unwinds both frames and only their remaining owners" {
+    for keep in [true, false] {
+        assert unwind(keep, true) == 43219
+        assert unwind(keep, false) == 318
+    }
+}
+test "the continuation releases its outer borrow on either exit" {
+    assert borrow(true) == 10
+    assert borrow(false) == 30
+}
+test "ordinary services still use layer evidence" { assert ordinary() == 0 }

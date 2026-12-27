@@ -311,9 +311,14 @@ priv fn put_compound_expr(d: blood.Def, id: u64, ns: ExprScope, mut out: Vec<u8>
             work.push(ExprPutWork.Expr { id: body.id, scope: ns })
             Option.Some { value: (duration.id, ns) }
         }
-        std.meta.ExprNode.Handle { effect, body, .. } => {
+        std.meta.ExprNode.Handle { effect, continuations, body, .. } => {
             out.push(EXPR_TAG_HANDLE)
             put_ref_use(d, effect, false, mut out)?
+            put_flag(mut out, continuations.is_some())
+            if continuations is .Some(std.meta.HandleTypes { one, many }) {
+                put_ref_use(d, one, false, mut out)?
+                put_ref_use(d, many, false, mut out)?
+            }
             work.push(ExprPutWork.HandleArms { parent: id, next: 0, scope: ns })
             Option.Some { value: (body.id, ns) }
         }

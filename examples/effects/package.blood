@@ -1,0 +1,1 @@
+Package { name: "effects", entry: "effects.main" }

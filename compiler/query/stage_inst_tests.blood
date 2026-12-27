@@ -2031,6 +2031,14 @@ priv fn si_run_dependent_gate_probe(
     (bits ?? fail std.NotFound {}, n_calls ?? fail std.NotFound {})
 }
 
+test "a sealed perform leaf without a retained CFG still runs on the VM" {
+    let op = compiler.BirOp.EffectPerform { dst: 0, effect: compiler.DefHash { a: 1, b: 2, c: 3, d: 4 }, op: 0, args: [] }
+    let (bits, calls) = si_run_dependent_gate_probe("app", .None, false, [op.clone()])?
+    assert calls == 0 && TestTier.from_flags(bits) is .Pure
+    let (host, _) = si_run_dependent_gate_probe("app", .None, false, [op, .MonotonicNs { dst: 1 }])?
+    assert TestTier.from_flags(host) is .HostEffectful
+}
+
 test "stage_inst gates RunDependent on trusted std and keeps unproved pure std leaves host-effectful" {
     let unit_ok = compiler.BirOp.Const { dst: 0, value: compiler.BirLiteral.Unit }
     let steps_ops: Vec<compiler.BirOp> = [compiler.BirOp.PerfCounter { dst: 1, counter: .Steps }, unit_ok.clone()]

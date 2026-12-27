@@ -7,8 +7,8 @@
 /// the bare names `resume` and `abort` mean `std.effect.resume` and `std.effect.abort` unless a
 /// local or a definition in scope already takes the name.
 ///
-/// Only the front end knows these forms so far: checking refuses `handle` until the continuation
-/// runtime lands, so no `Resume` or `MultiResume` value is ever made.
+/// The checker lowers calls to the one-shot operations directly to continuation instructions.
+/// The function bodies only supply type-correct definitions for bootstrapping.
 namespace std;
 
 /// A one-shot continuation: the captured rest of a handled body, waiting for the `T` its
@@ -27,19 +27,14 @@ pub linear struct std.effect.MultiResume<T, R> {
     priv handle: u64
 }
 
-/// `resume(move k, value)`: runs the captured rest of the handled body with `value` as its
-/// operation's result, under the same handler, and returns the `R` the handler finishes with.
-/// Inside a handler clause the bare name `resume` resolves here; this body never runs, because
-/// nothing makes a `Resume` yet.
+/// Runs the captured rest of the handled body with `value` as its operation's result under
+/// the same handler and returns the `R` the handler finishes with.
 pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
-    let std.effect.Resume { .. } = move k
-    loop {}
+    std.effect.resume(move k, move value)
 }
 
-/// `abort(move k)`: drops the captured rest of the handled body without running it, running its
-/// `defer` and `errdefer` actions innermost first and dropping what it still owns. Inside a
-/// handler clause the bare name `abort` resolves here; this body never runs, because nothing
-/// makes a `Resume` yet.
+/// Unwinds the suspended frames innermost first, running their `defer` and `errdefer` actions
+/// and dropping their remaining owners.
 pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) {
-    let std.effect.Resume { .. } = move k
+    std.effect.abort(move k)
 }

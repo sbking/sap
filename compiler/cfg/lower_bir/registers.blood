@@ -826,6 +826,16 @@ pub fn lower_control_registers(mut env: WriteEnv, g: Cfg, mut layout: TempLayout
                 lower_read_registers(mut env, g, oi, dst, site, bits_kind, mut layout, mut memo, mut effs)?
             Op.Call { dst, callee, args, conventions } =>
                 lower_call_registers(mut env, RegLowerCtx { g, oi, dst, args, bits_kind }, callee, conventions, mut layout, mut memo, mut borrow_types, mut effs)?
+            Op.PromptPush { dst, handler: .Site { site } } => {
+                let place = g.use_site(site).place
+                let handler = lower_fresh_temp(g, mut layout, g.place_view(place).ty, bits_kind)
+                let ei = env_ensure_op(mut env, oi)
+                env.ops[ei].fn_callee_reg = .Some(handler)
+                effs.push(.None)
+                effs.push(.OpTakes)
+                .Some([TempOperands { reads: temp_place_reads(g, place), def: .Some(handler) },
+                    TempOperands { reads: [handler], def: .Some(dst) }])
+            }
             Op.Fill | Op.Bind | Op.Make | Op.Pure | Op.Closure | Op.Leave | Op.ScopeEnd | Op.SpliceMut
             | Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => Option.None
         }

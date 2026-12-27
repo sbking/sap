@@ -13,7 +13,7 @@ test "store vintage digests exactly the listed live wire/format tags, so any cha
     assert blood.ingest.PRIVATE_KEY_DOMAIN == "b2.store.private-key.v2"
     assert blood.ingest.RECORD_KEY_DOMAIN == "b2.store.record.v1" && blood.ingest.SLOT_DEF_DOMAIN == "b2.store.slot_def.v1"
     assert blood.ingest.SOURCEMAP_DOMAIN == "b2.store.sourcemap.v2"
-    assert blood.ingest.SLOT_FORM_VERSION == 4
+    assert blood.ingest.SLOT_FORM_VERSION == 5
     let tags: Vec<str> = [
         "b2.store.record.v1", blood.ingest.LINEAGE_DOMAIN, blood.ingest.PRIVATE_KEY_DOMAIN,
         "b2.store.slot-form.v${blood.ingest.SLOT_FORM_VERSION}",
@@ -34,7 +34,7 @@ test "store vintage digests exactly the listed live wire/format tags, so any cha
     for k in 0..listed.len() { assert listed.byte(k) == joined[k] }
     let expected = blood.digest("b2.store.vintage.v1", joined.view_of())
     assert store_vintage().eq(expected)
-    assert blood.Hash.hex(store_vintage()) == "9d3a4462f32f168b2ebd4a96bba66fe70a58697aed421a86ec4e87e41536b99e"
+    assert blood.Hash.hex(store_vintage()) == "1c251f6bd1b6ec3c76e56bca207414450a54a923a2db7481b3efd74062128a39"
     // Retired V1 and phantom domains hash nothing and must never return.
     assert !listed.contains("b2.store.form.v2") && !listed.contains("b2.store.binding.v3")
     assert !listed.contains("b2.store.file-key.v1") && !listed.contains("b2.store.checkout.v2")
