@@ -125,7 +125,7 @@ priv fn item_fn_head_owned(mut c: Ctx, it: blood.SurfaceItem, move sig: FnSigPar
     if base == 0 { c.params = sig.params.len().to_u32(); c.cur_params = move sig.params } else { c.params = 0; c.cur_params = [] }
     let rt = item_ret(mut c, sig.ret)?
     let errors = item_fails_row(mut c, sig.fails_row)?
-    let services = item_row(mut c, sig.needs_row)?
+    let services = item_needs(mut c, sig.needs_row)?
     let pre: Vec<std.meta.Expr> = []
     let post: Vec<std.meta.Expr> = []
     for contract in it.contracts { if !contract.promise { pre.push(expr(mut c, scope, contract.cond)?) } }
@@ -359,6 +359,7 @@ priv fn service_own_hash(c: Ctx, it: blood.SurfaceItem) -> Option<blood.Hash> {
 
 pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.SurfaceMemberId>, shareable: bool, default_layer: Option<blood.SurfaceTyId>, mode: blood.ServiceMode) -> blood.DefKind fails { blood.Rejected, blood.Unsupported } {
     if mode.is_control() { effect_item_refusals(c, it, members, shareable, default_layer)? }
+    let type_params = item_generics(mut c, it.generics)?
     let (service_mask, rest) = item_target_mask(c, it.attrs)?
     let attrs = if rest.len() == 0 { [] } else {
         let resolved = item_attrs(mut c, rest)?
@@ -419,7 +420,7 @@ pub fn item_more_service(mut c: Ctx, it: blood.SurfaceItem, members: Vec<blood.S
         },
         Option.None => Option.None,
     }
-    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs, mode }
+    blood.DefKind.Service { origin: item_origin(it, c.ns, it.name, c.path), ops, shareable, default_layer: resolved_default, defaults, attrs, mode, type_params }
 }
 
 /// What a control effect (`effect` or `multishot effect`) may not declare, refused at the

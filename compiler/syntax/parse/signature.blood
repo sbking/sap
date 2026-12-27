@@ -117,7 +117,8 @@ priv fn parse_signature_row(mut c: ParseCursor, mut tree: Surface, keyword: Cont
             skip_token(mut c); saw_e = true
         } else {
             let name = parse_type_path(mut c)?
-            ids.push(emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Path { name, args: [] }))
+            let args = if keyword is .Needs && at_punct(c, Punct.Lt) { parse_expr_type_args(mut c, mut tree)? } else { [] }
+            ids.push(emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Path { name, args }))
         }
         parse_sep(mut c, Punct.RBrace, "comma, newline")?
     }

@@ -201,7 +201,7 @@ priv fn schema_op_abi(op: blood.DefOpSig, mut work: u64) -> (Option<u32>, Vec<u3
 }
 
 priv fn schema_fn_shape_work<R: RulePrinter>(w: World, h: blood.Hash, d: blood.Def, func: blood.DefFn, name: str, names: Vec<str>, mut s: SchemaBuild, mut memo: Map<u64, SchemaTyMemo>, mut cache: SchemaAttrCache, mut work: u64) -> std.meta.DefShape fails { Gap } {
-    std.meta.DefShape.Fn { sig: schema_fn_work<R>(w, h, d, name, func.params, names, func.ret, func.errors, func.services, func.export_name, mut s, mut memo, mut cache, mut work)?, doc: w.docs.get(h) ?? "" }
+    std.meta.DefShape.Fn { sig: schema_fn_work<R>(w, h, d, name, func.params, names, func.ret, func.errors, blood.need_refs(func.services), func.export_name, mut s, mut memo, mut cache, mut work)?, doc: w.docs.get(h) ?? "" }
 }
 
 priv fn schema_target_function_work<R: RulePrinter>(w: World, h: blood.Hash, names: Vec<str>, mut s: SchemaBuild, mut work: u64) -> std.meta.DefInfo fails { Gap } {

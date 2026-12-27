@@ -359,7 +359,7 @@ priv fn check_pending_with_sig(move d: blood.Draft, move env: blood.Sigs, move o
             s.b.g.header.target_mask = func.target_mask
             s.b.g.header.signal_safe = func.signal_safe
             s.b.g.header.budget = func.budget
-            s.b.g.header.needs = needs.clone()
+            s.b.g.header.needs = body_needs(ctx, mut s, needs, site(func.body))?
             provide_entry_needs_caps(ctx, site(func.body))?
             s.b.g.header.fails = row.clone()
             if intrinsic is Option.None { s.b.g.header.from = from.clone() }

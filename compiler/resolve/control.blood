@@ -143,7 +143,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
             let n = arms.len()
             let has_ret = ret is .Some
             let id = reserve_expr(mut c)
-            let handled = control_handled_effect(mut c, effect)?
+            let handled = item_bound(mut c, effect)?
             // The effect's mode is known only at check time. Both binder types must be
             // reachable even when no clause explicitly names its continuation type.
             let continuations: Option<std.meta.HandleTypes> = if std_binding(c, "effect.Resume") is .Some(one) && std_binding(c, "effect.MultiResume") is .Some(many) {
@@ -163,7 +163,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
                 let (binders, inner) = control_handle_binders(mut c, scope, arm.binders)?
                 .Some(std.meta.HandleReturn { binder: binders[0].clone(), body: expr(mut c, inner, arm.body)? })
             } else { .None }
-            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled, continuations, body: bd, arms: out, ret: handled_ret })
+            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled.target, type_args: handled.args, continuations, body: bd, arms: out, ret: handled_ret })
             id
         }
         blood.SurfaceExprKind.List { items } => {
@@ -266,17 +266,6 @@ priv fn control_init_span(s: blood.Surface, init: blood.SurfaceInit) -> blood.Te
             if idx < s.exprs.len() { s.exprs[idx].span } else { blood.TextSpan { lo: 0, hi: 0 } }
         }
     }
-}
-
-/// The effect a `handle .. with Effect` names, looked up as a written definition path. An effect
-/// takes no type arguments; whether the path names an `effect` at all is the checker's to say.
-priv fn control_handled_effect(mut c: Ctx, effect: blood.SurfaceTyId) -> std.meta.Def fails { blood.Rejected, blood.Unsupported } {
-    let bound = item_bound(mut c, effect)?
-    if bound.args.len() != 0 {
-        let at = if effect.index() < c.s.types.len() { c.s.types[effect.index()].span } else { ZERO_SPAN }
-        fail word_reject(blood.Code.TypeArgument, at, "the effect a `handle` names takes no type arguments")
-    }
-    bound.target
 }
 
 /// Clause `i` of the `handle` at surface expression `idx`; `i == arms.len()` is its `return`.

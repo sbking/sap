@@ -136,7 +136,7 @@ priv fn elab_finish_call(env: Env, mut s: State, move pc: PendingCall) fails { b
     // direct and layer-transitive non-evidence `needs`.
     let w: NeedsWiring = if intrinsic is Option.None && target.sig.node is blood.SigNode.Fn { needs, .. } && needs.len() != 0 {
         req.ctx = ordinary(.None, at)
-        call_needs(env, mut s, req, target, needs)?
+        call_needs(env, mut s, req, target, needs, args_subst(args))?
     } else { NeedsWiring {} }
     let n = call_materialize(env, mut s, req.expr, target, args_subst(args), checked, ret, raised, intrinsic, wiring_of(req, ImplNeed.All), at, w)?
     let lands = elab_landing_ty(env, mut s, node, v_ty(s, n))?

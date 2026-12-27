@@ -98,7 +98,7 @@ pub fn impl_op_state(move ctx: Env, type_params: Vec<blood.TypeParam>, op: blood
     op_ctx.op_pres_base = op_ctx.pres_locals.op_base_at(def_op_idx)
     let s = state_for(op_ctx)
     s.b.g.header.overflow = op.func.overflow
-    s.b.g.header.needs = op_needs
+    s.b.g.header.needs = body_needs(op_ctx, mut s, op_needs, at)?
     s.b.g.header.always_inline = op.func.always_inline
     s.b.g.header.inline_hint = op.func.inline_hint
     s.b.g.header.cold = op.func.cold

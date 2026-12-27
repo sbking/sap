@@ -65,3 +65,22 @@ test "an inline mapper keeps the external slice through a choice per element" {
     let xs: [u64; 2] = [1, 2]
     assert map_choices(xs) == 66
 }
+
+test "a generic Choice<u64> bypasses the nearer Choice<bool> prompt" { assert outer_number() == 42 }
+test "a generic Choice<bool> bypasses the nearer Choice<u64> prompt" { assert outer_flag() == 42 }
+test "a generic helper performs twice under a shorthand clause" {
+    let xs: [u64; 2] = [1, 21]
+    assert picked(xs) == 42
+}
+test "each one-shot yield transfers its own heap value" { assert typed_yield() == 42 }
+test "a lookup substitutes both the key and the value" { assert typed_map() == 42 }
+test "an inline mapper forwards the applied effect" {
+    let xs: [u64; 2] = [1, 2]
+    assert typed_inline(xs) == 66
+}
+test "a typed choice shares the prefix through a final resume or abort" {
+    let indices: [u64; 2] = [0, 1]
+    assert typed_prefix(indices, false) == 42
+    assert typed_prefix(indices, true) == 20
+}
+test "aborting a typed yield runs errdefer before defer" { assert typed_abort() == 21 }

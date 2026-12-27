@@ -186,7 +186,7 @@ pub fn plan_any_effect_edge(d: blood.Def, role: PlanEffectRole, visit: (std.meta
         }
         .Fn { func } => match role {
             .Root => {
-                for s in func.services { if visit(s, PLAN_FN_NEEDS_ROLE) { return true } }
+                for s in func.services { if visit(s.target, PLAN_FN_NEEDS_ROLE) { return true } }
                 false
             }
             .Wired | .LayerOnly | .TopNeed | .BundleNeed | .Leaf => false
@@ -608,7 +608,7 @@ priv fn plan_effect_call(w: World, h: blood.Hash, has_member: bool, member: str,
     match d.kind {
         blood.DefKind.Fn { func } if !has_member => {
             plan_charge_visits(mut visits, func.services.len())?
-            plan_layer_needs(w, d, h, PLAN_FN_NEEDS_ROLE, func.services, mut found.services, mut visits)?
+            plan_layer_needs(w, d, h, PLAN_FN_NEEDS_ROLE, blood.need_refs(func.services), mut found.services, mut visits)?
             plan_charge_visits(mut visits, func.errors.len())?
             plan_effect_refs(d, h, func.errors, mut found.errors)?
         }
@@ -764,7 +764,7 @@ priv fn plan_effects_budgeted(w: World, ends: Vec<u64>, mut d: blood.Def, mut f:
     if end > d.exprs.len() || end <= f.body.id { fail Gap { what: "plan effect body bounds" } }
     let masks = plan_masks_budgeted(w, d, mut visits)?
     plan_effect_range_with(w, d, f.params, masks, ends, f.body.id, end, mut visits, mut found)?
-    f.errors = plan_order_effects(found.errors, mut d)?; f.services = plan_order_effects(found.services, mut d)?
+    f.errors = plan_order_effects(found.errors, mut d)?; f.services = blood.plain_needs(plan_order_effects(found.services, mut d)?)
 }
 
 priv fn plan_order_effects(xs: Set<blood.Hash>, mut d: blood.Def) -> Vec<std.meta.Def> fails { Gap } { [plan_ref(mut d, h)? for h in sort_hashes_canon(xs.items_view())] }

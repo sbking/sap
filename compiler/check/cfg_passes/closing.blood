@@ -87,7 +87,7 @@ priv fn compact_slot_path_head(base: u64, remap: Vec<u32>, path: blood.SlotPath)
     if ns == path.slots[0] { Option.None } else {
         let slots = path.slots.clone()
         slots[0] = ns
-        Option.Some(blood.SlotPath { slots, forwarded: path.forwarded })
+        Option.Some(blood.SlotPath { slots, forwarded: path.forwarded, effect_args: path.effect_args.clone() })
     }
 }
 

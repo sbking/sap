@@ -1,6 +1,6 @@
 namespace blood;
 
-@derive(Eq, bind.Pack, Copy, Ordinal)
+@derive(Eq, std.Hash, bind.Pack, Copy, Ordinal)
 pub struct TyId { priv raw: u32 }
 
 /// Type id 0, for a field default outside `blood`, where a literal cannot name `raw`.
@@ -43,7 +43,13 @@ pub struct SigParam { binder: Binder, ty: TyId }
 /// return type is imported into Core, prefix its path with the callee slot: f().x need not
 /// have a direct slot for the type of f(). No path component is a global hash or table row.
 @derive(Eq, bind.Pack)
-pub struct SlotPath { slots: Vec<u16>, forwarded: bool = false }
+pub struct SlotPath {
+    pub slots: Vec<u16>
+    pub forwarded: bool = false
+    /// Only a control-effect label may be applied. Its ids belong to the enclosing signature
+    /// or graph, just like a nominal type's arguments.
+    pub effect_args: Vec<TyId> = []
+}
 
 /// The most slot rows one definition holds: a slot index is a u16, so indices 0..65535 name
 /// 65536 rows. Every stage that grows or bounds a slot table asks `slot_rows_ok`.

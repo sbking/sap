@@ -730,6 +730,9 @@ priv fn inst_cfg_filter_needs(mut needs: Vec<blood.SlotPath>, env: blood.Sigs) {
 priv fn inst_cfg_graph(mut g: blood.cfg.Cfg, move types: blood.Types, ctx: InstCfgCtx, mut evs: Vec<blood.Evidence>) fails { blood.Unsupported } {
     g.types = move types
     g.header.ret = instance_at(ctx.map, blood.Ordinal.index(g.header.ret).to_u32())?
+    for need in mut g.header.needs {
+        if !need.effect_args.is_empty() { need.effect_args = instance_ids(ctx.map, need.effect_args)? }
+    }
     if ctx.own.len() != 0 && g.header.needs.len() != 0 { inst_cfg_filter_needs(mut g.header.needs, ctx.env) }
     let delta = ctx.state_tys.len().to_u32()
     let from_u = ctx.from.to_u64()
@@ -781,6 +784,8 @@ priv fn inst_cfg_graph(mut g: blood.cfg.Cfg, move types: blood.Types, ctx: InstC
     let orows = blood.Column.take_rows(mut g.ops)
     for i: u64 in 0..orows.len() {
         let needs_edit = match orows[i] {
+            .EffectPerform { target } => !target.effect.effect_args.is_empty()
+            .PromptPush { effect } => !effect.effect_args.is_empty()
             blood.cfg.Op.Call { callee, args, type_args, evidence, conventions, .. } =>
                 evidence.len() != 0 || type_args.len() != 0 || conventions.len() != args.len()
                 || callee is blood.Callee.Op || callee is blood.Callee.SelfRef
@@ -805,11 +810,19 @@ priv fn inst_cfg_graph(mut g: blood.cfg.Cfg, move types: blood.Types, ctx: InstC
                 || (!traps && inst_cfg_traps(g, scalar, args))
             blood.cfg.Op.Read | blood.cfg.Op.Fill | blood.cfg.Op.Make | blood.cfg.Op.Closure
             | blood.cfg.Op.Assert | blood.cfg.Op.Enter | blood.cfg.Op.Leave | blood.cfg.Op.SpliceMut
-            | blood.cfg.Op.EffectPerform | blood.cfg.Op.PromptPush | blood.cfg.Op.PromptPop | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => false
+            | blood.cfg.Op.PromptPop | blood.cfg.Op.HandlerEvent | blood.cfg.Op.ContResume | blood.cfg.Op.ContAbort => false
         }
         if !needs_edit { continue }
         let prev = std.mem.replace<blood.cfg.Op>(mut orows[i], blood.cfg.Op.Enter { arena: blood.Ordinal.of(0) })
         let next = match move prev {
+            .EffectPerform { dst, target, args, conventions } => {
+                target.effect.effect_args = instance_ids(ctx.map, target.effect.effect_args)?
+                blood.cfg.Op.EffectPerform { dst, target, args, conventions }
+            }
+            .PromptPush { dst, effect, handler, multi, tail } => {
+                effect.effect_args = instance_ids(ctx.map, effect.effect_args)?
+                blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail }
+            }
             blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions } => {
                 plan.args.truncate(0)
                 plan.reads = 0

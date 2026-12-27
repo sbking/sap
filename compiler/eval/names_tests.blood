@@ -335,7 +335,7 @@ test "names_apply and names_encode round-trip every DefKind variant" {
     let f = nt_fn([nt_param(ty)], std.meta.Expr { id: 2 })
     f.type_params = [blood.TypeParam { bounds: [blood.TypeBound { target: r0, args: [] }] }]
     f.errors = [r0, r1]
-    f.services = [r1, r0]
+    f.services = blood.plain_needs([r1, r0])
     f.pre = [std.meta.Expr { id: 0 }]
     f.post = [std.meta.Expr { id: 1 }]
     d_fn.kind = blood.DefKind.Fn { func: f }

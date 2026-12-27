@@ -135,7 +135,8 @@ priv fn bench_k2_service_names(
     let out: Vec<str> = []
     let seen_follow = Set.new<blood.ingest.Lineage>()
     let seen_pinned = Set.new<blood.Hash>()
-    for sref in func.services.view_of() {
+    for need in func.services.view_of() {
+        let sref = need.target
         if sref.id >= def.refs.len() { continue }
         match def.refs[sref.id] {
             .External { slot } => {

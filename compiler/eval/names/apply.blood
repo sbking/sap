@@ -192,7 +192,7 @@ priv fn apply_definition(mut d: blood.Def, blob: [u8], mut r: NamesReader) fails
             r.scope.push(nm)
             apply_expr(mut d, rule, blob, mut r, false)?
         }
-        blood.DefKind.Service { ops, .. } => apply_sigs(blob, mut r, ops)?
+        blood.DefKind.Service { ops, type_params, .. } => { apply_type_params(blob, mut r, type_params)?; apply_sigs(blob, mut r, ops)? }
         blood.DefKind.Trait { type_params, ops, .. } => { apply_type_params(blob, mut r, type_params)?; apply_sigs(blob, mut r, ops)? }
         blood.DefKind.Impl { type_params, ops, .. } => { apply_type_params(blob, mut r, type_params)?; apply_ops(mut d, ops, blob, mut r)? }
         blood.DefKind.Layer { params, steps, services, ops, fails, .. } => {

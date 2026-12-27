@@ -371,7 +371,7 @@ priv fn named_fn_wire_call(
     let at = site(reach.req.expr)
     named_fn_require(env, s, reach, f)?
     let w = if reach.needs.len() != 0 {
-        call_needs(env, mut s, reach.req, f, reach.needs)?
+        call_needs(env, mut s, reach.req, f, reach.needs, sub)?
     } else {
         NeedsWiring {}
     }

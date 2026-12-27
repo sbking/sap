@@ -525,3 +525,38 @@ test "a multi-shot shorthand clause resumes its final shot by move" {
     assert c.multi_pushes == 1u64 && c.resumes == 1u64 && c.multi_resumes == 1u64 && c.moved_resumes == 1u64
     assert ht_run("namespace ht\nmultishot effect Pick {\n    fn pick() -> u64\n}\npub fn entry() -> u64 {\n    handle { Pick.pick() + 1 } with Pick {\n        pick() => 41\n    }\n}\n")? == 42
 }
+
+priv const HT_TYPED: str = "namespace t;\neffect Ask<T> { fn ask() -> T }\n"
+
+test "distinct applications stay in both small and large needs rows" {
+    let small = rc_source("${HT_TYPED}fn f() -> u64 needs { Ask<u64>, Ask<bool> } { if Ask<bool>.ask() { Ask<u64>.ask() } else { 0 } }")?
+    assert small.cfg.header.needs.len() == 2
+    let large = rc_source("${HT_TYPED}fn f() -> u64 needs { Ask<u64>, Ask<bool>, Ask<u8>, Ask<u16>, Ask<u32>, Ask<i8>, Ask<i16>, Ask<i32>, Ask<i64> } { Ask<u64>.ask() }")?
+    assert large.cfg.header.needs.len() == 9
+}
+
+test "an applied handler leaves a different application unhandled across a generic call" {
+    let src = "${HT_TYPED}fn get<T>() -> T needs { Ask<T> } { Ask<T>.ask() }\nfn run() -> u64 { handle { get<u64>() } with Ask<bool> { ask() => true } }"
+    assert ht_std_refusal(src) is .Some(.ServiceWiring)
+}
+
+test "a perform, needs row and handler each require the effect's declared arity" {
+    assert ht_refusal("${HT_TYPED}fn f() -> u64 needs { Ask } { 0 }") is .Some(.TypeArgument)
+    assert ht_refusal("${HT_TYPED}fn f() -> u64 needs { Ask<u64> } { Ask<bool, u64>.ask() }") is .Some(.TypeArgument)
+    assert ht_std_refusal("${HT_TYPED}fn f() -> u64 { handle { 0u64 } with Ask { ask() => 1u64 } }") is .Some(.TypeArgument)
+}
+
+test "the handler fixes all effect arguments concretely" {
+    assert ht_std_refusal("${HT_TYPED}fn f<T>(x: T) -> T { handle { Ask<T>.ask() } with Ask<T> { ask() => x } }") is .Some(.UnsupportedType)
+}
+
+test "substitution cannot hide a borrowed operation result" {
+    assert ht_refusal("${HT_TYPED}fn f() { let _ = Ask<view str>.ask() }") is .Some(.UnsupportedType)
+    assert ht_std_refusal("${HT_TYPED}fn f() -> u64 { handle { 0u64 } with Ask<view str> { ask() => \"text\" } }") is .Some(.UnsupportedType)
+}
+
+test "applied control effects enforce their bounds on both sides of a prompt" {
+    let decl = "namespace t;\ntrait Allowed { fn allowed(x: Self) -> bool }\neffect Read<T: Allowed> { fn read() -> T }\n"
+    assert ht_refusal("${decl}fn f() { let _ = Read<u64>.read() }") is .Some(.TraitImpl)
+    assert ht_std_refusal("${decl}fn f() -> u64 { handle { 0u64 } with Read<u64> { read() => 1u64 } }") is .Some(.TraitImpl)
+}

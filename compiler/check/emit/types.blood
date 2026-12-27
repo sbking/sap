@@ -779,6 +779,9 @@ priv fn emit_retype_graph_in(mut g: blood.cfg.Cfg, map: Vec<blood.TyId>) {
     let any_changed = for i in 0..map.len() { if blood.Ordinal.index(map[i]) != i { break true } } else { false }
     if !any_changed { return }
     g.header.ret = emit_ty_at(map, g.header.ret)
+    for need in mut g.header.needs {
+        for arg in mut need.effect_args { arg = emit_ty_at(map, arg) }
+    }
     for i in 0..g.evidence.len() {
         if g.evidence[i] is blood.Evidence.Impl { args, .. } && args.len() != 0 {
             let prev = std.mem.replace<blood.Evidence>(mut g.evidence[i], blood.Evidence.Bound { param: 0, bound: 0 })
@@ -810,6 +813,8 @@ priv fn emit_retype_graph_in(mut g: blood.cfg.Cfg, map: Vec<blood.TyId>) {
         let orows = blood.Column.take_rows(mut g.ops)
         for i in 0..orows.len() {
             let needs_op = match orows[i] {
+                .EffectPerform { target } => !target.effect.effect_args.is_empty()
+                .PromptPush { effect } => !effect.effect_args.is_empty()
                 blood.cfg.Op.Call { type_args, .. } => type_args.len() != 0
                 blood.cfg.Op.Intrinsic { type_args, .. } => type_args.len() != 0
                 _ => false
@@ -817,6 +822,14 @@ priv fn emit_retype_graph_in(mut g: blood.cfg.Cfg, map: Vec<blood.TyId>) {
             if needs_op {
                 let prev = std.mem.replace<blood.cfg.Op>(mut orows[i], blood.cfg.Op.Enter { arena: blood.Ordinal.of(0) })
                 orows[i] = match move prev {
+                    .EffectPerform { dst, target, args, conventions } => {
+                        for arg in mut target.effect.effect_args { arg = emit_ty_at(map, arg) }
+                        blood.cfg.Op.EffectPerform { dst, target, args, conventions }
+                    }
+                    .PromptPush { dst, effect, handler, multi, tail } => {
+                        for arg in mut effect.effect_args { arg = emit_ty_at(map, arg) }
+                        blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail }
+                    }
                     blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions } => {
                         for type_arg in mut type_args { type_arg = emit_ty_at(map, type_arg) }
                         blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions }

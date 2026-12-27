@@ -1542,7 +1542,7 @@ pub fn item_bound(mut c: Ctx, i: blood.SurfaceTyId) -> blood.TypeBound fails { b
 /// One resolved bound with the facts a duplicate names (b3770): the bound's ref row (the seal's
 /// wire key, codec_ref.blood), its written spelling, its span, and its push order.
 /// Layer headers (`item_more_layer`) collect the services they name in the same rows.
-pub struct BoundRow { row: blood.DefRef, spelling: str, span: blood.TextSpan, ord: u64 }
+pub struct BoundRow { row: blood.DefRef, spelling: str, span: blood.TextSpan, ord: u64, pub arguments: Vec<u8> = [] }
 
 /// The row a resolved `bound` written at `t` adds after `rows`.
 pub fn bound_row(c: Ctx, t: blood.SurfaceTyId, bound: blood.TypeBound, rows: Vec<BoundRow>) -> BoundRow {
@@ -1555,7 +1555,7 @@ pub fn bound_row(c: Ctx, t: blood.SurfaceTyId, bound: blood.TypeBound, rows: Vec
 /// earlier one, beside that earlier one. Whole elements only, never an indexed place.
 pub fn bound_twin(rows: Vec<BoundRow>) -> Option<(BoundRow, BoundRow)> {
     for a: BoundRow in rows {
-        for b: BoundRow in rows { if b.ord > a.ord && bound_same(a.row, b.row) { return Option.Some { value: (a.clone(), b.clone()) } } }
+        for b: BoundRow in rows { if b.ord > a.ord && bound_same(a.row, b.row) && a.arguments == b.arguments { return Option.Some { value: (a.clone(), b.clone()) } } }
     }
     Option.None
 }
@@ -1962,7 +1962,7 @@ pub fn item_generics_for_vis(mut c: Ctx, gs: Vec<blood.SurfaceGeneric>, owner: G
 }
 
 @derive(Copy)
-priv enum EffectRowKind { Needs, Fails }
+priv enum EffectRowKind { Needs, Layer, Fails }
 
 /// Refuse a bare primitive type or enclosing type parameter in a `fails` row with
 /// `InvalidErrorType`, matching `ty_path` precedence before name lookup.
@@ -1983,20 +1983,26 @@ priv fn item_row_ids(
     mut c: Ctx,
     ids: Vec<blood.SurfaceTyId>,
     kind: EffectRowKind,
-) -> Vec<std.meta.Def> fails { blood.Rejected, blood.Unsupported } {
+) -> Vec<blood.TypeBound> fails { blood.Rejected, blood.Unsupported } {
     if ids.len() == 0 { return [] }
-    let ds: Vec<std.meta.Def> = Vec.with_capacity<std.meta.Def>(ids.len())
+    let ds: Vec<blood.TypeBound> = Vec.with_capacity(ids.len())
     let rows: Vec<BoundRow> = Vec.with_capacity<BoundRow>(ids.len())
     for i: blood.SurfaceTyId in ids {
         if kind is .Fails { reject_builtin_error_type(c, i)? }
         let b = item_bound(mut c, i)?
         let sp = c.s.types[blood.Ordinal.index(i)].span
-        if b.args.len() != 0 { fail gap(sp, blood.Feature.Effects) }
+        if b.args.len() != 0 && !(kind is .Needs) { fail gap(sp, blood.Feature.Effects) }
         if c.d.refs[b.target.id] is blood.DefRef.SelfRef {
             fail word_reject(blood.Code.UnsupportedType, sp, "cannot name enclosing definition `${c.name}` in effect row")
         }
-        rows.push(bound_row(c, i, b, rows))
-        ds.push(b.target)
+        let entry = bound_row(c, i, b, rows)
+        if b.args.len() != 0 {
+            try { blood.codec.put_type_list(c.d, c.generics.len(), b.args, mut entry.arguments)? } catch {
+                _ => fail gap(sp, blood.Feature.Generics)
+            }
+        }
+        rows.push(entry)
+        ds.push(b)
     }
     if bound_twin(rows) is Option.Some { value: twin } {
         let (a, b) = twin
@@ -2005,7 +2011,11 @@ priv fn item_row_ids(
     ds
 }
 
-pub fn item_row(mut c: Ctx, row: Option<Vec<blood.SurfaceTyId>>) -> Vec<std.meta.Def> fails { blood.Rejected, blood.Unsupported } {
+priv fn item_row(mut c: Ctx, row: Option<Vec<blood.SurfaceTyId>>) -> Vec<std.meta.Def> fails { blood.Rejected, blood.Unsupported } {
+    match row { .Some(ids) => blood.need_refs(item_row_ids(mut c, ids, .Layer)?), .None => [] }
+}
+
+priv fn item_needs(mut c: Ctx, row: Option<Vec<blood.SurfaceTyId>>) -> Vec<blood.TypeBound> fails { blood.Rejected, blood.Unsupported } {
     match row { Option.Some { value: ids } => item_row_ids(mut c, ids, .Needs)?, Option.None => [] }
 }
 
@@ -2013,7 +2023,7 @@ pub fn item_fails_row(mut c: Ctx, row: blood.FailsRow) -> Vec<std.meta.Def> fail
     match row {
         blood.FailsRow.None => []
         blood.FailsRow.Declared { errors } | blood.FailsRow.Forwarded { errors } =>
-            item_row_ids(mut c, errors, .Fails)?
+            blood.need_refs(item_row_ids(mut c, errors, .Fails)?)
     }
 }
 

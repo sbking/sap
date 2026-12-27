@@ -38,7 +38,7 @@ priv fn quote_fn_def(services: [blood_core.DefId], errors: [blood_core.DefId]) -
     d.types = [.Unit]
     d.exprs = [.Lit { lit: .Unit }]
     let func = se_fn([], std.meta.Ty { id: 0 }, std.meta.Expr { id: 0 }, [], [])
-    for id in services { func.services.push(quote_add_dep(mut d, id)) }
+    for id in services { func.services.push(blood.TypeBound { target: quote_add_dep(mut d, id), args: [] }) }
     for id in errors { func.errors.push(quote_add_dep(mut d, id)) }
     d.kind = .Fn { func }
     d

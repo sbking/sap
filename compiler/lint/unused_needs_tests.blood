@@ -161,7 +161,7 @@ test "lint UnusedNeeds: empty env name and presentation slot fall back to this s
     let def_kind = base_checked.def.kind.clone()
     let blood.DefKind.Fn { func } = def_kind else { assert false; return }
     assert func.services.len() == 2u64
-    let Option.Some(at) = slot_name_idx(empty_sub, func.services[1]) else { assert false; return }
+    let Option.Some(at) = slot_name_idx(empty_sub, func.services[1].target) else { assert false; return }
     assert at < blank_slots.len() && empty_sub.presentation is Option.Some(p) && p.slots[at] == ""
     let empty_rep = LintReport.empty()
     check_unused_needs(empty_sub, sig, base_checked, mut empty_rep)

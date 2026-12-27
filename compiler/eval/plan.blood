@@ -1086,9 +1086,9 @@ priv fn plan_fn_item(w: World, s: Sealed, b: std.meta.Builder, raw_types: Vec<st
     if needs.len() != 0 {
         let svcs: Set<blood.Hash> = Set.new()
         plan_charge_visits(mut out.visits, func.services.len())?
-        for r in func.services { let _ = svcs.insert(world_ref(out.d, out.d.stem, r)?) }
+        for r in func.services { let _ = svcs.insert(world_ref(out.d, out.d.stem, r.target)?) }
         plan_check_service_needs(w, s, raw_types, needs, "emitted fn `${name}`", mut svcs, mut out.visits)?
-        func.services = plan_order_effects(svcs, mut out.d)?
+        func.services = blood.plain_needs(plan_order_effects(svcs, mut out.d)?)
     }
     func.type_params = plan_type_params_with(w, s, false, mut out.d, mut out.visits)?
     out.d.kind = blood.DefKind.Fn { func }

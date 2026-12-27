@@ -95,12 +95,19 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
     let bounds = sg_op_slot_bounds(g, env, slot_sigs, method, args, evidence, n)?
     let worker = unshared_ext is Option.None && (!service || sg_worker_io(g, env, n, row, method.name, evidence)?)
     let deterministic = !may_interrupt && unshared_ext is Option.None && sg_op_deterministic(g, env, slot_sigs, n, service, which, method.params.len(), state_count, args, evidence)?
-    let controls: Vec<blood.Hash> = []
-    if evidence.len() > 0 && g.evidence[blood.Ordinal.index(evidence[0])] is .Impl { slot }
+    let controls: Vec<blood.EffectIdentity> = []
+    if evidence.len() > 0 && g.evidence[blood.Ordinal.index(evidence[0])] is .Impl { slot, args: actual }
         && blood.row_at(env, slot) is .Some(chosen) {
-        match env.sig_view(chosen.to_u64()).node {
-            .Impl { op_needs } => controls = sg_control_effects(env, blood.impl_op_needs(op_needs, which), chosen)
-            .Layer { needs } => controls = sg_control_effects(env, needs, chosen)
+        let provider = env.sig_view(chosen.to_u64())
+        match provider.node {
+            .Impl { op_needs } => {
+                let needs = blood.impl_op_needs(op_needs, which)
+                if !needs.is_empty() {
+                    let scope = blood.effect_scope(env, g.types, actual) ?? fail sg_malformed(n)
+                    controls = sg_control_effects(env, provider.types, needs, scope, chosen)
+                }
+            }
+            .Layer { needs } => controls = sg_control_effects(env, provider.types, needs, .Open, chosen)
             _ => ()
         }
     }

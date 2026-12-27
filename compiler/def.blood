@@ -43,6 +43,13 @@ pub struct DefBudget { copies: Option<u64>, allocs: Option<u64>, steps: Option<u
 /// ceiling as defense in depth.
 pub const MAX_CONST_STEPS: u64 = 500000000
 pub const MAX_CONST_ALLOCS: u64 = 10000000
+
+/// The declaration references of a needs row, for consumers that only inspect service metadata.
+pub fn need_refs(needs: Vec<TypeBound>) -> Vec<std.meta.Def> { [n.target for n in needs] }
+
+/// A row synthesized from ordinary service references.
+pub fn plain_needs(refs: Vec<std.meta.Def>) -> Vec<TypeBound> { [TypeBound { target, args: [] } for target in refs] }
+
 pub struct DefFn {
     type_params: Vec<TypeParam>
     budget: Option<DefBudget>
@@ -51,7 +58,7 @@ pub struct DefFn {
     ret: std.meta.Ty
     from_clause: std.meta.FromClause
     errors: Vec<std.meta.Def>
-    services: Vec<std.meta.Def>
+    services: Vec<TypeBound>
     pre: Vec<std.meta.Expr>
     post: Vec<std.meta.Expr>
     body: std.meta.Expr
@@ -582,7 +589,7 @@ pub enum DefKind {
     /// `default_layer` is the layer a root builds for this service when none is provided,
     /// written `service Fs default SystemFs`; `None` when the service declares none. `mode` is
     /// `Ordinary` for a `service` and `OneShot`/`MultiShot` for an `effect`/`multishot effect`.
-    Service { origin: [u8; 16], ops: Vec<DefOpSig>, shareable: bool = false, default_layer: Option<std.meta.Def> = Option<std.meta.Def>.None, defaults: Option<ServiceDefaults> = Option<ServiceDefaults>.None, attrs: Vec<DefAttr> = [], mode: ServiceMode = ServiceMode.Ordinary }
+    Service { origin: [u8; 16], ops: Vec<DefOpSig>, shareable: bool = false, default_layer: Option<std.meta.Def> = Option<std.meta.Def>.None, defaults: Option<ServiceDefaults> = Option<ServiceDefaults>.None, attrs: Vec<DefAttr> = [], mode: ServiceMode = ServiceMode.Ordinary, type_params: Vec<TypeParam> = [] }
     /// `fails` is the header's `fails { .. }`: what the construction steps may fail with.
     Layer { targets: Vec<std.meta.Def>, self_type: Option<std.meta.Ty>, params: Vec<Param>, steps: Vec<LayerStep>, services: Vec<std.meta.Def>, ops: Vec<DefOp>, fails: Vec<std.meta.Def> = [], rest: LayerRest = LayerRest.Closed }
     Refined { origin: [u8; 16], base: std.meta.Ty, rule: std.meta.Expr }

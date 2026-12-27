@@ -482,7 +482,7 @@ test "plan inference keeps layer constructor argument effects outside the provid
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [4, 3, 3, 4], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == helper
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == helper
     assert f1.errors.len() == 1 && world_ref(d1, d1.stem, f1.errors[0])? == read_err
 
     let d2 = blood.codec.empty_def()
@@ -496,7 +496,7 @@ test "plan inference keeps layer constructor argument effects outside the provid
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [4, 3, 3, 4], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == svc
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == svc
     assert f2.errors.len() == 0
 
     let d3 = blood.codec.empty_def()
@@ -541,7 +541,7 @@ test "plan inference keeps unrelated services and ignores non-layer provide call
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [4, 3, 3, 4], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == other_svc
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == other_svc
 
     let d2 = blood.codec.empty_def()
     let svc_r2 = plan_ref(mut d2, svc)?
@@ -977,7 +977,7 @@ test "provide layer wiring propagates layer needs and failures for def service a
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == needed
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == needed
     assert f1.errors.len() == 1 && world_ref(d1, d1.stem, f1.errors[0])? == err
 
     let d2 = blood.codec.empty_def()
@@ -990,7 +990,7 @@ test "provide layer wiring propagates layer needs and failures for def service a
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == needed
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == needed
     assert f2.errors.len() == 1 && world_ref(d2, d2.stem, f2.errors[0])? == err
 
     let d3 = blood.codec.empty_def()
@@ -1004,7 +1004,7 @@ test "provide layer wiring propagates layer needs and failures for def service a
     ]
     let f3 = plan_effect_test_fn()
     plan_effects(w, [4, 3, 3, 4], mut d3, mut f3)?
-    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0])? == needed
+    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0].target)? == needed
     assert f3.errors.len() == 1 && world_ref(d3, d3.stem, f3.errors[0])? == err
 }
 
@@ -1037,7 +1037,7 @@ test "provide bundle wiring and sibling providers satisfy layer needs in any ord
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == needed
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == needed
     assert f1.errors.len() == 1 && world_ref(d1, d1.stem, f1.errors[0])? == err
 
     let d2 = blood.codec.empty_def()
@@ -1128,7 +1128,7 @@ test "a pass-on catch masks failures wired by an enclosed provide layer" {
     assert provide_mask.wired_services.contains(needed) && provide_mask.wired_errors.contains(err)
     let f = plan_effect_test_fn()
     plan_effects(w, [4, 4, 3, 4], mut d, mut f)?
-    assert f.services.len() == 1 && world_ref(d, d.stem, f.services[0])? == needed
+    assert f.services.len() == 1 && world_ref(d, d.stem, f.services[0].target)? == needed
     assert f.errors.len() == 0
 }
 
@@ -1159,7 +1159,7 @@ test "a self-wrapping layer never masks its own service need" {
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == svc
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == svc
 
     let d2 = blood.codec.empty_def()
     let svc_r2 = plan_ref(mut d2, svc)?
@@ -1171,7 +1171,7 @@ test "a self-wrapping layer never masks its own service need" {
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == svc
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == svc
 
     let d3 = blood.codec.empty_def()
     let svc_r3 = plan_ref(mut d3, svc)?
@@ -1185,7 +1185,7 @@ test "a self-wrapping layer never masks its own service need" {
     ]
     let f3 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d3, mut f3)?
-    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0])? == svc
+    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0].target)? == svc
 
     let d4 = blood.codec.empty_def()
     let svc_r4 = plan_ref(mut d4, svc)?
@@ -1212,7 +1212,7 @@ test "a self-wrapping layer never masks its own service need" {
     ]
     let f5 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d5, mut f5)?
-    assert f5.services.len() == 1 && world_ref(d5, d5.stem, f5.services[0])? == other
+    assert f5.services.len() == 1 && world_ref(d5, d5.stem, f5.services[0].target)? == other
 
     let d6 = blood.codec.empty_def()
     let svc_r6 = plan_ref(mut d6, svc)?
@@ -1226,7 +1226,7 @@ test "a self-wrapping layer never masks its own service need" {
     ]
     let f6 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d6, mut f6)?
-    assert f6.services.len() == 1 && world_ref(d6, d6.stem, f6.services[0])? == other
+    assert f6.services.len() == 1 && world_ref(d6, d6.stem, f6.services[0].target)? == other
 }
 
 priv fn plan_effect_test_marker() -> blood.Def {
@@ -1271,8 +1271,8 @@ test "bundle-valued layer needs expand to leaves for partial sibling coverage" {
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
     assert f1.services.len() == 2
-    assert eff_has_ref(d1, f1.services, clock)? && eff_has_ref(d1, f1.services, log)?
-    assert !eff_has_ref(d1, f1.services, bundle_h)?
+    assert eff_has_ref(d1, blood.need_refs(f1.services), clock)? && eff_has_ref(d1, blood.need_refs(f1.services), log)?
+    assert !eff_has_ref(d1, blood.need_refs(f1.services), bundle_h)?
 
     let d2 = blood.codec.empty_def()
     let svc_r2 = plan_ref(mut d2, svc)?
@@ -1286,7 +1286,7 @@ test "bundle-valued layer needs expand to leaves for partial sibling coverage" {
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == log
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == log
 }
 
 /// Expanding a bundle-valued need to leaves happens before a layer's target is checked against
@@ -1315,7 +1315,7 @@ test "bundle-valued layer needs feed self-wrapping and sibling coverage" {
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == svc
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == svc
 
     let d2 = blood.codec.empty_def()
     let svc_r2 = plan_ref(mut d2, svc)?
@@ -1329,7 +1329,7 @@ test "bundle-valued layer needs feed self-wrapping and sibling coverage" {
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == svc
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == svc
 
     let d3 = blood.codec.empty_def()
     let svc_r3 = plan_ref(mut d3, svc)?
@@ -1429,7 +1429,7 @@ test "zero-op marker needs propagate past same-level providers but not enclosing
     ]
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0])? == mark
+    assert f1.services.len() == 1 && world_ref(d1, d1.stem, f1.services[0].target)? == mark
 
     let d2 = blood.codec.empty_def()
     let svc_r2 = plan_ref(mut d2, svc)?
@@ -1443,7 +1443,7 @@ test "zero-op marker needs propagate past same-level providers but not enclosing
     ]
     let f2 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d2, mut f2)?
-    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0])? == mark
+    assert f2.services.len() == 1 && world_ref(d2, d2.stem, f2.services[0].target)? == mark
 
     let d3 = blood.codec.empty_def()
     let svc_r3 = plan_ref(mut d3, svc)?
@@ -1457,7 +1457,7 @@ test "zero-op marker needs propagate past same-level providers but not enclosing
     ]
     let f3 = plan_effect_test_fn()
     plan_effects(w, [4, 2, 3, 4], mut d3, mut f3)?
-    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0])? == mark
+    assert f3.services.len() == 1 && world_ref(d3, d3.stem, f3.services[0].target)? == mark
 
     let d4 = blood.codec.empty_def()
     let svc_r4 = plan_ref(mut d4, svc)?
@@ -1521,7 +1521,7 @@ test "layer needs keep absent top-level entries verbatim but fail on absent bund
     ]
     let ft = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut dt, mut ft)?
-    assert ft.services.len() == 1 && world_ref(dt, dt.stem, ft.services[0])? == absent_top
+    assert ft.services.len() == 1 && world_ref(dt, dt.stem, ft.services[0].target)? == absent_top
 
     let top_mask = plan_empty_mask()
     plan_wired(w, dt, std.meta.ProvideItem.Wiring { item: plan_effect_read_arg(1) }, mut top_mask)?
@@ -1559,8 +1559,8 @@ test "provide service pin narrows multi-target layer masks and keeps needs and f
     assert m1.wired_services.contains(dsvc) && m1.wired_errors.contains(err)
     let f1 = plan_effect_test_fn()
     plan_effects(w, [5, 5, 5, 5, 5], mut d1, mut f1)?
-    assert f1.services.len() == 2 && eff_has_ref(d1, f1.services, b)? && eff_has_ref(d1, f1.services, dsvc)?
-    assert !eff_has_ref(d1, f1.services, a)?
+    assert f1.services.len() == 2 && eff_has_ref(d1, blood.need_refs(f1.services), b)? && eff_has_ref(d1, blood.need_refs(f1.services), dsvc)?
+    assert !eff_has_ref(d1, blood.need_refs(f1.services), a)?
     assert f1.errors.len() == 1 && eff_has_ref(d1, f1.errors, err)?
 
     let d2 = blood.codec.empty_def()
@@ -1581,8 +1581,8 @@ test "provide service pin narrows multi-target layer masks and keeps needs and f
     assert m2.wired_services.contains(dsvc) && m2.wired_errors.contains(err)
     let f2 = plan_effect_test_fn()
     plan_effects(w, [6, 6, 6, 6, 6, 6], mut d2, mut f2)?
-    assert f2.services.len() == 2 && eff_has_ref(d2, f2.services, b)? && eff_has_ref(d2, f2.services, dsvc)?
-    assert !eff_has_ref(d2, f2.services, a)?
+    assert f2.services.len() == 2 && eff_has_ref(d2, blood.need_refs(f2.services), b)? && eff_has_ref(d2, blood.need_refs(f2.services), dsvc)?
+    assert !eff_has_ref(d2, blood.need_refs(f2.services), a)?
     assert f2.errors.len() == 1 && eff_has_ref(d2, f2.errors, err)?
 }
 
@@ -1657,7 +1657,7 @@ test "unbound sibling layer targets escape a pinned multi-target provide" {
     assert m1.wired_services.contains(b)
     let f1 = plan_effect_test_fn()
     plan_effects(w, [4, 4, 4, 4], mut d1, mut f1)?
-    assert f1.services.len() == 1 && eff_has_ref(d1, f1.services, b)?
+    assert f1.services.len() == 1 && eff_has_ref(d1, blood.need_refs(f1.services), b)?
     assert f1.errors.len() == 0
 
     let d2 = blood.codec.empty_def()
@@ -1677,7 +1677,7 @@ test "unbound sibling layer targets escape a pinned multi-target provide" {
     assert m2.wired_services.contains(b)
     let f2 = plan_effect_test_fn()
     plan_effects(w, [4, 4, 4, 4], mut d2, mut f2)?
-    assert f2.services.len() == 1 && eff_has_ref(d2, f2.services, b)?
+    assert f2.services.len() == 1 && eff_has_ref(d2, blood.need_refs(f2.services), b)?
     assert f2.errors.len() == 0
 
     let d3 = blood.codec.empty_def()
@@ -1692,8 +1692,8 @@ test "unbound sibling layer targets escape a pinned multi-target provide" {
     ]
     let f3 = plan_effect_test_fn()
     plan_effects(w, [4, 4, 4, 4], mut d3, mut f3)?
-    assert f3.services.len() == 1 && eff_has_ref(d3, f3.services, b)?
-    assert !eff_has_ref(d3, f3.services, a)?
+    assert f3.services.len() == 1 && eff_has_ref(d3, blood.need_refs(f3.services), b)?
+    assert !eff_has_ref(d3, blood.need_refs(f3.services), a)?
     assert f3.errors.len() == 0
 }
 
@@ -1720,7 +1720,7 @@ test "pinned bundle provide does not expand or suppress a later unpinned bundle"
     assert !m1.base_services.contains(b)
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 3, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && eff_has_ref(d1, f1.services, b)?
+    assert f1.services.len() == 1 && eff_has_ref(d1, blood.need_refs(f1.services), b)?
 
     let d2 = blood.codec.empty_def()
     let a_r2 = plan_ref(mut d2, a)?
@@ -1760,7 +1760,7 @@ test "mismatched service pin does not mask the target service" {
     assert m1.base_services.len() == 0
     let f1 = plan_effect_test_fn()
     plan_effects(w, [3, 3, 3], mut d1, mut f1)?
-    assert f1.services.len() == 1 && eff_has_ref(d1, f1.services, b)?
+    assert f1.services.len() == 1 && eff_has_ref(d1, blood.need_refs(f1.services), b)?
 
     let d2 = blood.codec.empty_def()
     let a_r2 = plan_ref(mut d2, a)?
@@ -1855,7 +1855,7 @@ priv fn eff_fn_def(services: Vec<blood.Hash>, errors: Vec<blood.Hash>) -> blood.
     for h in services { service_refs.push(plan_ref(mut d, h)?) }
     let error_refs: Vec<std.meta.Def> = []
     for h in errors { error_refs.push(plan_ref(mut d, h)?) }
-    d.kind = blood.DefKind.Fn { func: blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: error_refs, services: service_refs, pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false } }
+    d.kind = blood.DefKind.Fn { func: blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: error_refs, services: blood.plain_needs(service_refs), pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false } }
     d
 }
 
@@ -1900,8 +1900,8 @@ test "called function bundle services expand through provide masks" {
     assert mb.services.contains(s1) && !mb.services.contains(s2)
     let fb = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut db, mut fb)?
-    assert fb.services.len() == 1 && eff_has_ref(db, fb.services, s2)?
-    assert !eff_has_ref(db, fb.services, s1)?
+    assert fb.services.len() == 1 && eff_has_ref(db, blood.need_refs(fb.services), s2)?
+    assert !eff_has_ref(db, blood.need_refs(fb.services), s1)?
 
     let dc = blood.codec.empty_def()
     let inner_rc = plan_ref(mut dc, inner)?
@@ -1913,8 +1913,8 @@ test "called function bundle services expand through provide masks" {
     ]
     let fc = plan_effect_test_fn()
     plan_effects(w, [3, 2, 3], mut dc, mut fc)?
-    assert fc.services.len() == 1 && eff_has_ref(dc, fc.services, s2)?
-    assert !eff_has_ref(dc, fc.services, s1)?
+    assert fc.services.len() == 1 && eff_has_ref(dc, blood.need_refs(fc.services), s2)?
+    assert !eff_has_ref(dc, blood.need_refs(fc.services), s1)?
 
     let dd = blood.codec.empty_def()
     let callee_rd = plan_ref(mut dd, callee_h)?
@@ -1924,8 +1924,8 @@ test "called function bundle services expand through provide masks" {
     let fd = plan_effect_test_fn()
     plan_effects(w, [1], mut dd, mut fd)?
     assert fd.services.len() == 2
-    assert eff_has_ref(dd, fd.services, s1)? && eff_has_ref(dd, fd.services, s2)?
-    assert !eff_has_ref(dd, fd.services, inner)? && !eff_has_ref(dd, fd.services, outer)?
+    assert eff_has_ref(dd, blood.need_refs(fd.services), s1)? && eff_has_ref(dd, blood.need_refs(fd.services), s2)?
+    assert !eff_has_ref(dd, blood.need_refs(fd.services), inner)? && !eff_has_ref(dd, blood.need_refs(fd.services), outer)?
 }
 
 /// An `ExprNode.Region` masks `std.mem.Arena` needs from its body, whether raised by a called
@@ -1951,8 +1951,8 @@ test "region masks arena needs from called functions and wired layers" {
     assert m1.masks_arena
     let f1 = plan_effect_test_fn()
     plan_effects(w, [2, 2], mut d1, mut f1)?
-    assert f1.services.len() == 1 && eff_has_ref(d1, f1.services, other_h)?
-    assert !eff_has_ref(d1, f1.services, arena_h)?
+    assert f1.services.len() == 1 && eff_has_ref(d1, blood.need_refs(f1.services), other_h)?
+    assert !eff_has_ref(d1, blood.need_refs(f1.services), arena_h)?
     assert f1.errors.len() == 0
 
     let d2 = blood.codec.empty_def()
@@ -2056,7 +2056,7 @@ test "plan effects budget rejects oversized callee effects and caches repeated c
     let rr = plan_ref(mut callee, svc_h)?
     let svc_refs: Vec<std.meta.Def> = Vec.with_capacity<std.meta.Def>(5)
     for _ in 0..5 { svc_refs.push(std.meta.Def { id: rr.id }) }
-    callee.kind = blood.DefKind.Fn { func: blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: svc_refs, pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false } }
+    callee.kind = blood.DefKind.Fn { func: blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: blood.plain_needs(svc_refs), pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false } }
     let callee_h = blood.Hash { a: 863, b: 0, c: 0, d: 0 }
     w.defs.insert(callee_h, callee)
 
@@ -2069,7 +2069,7 @@ test "plan effects budget rejects oversized callee effects and caches repeated c
     let f2 = plan_effect_test_fn()
     let v2: u64 = 0u64
     plan_effects_budgeted(w, ends, mut d2, mut f2, mut v2)?
-    assert f2.services.len() == 1 && eff_has_ref(d2, f2.services, svc_h)?
+    assert f2.services.len() == 1 && eff_has_ref(d2, blood.need_refs(f2.services), svc_h)?
     assert v2 == 2006
 
     // Repeated member calls deduplicate visits after the first call in a frame.
@@ -2082,7 +2082,7 @@ test "plan effects budget rejects oversized callee effects and caches repeated c
     let f3 = plan_effect_test_fn()
     let v3: u64 = 0u64
     plan_effects_budgeted(w, member_ends, mut d3, mut f3, mut v3)?
-    assert f3.services.len() == 1 && eff_has_ref(d3, f3.services, svc_h)?
+    assert f3.services.len() == 1 && eff_has_ref(d3, blood.need_refs(f3.services), svc_h)?
     assert v3 == 202
 
     // Member caches are per frame: a masked inner call must not hide the same call outside it.
@@ -2097,7 +2097,7 @@ test "plan effects budget rejects oversized callee effects and caches repeated c
     let f4 = plan_effect_test_fn()
     let v4: u64 = 0u64
     plan_effects_budgeted(w, [4, 2, 3, 4], mut d4, mut f4, mut v4)?
-    assert f4.services.len() == 1 && eff_has_ref(d4, f4.services, svc_h)?
+    assert f4.services.len() == 1 && eff_has_ref(d4, blood.need_refs(f4.services), svc_h)?
 }
 
 /// Unguarded pass-on catch arms charge one visit each up front, so oversized arm lists fail closed
@@ -2162,20 +2162,20 @@ test "plan inference scopes FailValue error masks to calls and try blocks" {
     d_def.exprs = [.FailValue { value: eff_e(1), on_fail: .Default { fallback: eff_e(4) } }, .Call { callee: outer_r, type_args: [], has_member: false, member: "", args: [plan_effect_read_arg(2)] }, .Propagate { value: eff_e(3) }, inner_call.clone(), .Unit]
     let f_def = plan_effect_test_fn()
     plan_effects(w, [5, 4, 4, 4, 5], mut d_def, mut f_def)?
-    assert f_def.errors.len() == 1 && eff_has_ref(d_def, f_def.errors, inner_err)? && eff_has_ref(d_def, f_def.services, outer_svc)?
+    assert f_def.errors.len() == 1 && eff_has_ref(d_def, f_def.errors, inner_err)? && eff_has_ref(d_def, blood.need_refs(f_def.services), outer_svc)?
 
     let d_try = base.clone()
     d_try.exprs = [.FailValue { value: eff_e(1), on_fail: res }, .Call { callee: outer_r, type_args: [], has_member: false, member: "", args: [plan_effect_read_arg(2)] }, .Propagate { value: eff_e(3) }, inner_call.clone()]
     let f_try = plan_effect_test_fn()
     plan_effects(w, [4, 4, 4, 4], mut d_try, mut f_try)?
-    assert f_try.errors.len() == 1 && eff_has_ref(d_try, f_try.errors, inner_err)? && eff_has_ref(d_try, f_try.services, outer_svc)?
+    assert f_try.errors.len() == 1 && eff_has_ref(d_try, f_try.errors, inner_err)? && eff_has_ref(d_try, blood.need_refs(f_try.services), outer_svc)?
 
     // try { outer(inner()?) } masks the full block subtree while keeping outer_svc.
     let d_blk = base.clone()
     d_blk.exprs = [.FailValue { value: eff_e(1), on_fail: res }, .Block { stmts: [], has_tail: true, tail: eff_e(2) }, .Call { callee: outer_r, type_args: [], has_member: false, member: "", args: [plan_effect_read_arg(3)] }, .Propagate { value: eff_e(4) }, inner_call.clone()]
     let f_blk = plan_effect_test_fn()
     plan_effects(w, [5, 5, 5, 5, 5], mut d_blk, mut f_blk)?
-    assert f_blk.errors.len() == 0 && eff_has_ref(d_blk, f_blk.services, outer_svc)?
+    assert f_blk.errors.len() == 0 && eff_has_ref(d_blk, blood.need_refs(f_blk.services), outer_svc)?
 
     // A masked call does not poison seen_calls or seen_members for a later unmasked call.
     let d_seen = base.clone()

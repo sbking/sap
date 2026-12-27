@@ -49,7 +49,7 @@ priv fn unused_row_name(subject: LintSubject, row: u64, i: u64, kind: UnusedRowK
         if i < n {
             let w = match kind {
                 UnusedRowKind.Fails => func.errors[i],
-                UnusedRowKind.Needs => func.services[i],
+                UnusedRowKind.Needs => func.services[i].target,
             }
             if slot_name_idx(subject, w) is .Some(at) && subject.presentation is .Some(pres) && pres.slots[at] != "" {
                 return pres.slots[at].clone()
@@ -74,7 +74,7 @@ priv fn emit_unused_rows(subject: LintSubject, checked: blood.Checked, used: Set
     for i in 0..n {
         let w = match kind {
             UnusedRowKind.Fails => func.errors[i],
-            UnusedRowKind.Needs => func.services[i],
+            UnusedRowKind.Needs => func.services[i].target,
         }
         if w.id >= checked.def.refs.len() { continue }
         let blood.DefRef.External { slot } = checked.def.refs[w.id] else { continue }

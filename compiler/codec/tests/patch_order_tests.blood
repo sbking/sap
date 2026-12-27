@@ -28,7 +28,7 @@ pub fn patch_fixture(site: PatchCase) -> blood.Def {
                 f.type_params = [blood.TypeParam { bounds }]
             }
             PatchCase.Fails => f.errors = refs.clone()
-            PatchCase.Needs | PatchCase.Member => f.services = refs.clone()
+            PatchCase.Needs | PatchCase.Member => f.services = blood.plain_needs(refs)
             PatchCase.Provide => {
                 f.body = std.meta.Expr { id: d.exprs.len() }
                 d.exprs.push(std.meta.ExprNode.ProvideItems { items: items.clone(), body: std.meta.Expr { id: 0 } })

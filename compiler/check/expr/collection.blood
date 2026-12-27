@@ -50,7 +50,7 @@ pub fn list_collection_call(env: Env, mut s: State, r: Request, want: blood.TyId
     let out = import_inst(env, mut s, t.sig.types, t.path, ret, sub, at)?
     expect_same(env, s.b.g.types, want, out, Rel.Exact, at)?
     let sub_args = subst_args(sub)
-    let w: NeedsWiring = if needs.len() != 0 { call_needs(env, mut s, r, t, needs)? } else { NeedsWiring {} }
+    let w: NeedsWiring = if needs.len() != 0 { call_needs(env, mut s, r, t, needs, sub)? } else { NeedsWiring {} }
     let made = call_materialize(env, mut s, origin, t, sub, [], ret, [], Option<str>.None, wiring_of(r, ImplNeed.All), at, move w)?
     seal_patch(mut s, SealPatch.Collection { expr: origin.id.to_u32(), callee: t.callee, type_args: sub_args, ty: out, level })
     Option.Some(made)

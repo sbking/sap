@@ -116,7 +116,7 @@ pub enum std.meta.ExprNode {
     /// operations handled by `arms`, one per operation in written order; `ret` is the optional
     /// `return` clause, which receives the body's value.
     /// `continuations` names `Resume` and `MultiResume` when std is in scope.
-    Handle { effect: std.meta.Def, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn> },
+    Handle { effect: std.meta.Def, type_args: Vec<std.meta.Ty> = [], continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn> },
 }
 
 /// The two possible continuation binders. Checking chooses one by the effect's mode.

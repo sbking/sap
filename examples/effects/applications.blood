@@ -1,0 +1,95 @@
+namespace effects
+
+priv fn outer_number() -> u64 {
+    handle {
+        handle { effects.typed.both() } with effects.typed.Choice<bool> {
+            pick(xs) => xs[0]
+            choose(first, _) => first
+        }
+    } with effects.typed.Choice<u64> {
+        pick(xs) => xs[1]
+        choose(_, second, k) => resume(move k, second)
+    }
+}
+
+priv fn outer_flag() -> u64 {
+    handle {
+        handle { effects.typed.both() } with effects.typed.Choice<u64> {
+            pick(xs) => xs[1]
+            choose(_, second) => second
+        }
+    } with effects.typed.Choice<bool> {
+        pick(xs) => xs[0]
+        choose(first, _, k) => resume(move k, first)
+    }
+}
+
+priv fn typed_yield() -> u64 {
+    handle {
+        handle {
+            let label = "a string owned by the one-shot handler"
+            label.push("!")
+            effects.typed.Yield<str>.send(move label)
+            let values: Vec<u64> = [20, 22]
+            effects.typed.Yield<Vec<u64>>.send(move values)
+            0u64
+        } with effects.typed.Yield<Vec<u64>> {
+            send(xs, k) => xs[0] + xs[1] + resume(move k, ())
+        }
+    } with effects.typed.Yield<str> {
+        send(text, k) => {
+            if text == "a string owned by the one-shot handler!" { resume(move k, ()) }
+            else { abort(move k); 0 }
+        }
+    }
+}
+
+priv fn typed_map() -> u64 {
+    handle { effects.typed.MapOp<str, Vec<u64>>.get("answer")[0] } with effects.typed.MapOp<str, Vec<u64>> {
+        get(key) => if key == "answer" { [42] } else { [0] }
+    }
+}
+
+priv fn typed_inline(xs: [u64]) -> u64 {
+    let choices: [bool; 2] = [true, false]
+    handle {
+        let row = map_each(xs) { x => if effects.typed.Choice<bool>.pick(choices) { x * 10 } else { x } }
+        row[0] + row[1]
+    } with effects.typed.Choice<bool> {
+        pick(flags, k) => resume(mut k, flags[0]) + resume(move k, flags[1])
+        choose(a, b, k) => resume(mut k, a) + resume(move k, b)
+    }
+}
+
+priv fn picked(xs: [u64]) -> u64 {
+    let (a, b) = handle { effects.typed.pick_two<u64>(xs) } with effects.typed.Choice<u64> {
+        pick(ys) => ys[1]
+        choose(_, second) => second
+    }
+    a + b
+}
+
+priv fn typed_prefix(indices: [u64], prune: bool) -> u64 {
+    handle { effects.typed.shared(indices) } with effects.typed.Choice<u64> {
+        choose(first, _) => first
+        pick(xs, k) => {
+            let first = resume(mut k, xs[0])
+            if prune { abort(move k); first } else { first + resume(move k, xs[1]) }
+        }
+    }
+}
+
+priv fn typed_unwind(mut log: u64) needs { effects.typed.Yield<str> } {
+    defer record(mut log, 1)
+    errdefer record(mut log, 2)
+    let value = "a heap string transferred before abort"
+    effects.typed.Yield<str>.send(move value)
+}
+
+priv fn typed_abort() -> u64 {
+    let log: u64 = 0
+    handle { typed_unwind(mut log) } with effects.typed.Yield<str> {
+        send(_, k) => abort(move k)
+    }
+    log
+}

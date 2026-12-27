@@ -29,7 +29,7 @@ priv struct LoopReadFrame {
 }
 /// A `handle` being read: its effect and body, the clauses read so far and how many are left.
 priv struct HandleReadFrame {
-    priv target: u64, priv effect: std.meta.Def, priv continuations: Option<std.meta.HandleTypes>, priv body_id: u64, priv saved_locals: u64,
+    priv target: u64, priv effect: std.meta.Def, priv type_args: Vec<std.meta.Ty>, priv continuations: Option<std.meta.HandleTypes>, priv body_id: u64, priv saved_locals: u64,
     priv left: u64, priv arms: Vec<std.meta.HandleArm>,
 }
 priv struct ProvideReadFrame {
@@ -391,10 +391,11 @@ priv fn dispatch_compound_expr(tag: u8, bs: [u8], mut r: Reader, mut d: blood.De
         }
         EXPR_TAG_HANDLE => {
             let effect = read_ref(bs, mut r, mut d)?
+            let type_args = read_type_list(bs, mut r, mut d)?
             let continuations: Option<std.meta.HandleTypes> = if nominal_flag(bs, mut r)? {
                 .Some(std.meta.HandleTypes { one: read_ref(bs, mut r, mut d)?, many: read_ref(bs, mut r, mut d)? })
             } else { .None }
-            work.push(ExprReadWork.HandleAfterBody { frame: HandleReadFrame { target: x, effect, continuations, body_id: x + 1, saved_locals: r.locals, left: 0, arms: [] } })
+            work.push(ExprReadWork.HandleAfterBody { frame: HandleReadFrame { target: x, effect, type_args, continuations, body_id: x + 1, saved_locals: r.locals, left: 0, arms: [] } })
             true
         }
         _ => fail Malformed { at: r.at - 1 }

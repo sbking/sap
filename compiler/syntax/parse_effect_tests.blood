@@ -13,6 +13,15 @@ test "effect items parse as one-shot and multishot control services" {
     assert item_accepted("pub effect Yield {}")
 }
 
+test "control effect arguments parse on needs, performs and handles" {
+    let t = item_fixture("pub multishot effect Choice<T: std.Copy> { fn pick(xs: [T]) -> T }\nfn pick<T>(xs: [T]) -> T needs { Choice<T> } { Choice<T>.pick(xs) }")?
+    assert t.items[0].generics.len() == 1
+    let .Fn { needs_row: .Some(row) } = t.items[1].kind else { assert false; return }
+    assert row.len() == 1 && t.types[row[0].index()].kind is .Path { args } && args.len() == 1
+    assert item_accepted("fn f() { handle { f() } with MapOp<str, Vec<u64>> {} }")
+    assert !item_accepted("service Read<T> { fn get() -> T }")
+}
+
 test "multishot prefixes only an effect item" {
     assert parse_refused_saying("multishot service S {}", 10, "expected `effect` after `multishot`: a multi-shot control effect is `multishot effect Name { .. }`")?
 }

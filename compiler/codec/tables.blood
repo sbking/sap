@@ -72,6 +72,7 @@ priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: 
     let shareable = peek_marker(bs, mut r, SERVICE_SHAREABLE)?
     let mode = read_service_mode(bs, mut r)?
     if shareable && mode.is_control() { fail Malformed { at: r.at - 1 } }
+    let type_params = if mode.is_control() { read_type_params(bs, mut r, mut d, 0)? } else { [] }
     let ops = read_sigs(bs, mut r, mut d, SigKind.Service)?
     let attrs = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_ATTRS)? {
         let at = r.at
@@ -89,7 +90,7 @@ priv fn read_service_core(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: 
     let default_layer: Option<std.meta.Def> = if r.at + 4 <= bs.len && peek_marker(bs, mut r, SERVICE_DEFAULT_LAYER)? { Option.Some { value: read_not_self(bs, mut r, mut d)? } } else { Option.None }
     r.in_iface = true
     if mode.is_control() && default_layer is .Some { fail Malformed { at: r.at } }
-    (blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode }, iface_end)
+    (blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode, type_params }, iface_end)
 }
 
 /// A service's mode: `Ordinary` unless `SERVICE_CONTROL` and its mode byte follow.
@@ -267,12 +268,14 @@ priv fn put_defaults(mut out: Vec<u8>, d: blood.Def, ops: Vec<blood.DefOpSig>, d
 
 pub fn put_table_item(d: blood.Def, mut out: Vec<u8>) fails { Unsupported, Malformed } {
     match d.kind {
-        blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode } => {
+        blood.DefKind.Service { origin, ops, shareable, default_layer, defaults, attrs, mode, type_params } => {
             if mode.is_control() && (shareable || default_layer is .Some) { fail Malformed { at: out.len() } }
             out.push(def_tag_byte(DefTag.Service))
             put_origin(mut out, origin)
             if shareable { put_le(mut out, SERVICE_SHAREABLE, 4) }
             put_service_mode(mut out, mode)
+            if mode.is_control() { put_type_params(d, type_params, mut out)? }
+            else if type_params.len() != 0 { fail Malformed { at: out.len() } }
             put_sigs(d, ops, mut out, SigKind.Service)?
             if attrs.len() != 0 { put_le(mut out, SERVICE_ATTRS, 4); put_attrs(d, attrs, mut out)? }
             put_defaults(mut out, d, ops, defaults, SigKind.Service)?

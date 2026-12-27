@@ -425,7 +425,8 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
                 blood.SigNode.Test { params: sig_params }
             }
         }
-        blood.DefKind.Service { origin, ops, shareable, defaults, mode } => {
+        blood.DefKind.Service { origin, ops, shareable, defaults, mode, type_params } => {
+            sn_generics_ix(d, deps, type_params, mut types, mut ix, mut generics)?
             let foreign: bool = def_service_foreign(ops)
             let projected = sn_ops_ix(d, deps, ops, foreign, false, mut types, mut ix, mut values, mut wants)?
             if foreign { sn_extern_binders(projected, types)? }
@@ -480,7 +481,7 @@ priv fn sn_node_with_wants(d: blood.Def, deps: blood.Sigs, mut types: blood.Type
             let slot = sn_slot(d, target)?
             let mapped: Vec<u32> = if derive_site is Option.Some && ops.len() == 0 { sn_derived_impl(deps, slot)? } else { sn_impl_ops(deps, slot, ops)? }
             let declared_len = sn_trait_op_count(deps, slot)?
-            let op_needs = sn_impl_needs(d, deps, ops, mapped, declared_len)?
+            let op_needs = sn_impl_needs(d, deps, ops, mapped, declared_len, mut types, mut ix)?
             let op_inline = sn_impl_inline(d, ops, mapped, declared_len)?
             let target_path = blood.SlotPath { slots: [slot] }
             let raw_args = sn_args_ix(d, deps, args, mut types, mut ix)?

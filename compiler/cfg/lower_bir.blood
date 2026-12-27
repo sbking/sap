@@ -25,8 +25,8 @@ pub fn lower_bir(source: Cfg, sigs: blood.Sigs, extern_sigs: Map<OpId, compiler.
     tails
 }
 
-/// Resolves the effect each `EffectPerform` and `PromptPush` names to its definition digest:
-/// BIR identifies a control effect by `DefHash`, never by a frame-relative slot path.
+/// Resolve each perform and prompt to the digest of its closed application.
+/// BIR carries that identity in the existing four words of a `DefHash`.
 priv fn lower_effect_defs(sigs: blood.Sigs, g: Cfg, mut env: WriteEnv) fails { blood.Unsupported } {
     for i in 0..g.ops.rows.len() {
         let path = match g.ops.rows[i] {
@@ -34,8 +34,8 @@ priv fn lower_effect_defs(sigs: blood.Sigs, g: Cfg, mut env: WriteEnv) fails { b
             Op.PromptPush { effect, .. } => effect
             _ => continue
         }
-        let h = blood.def_at(sigs, path) ?? fail cfg_malformed()
-        env.effect_defs.insert(blood.Ordinal.of<OpId>(i), h.def())
+        let identity = blood.effect_identity(sigs, g.types, path, .Closed) ?? fail cfg_malformed()
+        env.effect_defs.insert(blood.Ordinal.of<OpId>(i), identity.applied.def())
     }
 }
 

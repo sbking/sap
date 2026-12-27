@@ -137,7 +137,7 @@ priv fn sig_rebase_path_into(sigs: blood.Sigs, prefix: blood.SlotPath, path: blo
 pub fn sig_rebase_path(sigs: blood.Sigs, prefix: blood.SlotPath, path: blood.SlotPath, at: blood.Site) -> blood.SlotPath fails { blood.Unsupported } {
     let slots: Vec<u16> = []
     let forwarded = sig_rebase_path_into(sigs, prefix, path, Option<u64>.None, at, mut slots)?
-    blood.SlotPath { slots, forwarded }
+    blood.SlotPath { slots, forwarded, effect_args: path.effect_args.clone() }
 }
 
 priv fn sig_import_path_into(sigs: blood.Sigs, prefix: blood.SlotPath, paths: TyPathMap, slot: blood.SlotPath, self_row: Option<u64>, at: blood.Site, mut out: Vec<u16>) -> bool fails { blood.Unsupported } {

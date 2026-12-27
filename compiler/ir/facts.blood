@@ -195,10 +195,10 @@ pub struct FactsSig {
     /// Per-op `may_interrupt` for `SigNode.Impl` (in trait-op order) and `SigNode.Service`
     /// (in `defaults` order); empty when `!may_interrupt` or not an impl or service.
     op_may_interrupt: Vec<bool> = []
-    /// Definition digests, in `needs` order, of the control effects (`effect` / `multishot effect`) this
+    /// Applied identities, in `needs` order, of the control effects (`effect` / `multishot effect`) this
     /// body may perform without handling them: its `needs` row's control part. Each call into
     /// such a body is a suspend site.
-    control_effects: Vec<Hash> = []
+    control_effects: Vec<EffectIdentity> = []
 }
 
 /// One layer provider charged at a non-platform `provide` site for `Access`-time Law S1 verification.

@@ -75,7 +75,7 @@ test "member decode deduplicates sibling uses against external slots and preserv
     ]
     d.kind = blood.DefKind.Fn { func: blood.DefFn {
         type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 },
-        from_clause: std.meta.FromClause { rows: [] }, errors: [std.meta.Def { id: 0 }], services: [std.meta.Def { id: 1 }],
+        from_clause: std.meta.FromClause { rows: [] }, errors: [std.meta.Def { id: 0 }], services: blood.plain_needs([std.meta.Def { id: 1 }]),
         pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false,
     } }
     let bytes = encode(d)?

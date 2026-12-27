@@ -671,3 +671,25 @@ fn run<T>(move x: T) -> u64 needs { Pick } { let _ = choose(); read(x) }
 """)?
     assert generic.verdict == "multishot_non_cloneable_capture"
 }
+
+test "only the matching applied prompt discharges a generic call for multishot replay" {
+    let decl = """
+multishot effect Read<T> { fn read() -> T }
+fn get<T>() -> T needs { Read<T> } { Read<T>.read() }
+
+"""
+    let handled = handled_probe("""
+${decl}fn run(move f: File) -> u64 needs { Read<bool> } {
+    defer close(move f)
+    handle { get<u64>() } with Read<u64> { read() => 3 }
+}
+""")?
+    assert handled.verdict == "accepted"
+    let residual = handled_probe("""
+${decl}fn run(move f: File) -> u64 needs { Read<u64> } {
+    defer close(move f)
+    handle { get<u64>() } with Read<bool> { read() => true }
+}
+""")?
+    assert residual.verdict == "multishot_linear_consumed"
+}

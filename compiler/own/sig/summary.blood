@@ -961,7 +961,7 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
             origins[e].push(paths)
         }
     }
-    let control_effects = sg_control_effects(env, g.header.needs)
+    let control_effects = sg_control_effects(env, g.types, g.header.needs, .Open)
     // A handler decides what each perform returns.
     if control_effects.len() != 0 { deterministic = false }
     let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects }
@@ -969,15 +969,15 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
     out
 }
 
-/// The distinct definition digests of the control effects in `needs`, in `needs` (slot) order.
-priv fn sg_control_effects(env: blood.Sigs, needs: Vec<blood.SlotPath>, owner: u32 = std.u32.MAX) -> Vec<blood.Hash> {
-    let out: Vec<blood.Hash> = []
+/// Distinct applications in row order, with type parameters interpreted in the caller's scope.
+priv fn sg_control_effects(env: blood.Sigs, types: blood.Types, needs: Vec<blood.SlotPath>, scope: blood.EffectScope, owner: u32 = std.u32.MAX) -> Vec<blood.EffectIdentity> {
+    let out: Vec<blood.EffectIdentity> = []
     for path in needs {
         let .Some(row) = blood.row_from(env, owner, path) else { continue }
         if row.to_u64() >= env.defs.len() { continue }
         let .Service { mode } = env.sig_view(row.to_u64()).node else { continue }
         if !mode.is_control() { continue }
-        let h = env.defs[row.to_u64()]
+        let h = blood.effect_identity(env, types, path, scope, owner) ?? continue
         if !out.contains(h) { out.push(h) }
     }
     out

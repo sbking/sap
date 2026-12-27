@@ -183,3 +183,79 @@ pub fn Hash.of_def(d: compiler.DefHash) -> Hash {
 pub fn Hash.def(h: Hash) -> compiler.DefHash {
     compiler.DefHash { a: h.a, b: h.b, c: h.c, d: h.d }
 }
+
+/// Prompt matching uses the full application. The declaration still owns the shot mode.
+@derive(Eq, Copy, bind.Pack)
+pub struct EffectIdentity { pub declaration: Hash, pub applied: Hash }
+
+/// Ownership sees open bodies and their calls. Runtime lowering requires a closed application.
+pub enum EffectScope { Open, Apply(Vec<Hash>), Closed }
+
+priv fn effect_def(env: Sigs, owner: u32, path: SlotPath) -> Option<Hash> {
+    if owner == std.u32.MAX { return def_at(env, path) }
+    let row = row_from(env, owner, path) ?? return .None
+    if row.to_u64() < env.defs.len() { .Some(env.defs[row.to_u64()]) } else { .None }
+}
+
+/// Hash structural children bottom-up so sharing, arena numbering, and the route to a nominal
+/// definition do not affect identity. A caller's type digest substitutes directly for a parameter.
+priv fn effect_type(env: Sigs, owner: u32, types: Types, id: TyId, scope: EffectScope) -> Option<Hash> {
+    let tree = detach_ty(types, id)
+    let done: Vec<Hash> = []
+    for node in tree.types.nodes {
+        if node is .Infer { return .None }
+        if node is .Param { index } {
+            match scope {
+                .Closed => return .None
+                .Apply(args) => {
+                    if index.to_u64() >= args.len() { return .None }
+                    done.push(args[index.to_u64()])
+                    continue
+                }
+                .Open => ()
+            }
+        }
+        let kids = ty_children(node)
+        let bytes = std.buf.new<u8>()
+        let nominal: Option<Hash> = .None
+        let shape = match node {
+            .Named { slot } => {
+                nominal = .Some(effect_def(env, owner, slot) ?? return .None)
+                TyNode.Named { slot: SlotPath { slots: [] }, args: [] }
+            }
+            .Variant { slot, variant } => {
+                nominal = .Some(effect_def(env, owner, slot) ?? return .None)
+                TyNode.Variant { slot: SlotPath { slots: [] }, variant }
+            }
+            _ => ty_with_children(node, Vec.filled(kids.len(), TY_ZERO))
+        }
+        bind.Pack.pack(shape, mut bytes)
+        bind.Pack.pack(nominal, mut bytes)
+        for kid in kids {
+            let at = Ordinal.index(kid)
+            if at >= done.len() { return .None }
+            bind.Pack.pack(done[at], mut bytes)
+        }
+        done.push(digest("blood.effect-type.v1", bytes.view_of()))
+    }
+    let root = Ordinal.index(tree.root)
+    if root < done.len() { .Some(done[root]) } else { .None }
+}
+
+/// Type arguments of a generic call, in the caller's frame.
+pub fn effect_scope(env: Sigs, types: Types, args: Vec<TyId>) -> Option<EffectScope> {
+    let hashes: Vec<Hash> = []
+    for arg in args { hashes.push(effect_type(env, std.u32.MAX, types, arg, .Open) ?? return .None) }
+    .Some(.Apply(hashes))
+}
+
+/// The same identity crosses ownership summaries, lifted closures and BIR's four-word prompt key.
+pub fn effect_identity(env: Sigs, types: Types, path: SlotPath, scope: EffectScope, owner: u32 = std.u32.MAX) -> Option<EffectIdentity> {
+    let declaration = effect_def(env, owner, path) ?? return .None
+    if path.effect_args.is_empty() { return .Some(EffectIdentity { declaration, applied: declaration }) }
+    let args: Vec<Hash> = []
+    for id in path.effect_args { args.push(effect_type(env, owner, types, id, scope) ?? return .None) }
+    let bytes = std.buf.new<u8>()
+    bind.Pack.pack(args, mut bytes)
+    .Some(EffectIdentity { declaration, applied: derived_def_hash(declaration, "control-effect.v1", bytes.view_of()) })
+}

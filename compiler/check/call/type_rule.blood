@@ -10,10 +10,11 @@ namespace blood.check;
 /// rigid parameter only under its own std.Clone or std.Copy bound. LinearArgument: the argument
 /// of a `<linear T>` parameter, whose body consumes each `T` and never drops one: anything but a
 /// mut reference. Discardable: a type meeting std.Discard, one a scope may drop: no linear part.
+/// EffectResult: like NoReferences for stored values, with generic parameters checked on application.
 /// NoInteriorMut: a type with no reachable `@interior_mut` struct (including through buffers,
 /// arrays, slices, views, and mutable references), used to keep `const` storage read-only.
 @derive(Copy)
-pub enum CallTypeRule { PlainBits, Bits, NoReferences, CopiedArgument, Cloneable, LinearArgument, Discardable, NoInteriorMut }
+pub enum CallTypeRule { PlainBits, Bits, NoReferences, EffectResult, CopiedArgument, Cloneable, LinearArgument, Discardable, NoInteriorMut }
 
 /// Whether `rule` admits only values copied as one load (no heap owner, no reference).
 pub fn call_rule_bitwise(rule: CallTypeRule) -> bool { rule is .PlainBits | .Bits }
@@ -124,7 +125,7 @@ priv fn blocker_decl(env: Env, bc: BlockerContext, ownership: blood.DeclOwnershi
     // names no reference, so std.Storable (NoReferences) admits it while every rule that may drop
     // it still refuses. A box verb takes such a value only through <T: std.Storable + ?Discard>
     // and hands it back with box_into_inner.
-    if ownership.is_linear() && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is CallTypeRule.NoReferences) && !(bc.rule is CallTypeRule.NoInteriorMut) { Option.Some(CopyBlocker.Linear) }
+    if ownership.is_linear() && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is .NoReferences | .EffectResult) && !(bc.rule is CallTypeRule.NoInteriorMut) { Option.Some(CopyBlocker.Linear) }
     else if interior_mut && (bc.rule is CallTypeRule.Cloneable || bc.rule is CallTypeRule.NoInteriorMut || call_rule_bitwise(bc.rule)) { Option.Some(CopyBlocker.InteriorMut) }
     else if call_rule_bitwise(bc.rule) && !(ownership is blood.DeclOwnership.Copy) { Option.Some(CopyBlocker.Affine) }
     else { Option.None }
@@ -135,7 +136,7 @@ priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig
     // reference, linear child or open argument) are never installed as shells.
     if bc.frames[fi].row is .Some(row) && env.sigs.shell(row.to_u64()) is .Some(facts) {
         if bc.active.len() + facts.height().to_u64() > 128 { fail gap(bc.at, blood.Feature.Ownership) }
-        if facts.has(blood.SHELL_LINEAR) && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is CallTypeRule.NoReferences) && !(bc.rule is CallTypeRule.NoInteriorMut) {
+        if facts.has(blood.SHELL_LINEAR) && !(bc.rule is CallTypeRule.LinearArgument) && !(bc.rule is .NoReferences | .EffectResult) && !(bc.rule is CallTypeRule.NoInteriorMut) {
             return Option.Some(CopyBlocker.Linear)
         }
         let shell_im = facts.has(blood.SHELL_INLINE_CELL) || (facts.packet & 3u8) == 2u8 || (facts.has(blood.SHELL_NOT_CLONE) && !facts.has(blood.SHELL_LINEAR))
@@ -148,7 +149,7 @@ priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig
     match sig.node {
         blood.SigNode.Struct { origin, fields, ownership, interior_mut, .. } => match blocker_decl(env, bc, ownership, interior_mut) {
             Option.Some(value) => Option.Some(value)
-            Option.None => if bc.rule is CallTypeRule.NoReferences && blood.own.is_scope_ref_origin(origin) {
+            Option.None => if (bc.rule is .NoReferences | .EffectResult) && blood.own.is_scope_ref_origin(origin) {
                 Option.Some(CopyBlocker.Reference)
             } else {
                 blocker_fields(env, mut s, mut bc, fi, fields, "")?
@@ -331,7 +332,7 @@ priv fn blocker_walk(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, t:
             blood.TyNode.Str => return if bitwise { Option.Some(CopyBlocker.Owner) } else { Option.None }
             .Fn => return if bc.rule is .NoReferences { .Some(.Closure) } else { .None }
             blood.TyNode.View { elem } | blood.TyNode.Slice { elem } => match bc.rule {
-                CallTypeRule.PlainBits | CallTypeRule.NoReferences => return Option.Some(CopyBlocker.Reference)
+                CallTypeRule.PlainBits | CallTypeRule.NoReferences | CallTypeRule.EffectResult => return Option.Some(CopyBlocker.Reference)
                 CallTypeRule.Discardable => return Option.None
                 .Bits | .Cloneable | .CopiedArgument | .LinearArgument => { forbid_elem = .Some(elem) }
                 CallTypeRule.NoInteriorMut => ()
@@ -342,7 +343,7 @@ priv fn blocker_walk(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, t:
                 _ => return Option.Some(CopyBlocker.Reference)
             }
             blood.TyNode.Closure if bc.rule is CallTypeRule.Discardable || bc.rule is CallTypeRule.NoInteriorMut => return Option.None
-            blood.TyNode.Closure if bc.rule is CallTypeRule.NoReferences => return .Some(CopyBlocker.Closure)
+            blood.TyNode.Closure if bc.rule is .NoReferences | .EffectResult => return .Some(CopyBlocker.Closure)
             blood.TyNode.Closure if !bitwise => fail gap(bc.at, blood.Feature.Closure)
             _ => ()
         }
@@ -381,7 +382,7 @@ priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u6
         // `Strict` both meet std.Copy and std.Clone (the copy keeps what the original borrows,
         // `flow_use`). Neither is ever plain bits a table may hold.
         blood.TyNode.View { elem } | blood.TyNode.Slice { elem } => match bc.rule {
-            CallTypeRule.PlainBits | CallTypeRule.NoReferences => Option.Some(CopyBlocker.Reference)
+            CallTypeRule.PlainBits | CallTypeRule.NoReferences | CallTypeRule.EffectResult => Option.Some(CopyBlocker.Reference)
             CallTypeRule.NoInteriorMut => match blocker_walk(env, mut s, mut bc, fi, below(t, elem, bc.at)?)? {
                 Option.Some(inner) => Option.Some(CopyBlocker.Element { inner })
                 Option.None => Option.None
@@ -399,7 +400,7 @@ priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u6
             _ => Option.Some(CopyBlocker.Reference)
         }
         blood.TyNode.Closure if bc.rule is CallTypeRule.Discardable || bc.rule is CallTypeRule.NoInteriorMut => Option.None
-        blood.TyNode.Closure if bc.rule is CallTypeRule.NoReferences => Option.Some(CopyBlocker.Closure)
+        blood.TyNode.Closure if bc.rule is .NoReferences | .EffectResult => Option.Some(CopyBlocker.Closure)
         blood.TyNode.Closure if !bitwise => fail gap(bc.at, blood.Feature.Closure)
         blood.TyNode.Param { index } => if fi == 0 {
             match bc.rule {
@@ -407,7 +408,7 @@ priv fn blocker_walk_node(env: Env, mut s: State, mut bc: BlockerContext, fi: u6
                 .Bits => if call_param_copy(env, index, bc.at)? { .None } else { .Some(.NotBits) }
                 CallTypeRule.NoReferences => if call_param_marker(env, index, blood.MarkerTrait.Storable, bc.at)? { Option.None } else { Option.Some(CopyBlocker.NotStorable) }
                 CallTypeRule.CopiedArgument | CallTypeRule.Discardable => if call_param_discardable(env, index, bc.at)? { Option.None } else { Option.Some(CopyBlocker.MaybeLinear) }
-                CallTypeRule.LinearArgument | CallTypeRule.NoInteriorMut => Option.None
+                CallTypeRule.LinearArgument | CallTypeRule.NoInteriorMut | CallTypeRule.EffectResult => Option.None
                 CallTypeRule.Cloneable => if call_param_cloneable(env, index, bc.at)? { Option.None } else { Option.Some(CopyBlocker.Unbounded) }
             }
         } else {

@@ -1046,7 +1046,7 @@ pub fn fn_call_finish(env: Env, mut s: State, r: Request, t: Target, inf: Infer,
     } else {
         infer_finish(env, mut s, t.sig, t.path, inf, ret, expected_wire, at)?
     }
-    let w: NeedsWiring = if intrinsic is Option.None && needs.len() != 0 { call_needs(env, mut s, r, t, needs)? } else { NeedsWiring {} }
+    let w: NeedsWiring = if intrinsic is Option.None && needs.len() != 0 { call_needs(env, mut s, r, t, needs, sub)? } else { NeedsWiring {} }
     call_materialize(env, mut s, r.expr, t, sub, checked, ret, raised, intrinsic, wiring_of(r, ImplNeed.All), at, move w)?
 }
 

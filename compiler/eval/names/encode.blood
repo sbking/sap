@@ -257,7 +257,7 @@ priv fn encode_definition(d: blood.Def, rest: [u8], mut w: NamesEncoder) fails {
             w.scope_len = w.scope_len + 1
             encode_expr(d, rule, rest, mut w, false)?
         }
-        blood.DefKind.Service { ops, .. } => encode_sigs(d, rest, mut w, ops)?
+        blood.DefKind.Service { ops, type_params, .. } => { encode_type_params(d, rest, mut w, type_params)?; encode_sigs(d, rest, mut w, ops)? }
         blood.DefKind.Trait { type_params, ops, .. } => { encode_type_params(d, rest, mut w, type_params)?; encode_sigs(d, rest, mut w, ops)? }
         blood.DefKind.Impl { type_params, ops, .. } => { encode_type_params(d, rest, mut w, type_params)?; encode_ops(d, ops, rest, mut w)? }
         blood.DefKind.Layer { params, steps, services, ops, fails, .. } => {
@@ -327,7 +327,7 @@ priv fn encode_function(d: blood.Def, f: blood.DefFn, rest: [u8], mut w: NamesEn
     encode_type_params(d, rest, mut w, f.type_params)?
     encode_params(mut w, f.params.len())?
     encode_refs(d, f.errors, rest, mut w)?
-    encode_refs(d, f.services, rest, mut w)?
+    encode_refs(d, blood.need_refs(f.services), rest, mut w)?
     for pre in f.pre { names_charge(mut w.visits)?; encode_expr(d, pre, rest, mut w, false)? }
     let post_base = w.scope_len
     for post in f.post {

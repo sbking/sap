@@ -191,9 +191,9 @@ priv fn sg_spliced_closure_sig_in(outer: blood.cfg.Cfg, cl: blood.cfg.CfgClosure
 /// provided by an enclosing handler. Publish the actual residual set.
 /// An outer multi-shot effect can replay the *clause* only if reachable
 /// after a handled perform, including within the same suspending call.
-priv fn closure_effects(body: blood.cfg.Cfg, env: blood.Sigs, co: CalleeOracle, rpo: RpoCfg, prompt: Option<blood.Hash>, mut out: blood.FactsSig) -> bool {
+priv fn closure_effects(body: blood.cfg.Cfg, env: blood.Sigs, co: CalleeOracle, rpo: RpoCfg, prompt: Option<blood.EffectIdentity>, mut out: blood.FactsSig) -> bool {
     if out.control_effects.len() == 0 && !body.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return false }
-    let reached: Vec<blood.Hash> = []
+    let reached: Vec<blood.EffectIdentity> = []
     let handled: Vec<u64> = []
     let nb = body.blocks.rows.len()
     let multi: Vec<u64> = if prompt.is_some() { Vec.filled(nb, 0u64) } else { [] }
@@ -217,7 +217,7 @@ priv fn closure_effects(body: blood.cfg.Cfg, env: blood.Sigs, co: CalleeOracle, 
     handled.any({ bi => entry[bi] != 0 })
 }
 
-priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, target_os_mask: u8, spliced_captures: u32, prompt: Option<blood.Hash>) -> (blood.FactsSig, bool) fails { blood.Unsupported } {
+priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, target_os_mask: u8, spliced_captures: u32, prompt: Option<blood.EffectIdentity>) -> (blood.FactsSig, bool) fails { blood.Unsupported } {
     let type_memo = type_memo_new()
     let d = build_body_domains_with_memo(body, env, slot_sigs, [], mut type_memo)?
     let cl_seen: Vec<u8> = []

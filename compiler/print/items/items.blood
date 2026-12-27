@@ -232,7 +232,7 @@ priv fn print_item_with(d: blood.Def, p: blood.Presentation, mut o: Out) fails {
                 }
             }; member_close(mut o) }
         },
-        blood.DefKind.Service { ops, shareable, default_layer, attrs, mode, .. } => {
+        blood.DefKind.Service { ops, shareable, default_layer, attrs, mode, type_params, .. } => {
             let is_extern = ops.len() > 0 && ops[0].symbol is Option.Some
             let shared_mask: u8 = if is_extern { service_shared_target_mask(ops) } else { 255u8 }
             if shared_mask != 255u8 { target_mask_attr(mut o, shared_mask, true)? }
@@ -244,8 +244,9 @@ priv fn print_item_with(d: blood.Def, p: blood.Presentation, mut o: Out) fails {
                 blood.ServiceMode.OneShot => put(mut o, "${context_text(blood.ContextWord.Effect)} $name")
                 blood.ServiceMode.MultiShot => put(mut o, "${context_text(blood.ContextWord.Multishot)} ${context_text(blood.ContextWord.Effect)} $name")
             }
+            item_generics(d, p, type_params, 0, mut o)?
             if default_layer is Option.Some(value) { put(mut o, " ${context_text(blood.ContextWord.Default)} "); put(mut o, ref_name(d, p, value)?) }
-            item_sigs(d, p, ops, 0, shared_mask, mut o)?
+            item_sigs(d, p, ops, type_params.len(), shared_mask, mut o)?
         },
         blood.DefKind.Trait { type_params, ops, deriver_fn, attrs, uses, outputs, forward_derives, attr_owner, expand_derives, .. } => {
             if deriver_fn is Option.Some(value) {
@@ -551,7 +552,16 @@ priv fn item_fn(d: blood.Def, p: blood.Presentation, name: str, f: blood.DefFn, 
     let ret_has_tail = from_starts_braced(f.from_clause) || (!has_from && f.services.len() == 0 && has_fails)
     item_params(d, p, f.params, param_base, level_base, Option.None, mut o)?; item_return(d, p, f.ret, ret_has_tail, mut o)?
     print_from(p, f.from_clause, param_base, level_base, f.params.len(), mut o)?
-    item_wiring(d, p, blood.ContextWord.Needs, f.services, mut o)?; item_fails(d, p, f, mut o)?
+    if f.services.len() != 0 {
+        put(mut o, " ${context_text(blood.ContextWord.Needs)} ${punct_text(blood.Punct.LBrace)} ")
+        for i in 0..f.services.len() {
+            item_comma(i, mut o)
+            put(mut o, ref_name(d, p, f.services[i].target)?)
+            item_args(d, p, f.services[i].args, mut o)?
+        }
+        put(mut o, " ${punct_text(blood.Punct.RBrace)}")
+    }
+    item_fails(d, p, f, mut o)?
     let intrinsic = f.intrinsic
     if intrinsic is Option.Some(value) && !blood.codec.intrinsic_name_ok(value) { fail print_gap(blood.Construct.IntrinsicBody, blood.Site.Expr { id: f.body.id.to_u32() }) }
     if f.pre.len()+f.post.len() > 0 {

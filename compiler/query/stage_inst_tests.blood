@@ -887,7 +887,7 @@ priv fn patch_impl_need_edit(mut edits: Vec<blood_core.EditOp>, impl_label: str,
     let blood.DefKind.Impl { type_params, target, args, self_type, ops, derive_site } = d.kind else { fail std.NotFound {} }
     let new_ops = ops.clone()
     let op0 = new_ops[0].clone()
-    op0.func.services.push(dummy_ref)
+    op0.func.services.push(blood.TypeBound { target: dummy_ref, args: [] })
     new_ops[0] = op0
     d.kind = blood.DefKind.Impl { type_params: type_params.clone(), target, args: args.clone(), self_type, ops: new_ops, derive_site: derive_site.clone() }
     let sealed = blood.ingest.seal_bound_draft(blood.Draft { def: d, open: draft.open, dots: draft.dots })?

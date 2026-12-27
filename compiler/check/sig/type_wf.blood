@@ -9,7 +9,11 @@ pub fn sig_wf_roots(d: blood.Def, deps: blood.Sigs, node: blood.SigNode, generic
         if g.default is Option.Some(dty) { roots.push(dty) }
     }
     match node {
-        blood.SigNode.Fn { params, ret } => { for p in params { roots.push(p.ty) }; roots.push(ret) }
+        blood.SigNode.Fn { params, ret, needs } => {
+            for p in params { roots.push(p.ty) }
+            roots.push(ret)
+            for n in needs { roots.append_copy(n.effect_args) }
+        }
         blood.SigNode.Test { params } => for p in params { roots.push(p.ty) }
         blood.SigNode.Layer { params, self_ty } => {
             for p in params { roots.push(p.ty) }

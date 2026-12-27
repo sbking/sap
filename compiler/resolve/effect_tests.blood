@@ -60,3 +60,19 @@ test "resume is a plain name outside a handler clause and a local shadows it ins
         assert !d.slots.any({ s => s.target == spec_hash(2) })
     }
 }
+
+test "applied effect declarations, needs, performs and prompts survive the definition codec" {
+    let names = spec_names(["t.Choice", "std.Copy", "std.effect.resume", "std.effect.Resume", "std.effect.MultiResume"])
+    let decl = spec_resolve("namespace t; multishot effect Choice<T: std.Copy> { fn pick(xs: [T]) -> T }", names)?
+    let wire = blood.codec.encode(decl.def)?
+    let back = blood.codec.decode(wire.view_of())?
+    assert back.kind is .Service { mode: .MultiShot, type_params } && type_params.len() == 1 && type_params[0].bounds.len() == 1
+    assert blood.codec.encode(back)? == wire
+    let body = spec_resolve("namespace t; fn run<T>(xs: [T]) -> T needs { Choice<T>, Choice<bool> } { handle { Choice<T>.pick(xs) } with Choice<u64> { pick(v) => v[0] } }", names)?
+    let bytes = blood.codec.encode(body.def)?
+    let decoded = blood.codec.decode(bytes.view_of())?
+    assert decoded.kind is .Fn { func } && func.services.len() == 2 && func.services.all({ n => n.args.len() == 1 })
+    assert decoded.exprs.any({ e => e is .Handle { type_args } && type_args.len() == 1 })
+    assert decoded.exprs.any({ e => e is .Call { type_args } && type_args.len() == 1 })
+    assert blood.codec.encode(decoded)? == bytes
+}

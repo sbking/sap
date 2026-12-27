@@ -488,10 +488,12 @@ test "needs expands SigNode.Bundle across services, member layers, nested bundle
     assert from_top.len() == 3
     let with_direct = sn_needs(d, sigs, [std.meta.Def { id: 0 }, std.meta.Def { id: 1 }])?
     assert with_direct.len() == 3 && with_direct.any(|p| p == blood.SlotPath { slots: [1] })
-    let fn_top = blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: [std.meta.Def { id: 0 }], pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: false }
-    let fn_other = blood.DefFn { services: [std.meta.Def { id: 2 }], ..fn_top.clone() }
+    let fn_top = blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: blood.plain_needs([std.meta.Def { id: 0 }]), pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: false }
+    let fn_other = blood.DefFn { services: blood.plain_needs([std.meta.Def { id: 2 }]), ..fn_top.clone() }
     let ops: Vec<blood.DefOp> = [blood.DefOp { name: "a", func: fn_top }, blood.DefOp { name: "b", func: fn_other }]
-    let op_needs = sn_impl_needs(d, sigs, ops, [0u32, 1u32], 2u64)?
+    let types = blood.Types { nodes: [] }
+    let ix = type_interner_new()
+    let op_needs = sn_impl_needs(d, sigs, ops, [0u32, 1u32], 2u64, mut types, mut ix)?
     assert op_needs.len() == 2 && op_needs[0].needs == op_needs[1].needs
     assert blood.impl_needs_union(op_needs).len() == 3
 }
@@ -514,16 +516,18 @@ test "sn_impl_needs_for and sig_single propagate impl_needs_union to inherited t
         [fx_slot(1), fx_slot(2), fx_slot(3)],
         [blood.DefRef.External { slot: 0 }, blood.DefRef.External { slot: 1 }, blood.DefRef.External { slot: 2 }],
     )
-    let fn_a = blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: [std.meta.Def { id: 0 }], pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: true }
-    let fn_b = blood.DefFn { services: [std.meta.Def { id: 1 }], always_inline: false, ..fn_a.clone() }
+    let fn_a = blood.DefFn { type_params: [], budget: Option.None, todo: Option.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: blood.plain_needs([std.meta.Def { id: 0 }]), pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: true }
+    let fn_b = blood.DefFn { services: blood.plain_needs([std.meta.Def { id: 1 }]), always_inline: false, ..fn_a.clone() }
     let fn_pure = blood.DefFn { services: [], always_inline: false, ..fn_a.clone() }
 
     // non_empty == 1: single written op with needs propagates to inherited slot 0, leaving pure slot 2 empty.
-    let one = sn_impl_needs(d, sigs, [blood.DefOp { name: "r1", func: fn_a.clone() }, blood.DefOp { name: "r2", func: fn_pure }], [1u32, 2u32], 3u64)?
+    let types = blood.Types { nodes: [] }
+    let ix = type_interner_new()
+    let one = sn_impl_needs(d, sigs, [blood.DefOp { name: "r1", func: fn_a.clone() }, blood.DefOp { name: "r2", func: fn_pure }], [1u32, 2u32], 3u64, mut types, mut ix)?
     assert one.len() == 3 && one[0].needs == [blood.SlotPath { slots: [0] }] && one[1].needs == [blood.SlotPath { slots: [0] }] && one[2].needs.len() == 0
 
     // non_empty > 1: inherited slot 0 receives the union of both written ops' needs.
-    let two = sn_impl_needs(d, sigs, [blood.DefOp { name: "r1", func: fn_a.clone() }, blood.DefOp { name: "r2", func: fn_b }], [1u32, 2u32], 3u64)?
+    let two = sn_impl_needs(d, sigs, [blood.DefOp { name: "r1", func: fn_a.clone() }, blood.DefOp { name: "r2", func: fn_b }], [1u32, 2u32], 3u64, mut types, mut ix)?
     assert two.len() == 3 && two[0].needs.len() == 2 && two[1].needs == [blood.SlotPath { slots: [0] }] && two[2].needs == [blood.SlotPath { slots: [1] }]
 
     // Full sig_single on partial impl with omitted default 0: op_needs and op_inline stay indexed by declared trait ordinal.
@@ -559,7 +563,7 @@ test "needs rejects bare Layer, bundle containing struct, and cyclic bundles" {
 
 priv fn sn_export_probe_def(svc_slot: u64) -> blood.Def {
     let h = fx_hash(99)
-    let func = blood.DefFn { type_params: [], budget: Option<blood.DefBudget>.None, todo: Option<str>.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: [std.meta.Def { id: svc_slot }], pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: false, export_name: Option.Some("exp_probe"), intrinsic: Option<str>.None }
+    let func = blood.DefFn { type_params: [], budget: Option<blood.DefBudget>.None, todo: Option<str>.None, params: [], ret: std.meta.Ty { id: 0 }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: blood.plain_needs([std.meta.Def { id: svc_slot }]), pre: [], post: [], body: fx_e(0), overflow: std.meta.OverflowMode.Default, always_inline: false, export_name: Option.Some("exp_probe"), intrinsic: Option<str>.None }
     blood.Def { stem: h, iface_stem: h, kind: blood.DefKind.Fn { func }, group: Option.None, slots: [fx_slot(21), fx_slot(22), fx_slot(23), fx_slot(24)], refs: [blood.DefRef.External { slot: 0 }, blood.DefRef.External { slot: 1 }, blood.DefRef.External { slot: 2 }, blood.DefRef.External { slot: 3 }], types: [std.meta.TyNode.Unit], exprs: [std.meta.ExprNode.Unit], pats: [] }
 }
 

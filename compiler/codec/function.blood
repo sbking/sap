@@ -61,6 +61,50 @@ pub fn intrinsic_name_ok(name: str) -> bool {
     true
 }
 
+/// Applied rows sort by the whole application. Ordinary rows retain the compact reference set.
+priv const APPLIED_NEEDS: u64 = 4294967295
+
+priv fn read_needs(bs: [u8], mut r: Reader, mut d: blood.Def) -> Vec<blood.TypeBound> fails { Malformed, Unsupported } {
+    if !peek_marker(bs, mut r, APPLIED_NEEDS)? { return blood.plain_needs(read_ref_set(bs, mut r, mut d)?) }
+    let n = nominal_count(bs, mut r, FLOOR_TYPE_BOUND)?
+    let out: Vec<blood.TypeBound> = []
+    let seen: Set<Vec<u8>> = []
+    let prev = r.at
+    let applied = false
+    for i in 0..n {
+        let start = r.at
+        let target = read_not_self(bs, mut r, mut d)?
+        let args = read_type_list(bs, mut r, mut d)?
+        applied = applied || !args.is_empty()
+        if r.order is OrderCheck.Strict {
+            if i != 0 && !(std.slice.cmp(bs[prev..start], bs[start..r.at]) is .Less) { fail Malformed { at: start } }
+        } else {
+            let key: Vec<u8> = []
+            put_not_self(d, target, mut key)?
+            put_type_list(d, r.type_params, args, mut key)?
+            if !seen.insert(key) { fail Malformed { at: start } }
+        }
+        out.push(blood.TypeBound { target, args })
+        prev = start
+    }
+    if !applied { fail Malformed { at: prev } }
+    out
+}
+
+priv fn put_needs(d: blood.Def, needs: Vec<blood.TypeBound>, count: u64, mut out: Vec<u8>) fails { Malformed, Unsupported } {
+    if !needs.any({ n => !n.args.is_empty() }) { put_ref_set(d, blood.need_refs(needs), mut out)?; return }
+    put_le(mut out, APPLIED_NEEDS, 4)
+    nominal_put_count(mut out, needs.len())?
+    let keys: Vec<Vec<u8>> = []
+    for n in needs {
+        let key: Vec<u8> = []
+        put_not_self(d, n.target, mut key)?
+        put_type_list(d, count, n.args, mut key)?
+        keys.push(key)
+    }
+    for i in sorted_unique_order(keys, out.len())? { out.append_copy(keys[i]) }
+}
+
 @derive(Copy)
 pub enum FnSite { Item, Member { start: u64 } }
 
@@ -77,7 +121,7 @@ pub fn read_fn_at(bs: [u8], mut r: Reader, mut d: blood.Def, mut iface: Vec<u8>,
     let ret = read_type(bs, mut r, mut d)?
     let from_clause = read_from_clause(bs, mut r, n)?
     let errors = read_ref_set(bs, mut r, mut d)?
-    let services = read_ref_set(bs, mut r, mut d)?
+    let services = read_needs(bs, mut r, mut d)?
     let base = r.locals
     r.params = if base == 0 { n } else { 0 }
     r.locals = base + n
@@ -162,7 +206,7 @@ pub fn put_fn_at(d: blood.Def, f: blood.DefFn, mut out: Vec<u8>, base: u64) fail
     put_type_with(d, type_param_count, f.ret, mut out)?
     put_from_clause(f.from_clause, f.params.len(), mut out)?
     put_ref_set(d, f.errors, mut out)?
-    put_ref_set(d, f.services, mut out)?
+    put_needs(d, f.services, type_param_count, mut out)?
     let n = f.params.len()
     let p: u64 = if base == 0 { n } else { 0 }
     nominal_put_count(mut out, f.pre.len())?

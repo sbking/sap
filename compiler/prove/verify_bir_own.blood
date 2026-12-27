@@ -1562,6 +1562,9 @@ priv enum ReferentRole {
 /// - `Place` (8): ordinary read, `Lend`, slice, or forwarded call-argument borrow.
 @derive(Copy, std.Eq)
 priv enum LoanKind {
+    /// A borrow delivered by the handler's event parameter. It may be read in the
+    /// clause, but must not escape the handler through a result or mut argument.
+    Event,
     Referent { role: ReferentRole },
     Capture { exclusive: bool, forwarded: bool },
     StackPlace { forwarded: bool },
@@ -1781,6 +1784,7 @@ priv fn loan_kind_is_storage(kind: LoanKind) -> bool {
 @inline
 priv fn loan_kind_as_call(kind: LoanKind) -> LoanKind {
     match kind {
+        .Event => .Event
         .Referent { .. } => .Referent { role: .Forwarded }
         .Capture { exclusive, .. } => .Capture { exclusive, forwarded: true }
         .StackPlace { .. } => .StackPlace { forwarded: true }
@@ -2896,6 +2900,7 @@ priv fn own_check_return_word(m: compiler.BirModule, f: compiler.BirFunction, ow
         let sp = arena.specs[wi * 64 + tz]
         // A moved buffer can carry views into caller storage. Its entry loan follows those
         // views; a slice of the buffer itself carries a separate loan on the frame's storage.
+        if sp.kind is .Event { fail own_fail(f, bi, ni, OwnRule.BorrowedReturn) }
         if sp.kind is .Referent { .. } { continue }
         if !(loan_kind_is_call(sp.kind) && own_owned_param_lender(f, sp.lender))
             && ((loan_kind_is_storage(sp.kind) && own_frame_lender(m, f, own, sp.lender))
@@ -3083,6 +3088,19 @@ priv fn verify_bir_own_lenders(m: compiler.BirModule, f: compiler.BirFunction, c
                     _ => ()
                 }
                 match inst_cur.op {
+                    // A lifted handler receives the event before its captures. The suspension
+                    // check at the perform has excluded loans into the moving frame. Carry
+                    // the event loan through ordinary projection and call propagation.
+                    .HandlerEvent { dst, event, part: .Arg } if own_borrowing_reg(f, own, tb, dst)
+                        && !f.params.is_empty() && f.params[0].ty == own_reg_ty_at(f, event)
+                        && f.params[0].slot == 0 && own_cd_is_u64(m, f.params[0].ty)
+                        && own_cd_is_param0(f, cfg, event) => {
+                        let slot = f.params[0].slot
+                        own_slot_bound(f, bi, ii, slot, ns)?
+                        let sid = arena_intern(mut arena, own_slot_place(slot), .Event)
+                        let (lo, hi) = own_reg_range(lay, dst)
+                        for leaf in lo..hi { lt_set(mut rloans, leaf.to_u32(), sid) }
+                    }
                     compiler.BirOp.BufSlice { dst, place, writable, .. } => {
                         own_slot_bound(f, bi, ii, place.root, ns)?
                         let kind: LoanKind = .Place {

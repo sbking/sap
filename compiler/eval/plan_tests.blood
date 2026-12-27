@@ -727,7 +727,7 @@ test "generate_items lowers Item.Type and Item.Fn with cross-item effect propaga
     let wdef = items[2].done.written.def
     let blood.DefKind.Fn { func } = wdef.kind else { fail Gap { what: "expected fn" } }
     assert func.errors.len() == 1u64 && world_ref(wdef, wdef.stem, func.errors[0])? == fx.err_ty
-    assert func.services.len() == 1u64 && world_ref(wdef, wdef.stem, func.services[0])? == fx.svc_ty
+    assert func.services.len() == 1u64 && world_ref(wdef, wdef.stem, func.services[0].target)? == fx.svc_ty
     let std.meta.TyNode.Named { def: rref, .. } = wdef.types[func.ret.id] else { fail Gap { what: "expected named ret" } }
     assert world_ref(wdef, wdef.stem, rref)? == items[0].hash
 

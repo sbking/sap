@@ -10835,3 +10835,17 @@ test "verify_bir_own rejects frame-local borrows left in ParamInout slots at Ret
     assert vo_err(m, vo_b2960_fn(4, pa.clone(), ret.clone(), true, false, false)) is Option.Some(OwnRule.BorrowedReturn)
     assert vo_err(m, vo_b2960_fn(2, pv, ret, false, true, true)) is Option.None
 }
+
+test "a borrowed handler argument must come from the event and cannot escape the handler" {
+    let m = vt_operand_module()
+    let no = compiler.RcFlags { borrowed: false, needs_zero: false }
+    let io = compiler.InstOwnership { dead_uses: [], single_use_dead: [], unused_def: .None, changes: [] }
+    let param = compiler.BirSlot { id: 0, name: "event", ty: VT_U64, kind: .ParamValue }
+    let read = vo_load(0, vo_root(0))
+    let slice = vo_inst(.HandlerEvent { dst: 1, event: 0, part: .Arg { op: 0, index: 0 } }, .None)
+    let f = vo_fn([param], [VT_U64, VT_BYTES], [read, slice], 1, [no, no], [no], [.Init], [io, vo_dead(0)])
+    f.params = [compiler.BirParam { name: "event", slot: 0, ty: VT_U64, convention: .Read }]
+    assert vo_err(m, f) is .Some(.BorrowedReturn)
+    f.blocks[0].insts[0] = vo_inst(vt_zero(0, .U64), .None)
+    assert vo_err(m, f) is .Some(.BorrowWithoutLoan)
+}

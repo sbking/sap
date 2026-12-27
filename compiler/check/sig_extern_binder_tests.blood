@@ -56,7 +56,7 @@ test "foreign parameters allow borrowed strings and writable bytes without restr
 priv fn sig_exp_named(slot: u64) -> std.meta.TyNode { std.meta.TyNode.Named { def: std.meta.Def { id: slot }, args: [] } }
 priv fn sig_exp_def(n: u64, types: Vec<std.meta.TyNode>, params: Vec<blood.Param>, ret: u64, services: Vec<std.meta.Def>, exprs: Vec<std.meta.ExprNode>) -> blood.Def {
     let h = blood.Hash { a: 0, b: 0, c: 0, d: 0 }
-    let func = blood.DefFn { type_params: [], budget: Option<blood.DefBudget>.None, todo: Option<str>.None, params: params.clone(), ret: std.meta.Ty { id: ret }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: services.clone(), pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false, export_name: Option.Some("blood_test_exp"), intrinsic: Option<str>.None }
+    let func = blood.DefFn { type_params: [], budget: Option<blood.DefBudget>.None, todo: Option<str>.None, params: params.clone(), ret: std.meta.Ty { id: ret }, from_clause: std.meta.FromClause { rows: [] }, errors: [], services: blood.plain_needs(services), pre: [], post: [], body: std.meta.Expr { id: 0 }, overflow: std.meta.OverflowMode.Default, always_inline: false, export_name: Option.Some("blood_test_exp"), intrinsic: Option<str>.None }
     let slots: Vec<blood.Slot> = [blood.Slot { target: h, iface: true, body: false, calls: false } for i in 0..n]
     let refs: Vec<blood.DefRef> = [blood.DefRef.External { slot: i.to_u16() } for i in 0..n]
     blood.Def { stem: h, iface_stem: h, kind: blood.DefKind.Fn { func }, group: Option.None, slots: slots.clone(), refs: refs.clone(), types: types.clone(), exprs: exprs.clone(), pats: [] }

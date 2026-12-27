@@ -207,7 +207,7 @@ priv fn k2_std_select_roots_for_os(
         }
         if (func.target_mask & os_bit) == 0u8 { continue }
         if !is_rt && func.services.len() != 0u64 {
-            let takes = match k2_layer1_fn_takes_evidence(mut owner, full, member.targets, def.refs, func.services, name_by_id, mut ev_cache) {
+            let takes = match k2_layer1_fn_takes_evidence(mut owner, full, member.targets, def.refs, blood.need_refs(func.services), name_by_id, mut ev_cache) {
                 .Ok(v) => v
                 .Err(why) => return .Err(why)
             }

@@ -176,10 +176,15 @@ priv fn cfg_validate_in(g: Cfg, table: blood.Column<blood.ClosureId, CfgClosure>
             Op.Enter { arena } | Op.Leave { arena } => {
                 if blood.Ordinal.index(arena) >= n_blocks { fail cfg_malformed() }
             }
-            Op.EffectPerform { dst, args, conventions, .. } => {
+            Op.EffectPerform { dst, target, args, conventions } => {
+                for ty in target.effect.effect_args { if blood.Ordinal.index(ty) >= n_tys { fail cfg_malformed() } }
                 if blood.Ordinal.index(dst) >= n_temps || args.len() != conventions.len() || !cfg_args_in_bounds(args, n_temps, n_uses) { fail cfg_malformed() }
             }
-            Op.PromptPush { dst, handler: a, .. } | Op.ContAbort { dst, k: a } => {
+            Op.PromptPush { dst, effect, handler, .. } => {
+                for ty in effect.effect_args { if blood.Ordinal.index(ty) >= n_tys { fail cfg_malformed() } }
+                if blood.Ordinal.index(dst) >= n_temps || !cfg_args_in_bounds([handler], n_temps, n_uses) { fail cfg_malformed() }
+            }
+            Op.ContAbort { dst, k: a } => {
                 if blood.Ordinal.index(dst) >= n_temps || !cfg_args_in_bounds([a], n_temps, n_uses) { fail cfg_malformed() }
             }
             Op.ContResume { dst, k, value, .. } => {
@@ -271,6 +276,9 @@ pub fn Cfg.validate_bodyless(g: Cfg) fails { blood.Unsupported } {
 /// The header and the tables every body shares: param bounds, and every type a local, temp or
 /// piece of evidence names is a row, with evidence a DAG.
 priv fn cfg_validate_tables(g: Cfg) fails { blood.Unsupported } {
+    for need in g.header.needs {
+        for ty in need.effect_args { if !cfg_has_ty(g, ty) { fail cfg_malformed() } }
+    }
     if g.header.param_count.to_u64() > g.locals.rows.len() || !cfg_has_ty(g, g.header.ret) { fail cfg_malformed() }
     for loc in g.locals.rows { if !cfg_has_ty(g, loc.ty) { fail cfg_malformed() } }
     for t in g.temps.rows { if !cfg_has_ty(g, t) { fail cfg_malformed() } }

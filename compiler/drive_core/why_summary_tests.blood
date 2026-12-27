@@ -130,6 +130,11 @@ test "render_snippet_lines saturates huge after-context without u64 overflow" {
 pub fn Fault.unknown_intrinsic(stage: Stage, item: str, op: str) -> Fault { Fault { stage, item: item.clone(), why: blood.drive.Why.UnknownIntrinsic { op: op.clone() } } }
 pub fn Fault.cycle(stage: Stage, item: str) -> Fault { Fault { stage, item: item.clone(), why: blood.drive.Why.Cycle } }
 
+test "a missing control effect names the required application" {
+    let d = blood.Diag { code: .ServiceWiring, site: .Whole, args: [.Word("MapOp"), ws_num_ty(false, 64), ws_num_ty(true, 32)] }
+    assert ws_message(d).contains("needs { MapOp<u64, i32> }")
+}
+
 test "service_wiring cap-denial keeps its typed reason even when layer_op_rejected appends an op word" {
     let pres = blood.Presentation { name: "hex.main", docs: "", locals: [], slots: ["std.sys.Clock.Live"] }
     let refusal = blood.ServiceRefusal.PackageCaps { layer: "std.sys.Clock.Live", missing: blood.Cap.Clock.bit(), own: blood.Cap.Clock.bit(), is_test: false, external: false, test_caps: 0u32 }

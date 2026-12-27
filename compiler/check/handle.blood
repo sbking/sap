@@ -24,7 +24,36 @@ pub struct HandleFrame { pub residual: bool }
 @derive(Copy)
 pub enum HandleCont { Resume, Abort }
 
-pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
+/// A perform and its handler agree on the declaration's explicit arguments before either
+/// checks operands. Reuse ordinary annotations, bound evidence and nominal substitution.
+priv fn effect_application(env: Env, mut s: State, t: Target, written: Vec<std.meta.Ty>, at: blood.Site) -> Infer fails { blood.Rejected, blood.Unsupported } {
+    if written.len() != t.sig.generics.len() {
+        fail reject(at, .TypeArgument, [.Num(t.sig.generics.len()), .Num(written.len())])
+    }
+    let inf = infer_start(env, mut s, t.sig, written, .Closed, at)?
+    if !written.is_empty() {
+        let sub = infer_closed(inf, at)?
+        check_effect_args(env, mut s, t.sig, t.path, sub, at)?
+    }
+    inf
+}
+
+/// Recheck a generic row at each instantiation. A parameter can hide a borrowed result
+/// until a caller fixes it, even when the operation's written result is just `T`.
+priv fn check_effect_args(env: Env, mut s: State, sig: blood.Sig, path: blood.SlotPath, sub: Subst, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+    let .Service { ops, mode } = sig.node else { fail missing(at, .Malformed) }
+    if !mode.is_control() { fail reject(at, .TypeArgument, [.Num(0), .Num(subst_args(sub).len())]) }
+    call_copied_args(env, mut s, sig.generics, subst_args(sub), at)?
+    let _ = bound_evidence(env, mut s, sig, path, sub, at)?
+    for op in ops {
+        let result = import_inst(env, mut s, sig.types, path, op.ret, sub, at)?
+        if !call_type_ok(env, mut s, result, .EffectResult, at)? {
+            fail reject(at, .UnsupportedType, [.Word("effect operation `${op.name}` cannot return a borrowed value")])
+        }
+    }
+}
+
+pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, written: Vec<std.meta.Ty>, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     let t = target(env, effect, at)?
     let name = sig_name(env, t.path)
@@ -33,6 +62,13 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, con
     }
     if !mode.is_control() {
         fail reject(at, blood.Code.HandleNeedsEffect, [blood.DiagArg.Word { text: "`$name` is an ordinary `service`: hand it to callers with `provide { $name = L }`, or declare it `effect $name { ... }` to handle it" }])
+    }
+    let inf = effect_application(env, mut s, t, written, at)?
+    t.path.effect_args = subst_args(infer_closed(inf, at)?)
+    for arg in t.path.effect_args {
+        if !sig_ty_is_closed(s.b.g.types, arg, false) {
+            fail reject(at, .UnsupportedType, [.Word("handle `$name` with concrete type arguments")])
+        }
     }
     let seen: Vec<bool> = Vec.filled(ops.len(), false)
     let arm_of: Vec<u64> = Vec.filled(ops.len(), 0u64)
@@ -77,7 +113,7 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, con
     let u64_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 64 }, at)?
     // What the frame may still perform once `E` is handled here: the body suspends for an outer
     // handler only through an effect other than `E`, a clause through any of them.
-    let ambient = handle_ambient(env, r, at)?
+    let ambient = handle_ambient(env, s, r, at)?
     let residual = for e in ambient { if !same_path(env, e, t.path, at)? { break true } } else { false }
     let expected = Mode.closed(mut s, r.ctx.elab)?
     let (body_l, a_ty) = handle_body(env, mut s, r, t.path, body, if ret is Option.None { expected } else { Option.None })?
@@ -108,10 +144,10 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, con
 
 /// The control effects in reach of this frame: the body's own `needs` and the effects the
 /// `handle`s around it discharge (their bodies' `Provided` rows).
-priv fn handle_ambient(env: Env, r: Request, at: blood.Site) -> Vec<blood.SlotPath> fails { blood.Unsupported } {
+priv fn handle_ambient(env: Env, s: State, r: Request, at: blood.Site) -> Vec<blood.SlotPath> fails { blood.Unsupported } {
     let out: Vec<blood.SlotPath> = []
-    if !r.in_plain_fn && env.own.node is blood.SigNode.Fn { needs, .. } {
-        for p in needs { if handle_is_control(env, p, at)? { out.push(p.clone()) } }
+    if !r.in_plain_fn {
+        for p in s.b.g.header.needs { if handle_is_control(env, p, at)? { out.push(p.clone()) } }
     }
     for p in r.provided { if handle_is_control(env, p.path, at)? { out.push(p.path.clone()) } }
     out
@@ -262,13 +298,13 @@ priv fn handle_clauses(env: Env, mut s: State, r: Request, t: Target, arms: Vec<
         let op = ops[i]
         let scope = r.scope.clone()
         for j in 0..op.params.len() {
-            let pty = import_ty(env, mut s, t.sig.types, t.path, op.params[j].ty, at)?
+            let pty = import_inst(env, mut s, t.sig.types, t.path, op.params[j].ty, args_subst(t.path.effect_args), at)?
             let pn = handle_event(env, mut s, ev_l, blood.cfg.EventPart.Arg { op: i.to_u32(), index: j.to_u32() }, pty, r.expr)?
             let pl = new_user_local(mut s, pty, op.params[j].binder, env.pres_locals.binder_at(r.expr.id, bases[ai] + j))
             let _ = v_bind(env, mut s, pl, pn)?
             scope.push(Binding { name: arm.binders[j].clone(), local: pl, binder: op.params[j].binder })
         }
-        let t_ty = import_ty(env, mut s, t.sig.types, t.path, op.ret, at)?
+        let t_ty = import_inst(env, mut s, t.sig.types, t.path, op.ret, args_subst(t.path.effect_args), at)?
         let k_ty = ty(mut s, blood.TyNode.Named { slot: cont.clone(), args: [t_ty, r_ty] }, at)?
         let kn = handle_event(env, mut s, ev_l, blood.cfg.EventPart.Cont { op: i.to_u32() }, k_ty, r.expr)?
         let np = op.params.len()

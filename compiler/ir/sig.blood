@@ -600,7 +600,7 @@ pub struct SigOpNeeds { needs: Vec<SlotPath> }
 /// a method's needs are a run of the union in order. Where the impl is chosen for a bound its
 /// evidence holds all of them; a direct call holds only its method's (`impl_op_needs`), and link
 /// takes a method's rows out of the union by position.
-priv fn slot_path_cmp(a: SlotPath, b: SlotPath) -> Ordering {
+pub fn slot_path_cmp(a: SlotPath, b: SlotPath) -> Ordering {
     let na = a.slots.len()
     let nb = b.slots.len()
     let n = if na < nb { na } else { nb }
@@ -610,6 +610,13 @@ priv fn slot_path_cmp(a: SlotPath, b: SlotPath) -> Ordering {
         }
     }
     if na != nb { return if na < nb { Ordering.Less } else { Ordering.Greater } }
+    let args = a.effect_args.len()
+    if args != b.effect_args.len() { return if args < b.effect_args.len() { .Less } else { .Greater } }
+    for i in 0..args {
+        let x = Ordinal.index(a.effect_args[i])
+        let y = Ordinal.index(b.effect_args[i])
+        if x != y { return if x < y { .Less } else { .Greater } }
+    }
     if a.forwarded == b.forwarded { Ordering.Equal } else if !a.forwarded { Ordering.Less } else { Ordering.Greater }
 }
 
@@ -681,7 +688,7 @@ pub enum SigLawClause { InSpan { lo: u64, hi: u64 }, Unread }
 
 /// The domain tag every `Sig.hash` digest starts with. `sig_digest` and the store's branch-head
 /// vintage both read it, so a bump of the signature hash moves every branch head in one commit.
-pub const SIG_HASH_DOMAIN: str = "b2.sig.v17"
+pub const SIG_HASH_DOMAIN: str = "b2.sig.v18"
 
 /// Merkle hash of generics, types, node, values and the sig hashes of the types named. Not the
 /// subject hash: even two distinct definitions can share the same remembered interface.

@@ -7,15 +7,11 @@ priv fn sn_path_cmp(a: blood.SlotPath, b: blood.SlotPath, by_len: bool) -> Order
         if a.slots.len() < b.slots.len() { return Ordering.Less }
         if a.slots.len() > b.slots.len() { return Ordering.Greater }
     }
-    let n = if a.slots.len() < b.slots.len() { a.slots.len() } else { b.slots.len() }
-    for i in 0..n {
-        if a.slots[i] < b.slots[i] { return Ordering.Less }
-        if a.slots[i] > b.slots[i] { return Ordering.Greater }
-    }
-    if a.slots.len() < b.slots.len() { Ordering.Less } else if a.slots.len() > b.slots.len() { Ordering.Greater } else { Ordering.Equal }
+    blood.slot_path_cmp(a, b)
 }
 
 priv fn sn_same_need(deps: blood.Sigs, a: blood.SlotPath, b: blood.SlotPath) -> bool {
+    if a.effect_args != b.effect_args { return false }
     if a == b { return true }
     match (blood.row_at(deps, a), blood.row_at(deps, b)) {
         (Option.Some(ra), Option.Some(rb)) => if ra == rb { true } else {
@@ -36,8 +32,8 @@ priv fn sn_needs_canonical(deps: blood.Sigs, move raw: Vec<blood.SlotPath>) -> V
     if n <= 1 { return ordered }
     ordered.sort_by(|a: blood.SlotPath, b: blood.SlotPath| -> Ordering { sn_path_cmp(a, b, true) })
     let use_sets = n > 8
-    let seen_origins: Set<blood.NominalOrigin> = Set.new()
-    let seen_rows: Set<u32> = Set.new()
+    let seen_origins: Set<(blood.NominalOrigin, Vec<blood.TyId>)> = Set.new()
+    let seen_rows: Set<(u32, Vec<blood.TyId>)> = Set.new()
     let seen_none: Vec<u64> = []
     let write: u64 = 0
     for read in 0..n {
@@ -51,10 +47,10 @@ priv fn sn_needs_canonical(deps: blood.Sigs, move raw: Vec<blood.SlotPath>) -> V
                 Option.Some(r) => if r.to_u64() < deps.sig_count() {
                     let sig = deps.sig_view(r.to_u64())
                     match sig.node {
-                        blood.SigNode.Service { origin, .. } => seen_origins.insert(origin)
-                        _ => seen_rows.insert(r)
+                        blood.SigNode.Service { origin, .. } => seen_origins.insert((origin, ordered[read].effect_args.clone()))
+                        _ => seen_rows.insert((r, ordered[read].effect_args.clone()))
                     }
-                } else { seen_rows.insert(r) }
+                } else { seen_rows.insert((r, ordered[read].effect_args.clone())) }
                 Option.None => {
                     let dup = for idx in seen_none {
                         if ordered[idx] == ordered[read] { break true }
@@ -103,6 +99,10 @@ priv fn sn_expand_need(
     let ru = r.to_u64()
     if ru >= deps.sig_count() { fail sig_gap(blood.Construct.Malformed) }
     let sig = deps.sig_view(ru)
+    let arity = if sig.node is .Service { mode } && mode.is_control() { sig.generics.len() } else { 0u64 }
+    if path.effect_args.len() != arity {
+        fail reject(.Whole, .TypeArgument, [.Num(arity), .Num(path.effect_args.len())])
+    }
     match sig.node {
         blood.SigNode.Service { .. } => out.push(path.clone())
         blood.SigNode.Bundle => {
@@ -163,7 +163,20 @@ priv fn sn_expand_need(
 }
 
 pub fn sn_needs(d: blood.Def, deps: blood.Sigs, refs: Vec<std.meta.Def>) -> Vec<blood.SlotPath> fails { blood.Rejected, blood.Unsupported } {
-    let raw = sn_slots(d, refs)?
+    sn_expand_needs(deps, sn_slots(d, refs)?)?
+}
+
+priv fn sn_fn_needs(d: blood.Def, deps: blood.Sigs, refs: Vec<blood.TypeBound>, mut types: blood.Types, mut ix: TypeInterner) -> Vec<blood.SlotPath> fails { blood.Rejected, blood.Unsupported } {
+    let raw: Vec<blood.SlotPath> = []
+    for n in refs {
+        let path = sn_path(d, n.target)?
+        path.effect_args = sn_args_ix(d, deps, n.args, mut types, mut ix)?
+        raw.push(path)
+    }
+    sn_expand_needs(deps, raw)?
+}
+
+priv fn sn_expand_needs(deps: blood.Sigs, raw: Vec<blood.SlotPath>) -> Vec<blood.SlotPath> fails { blood.Rejected, blood.Unsupported } {
     let expanded: Vec<blood.SlotPath> = []
     let active_rows: Vec<u32> = []
     let active_paths: Vec<blood.SlotPath> = []
@@ -275,7 +288,7 @@ priv fn sn_trait_op_count(deps: blood.Sigs, slot: u16) -> u64 fails { blood.Unsu
     match deps.sig_view(row).node { blood.SigNode.Trait { ops, .. } => ops.len(), _ => fail sig_gap(blood.Construct.Malformed) }
 }
 
-pub fn sn_impl_needs(d: blood.Def, deps: blood.Sigs, ops: Vec<blood.DefOp>, mapped: Vec<u32>, declared_len: u64) -> Vec<blood.SigOpNeeds> fails { blood.Rejected, blood.Unsupported } {
+pub fn sn_impl_needs(d: blood.Def, deps: blood.Sigs, ops: Vec<blood.DefOp>, mapped: Vec<u32>, declared_len: u64, mut types: blood.Types, mut ix: TypeInterner) -> Vec<blood.SigOpNeeds> fails { blood.Rejected, blood.Unsupported } {
     let m = mapped.len()
     let n = declared_len
     if n == 0 || m == 0 { return [] }
@@ -292,7 +305,7 @@ pub fn sn_impl_needs(d: blood.Def, deps: blood.Sigs, ops: Vec<blood.DefOp>, mapp
         if k == m {
             out.push(blood.SigOpNeeds { needs: [] })
         } else {
-            let needs = sn_needs(d, deps, ops[k].func.services)?
+            let needs = sn_fn_needs(d, deps, ops[k].func.services, mut types, mut ix)?
             if needs.len() != 0 { non_empty += 1 }
             out.push(blood.SigOpNeeds { needs })
         }
@@ -313,7 +326,7 @@ pub fn sn_impl_needs(d: blood.Def, deps: blood.Sigs, ops: Vec<blood.DefOp>, mapp
     let canon = sn_needs_canonical(deps, move flat)
     let by_origin: Map<blood.NominalOrigin, u64> = Map.new()
     let by_row: Map<u32, u64> = Map.new()
-    let use_map = canon.len() > 8
+    let use_map = canon.len() > 8 && !canon.any({ p => !p.effect_args.is_empty() })
     if use_map {
         for ci in 0..canon.len() {
             if blood.row_at(deps, canon[ci]) is Option.Some(r) {

@@ -1,0 +1,37 @@
+namespace effects.typed
+
+pub multishot effect Choice<T: std.Copy> {
+    fn pick(xs: [T]) -> T
+    fn choose(first: T, second: T) -> T
+}
+
+pub effect Yield<T> {
+    fn send(move value: T)
+}
+
+pub effect MapOp<K, V> {
+    fn get(key: K) -> V
+}
+
+pub fn pick_two<T: std.Copy>(xs: [T]) -> (T, T) needs { Choice<T> } {
+    (Choice<T>.pick(xs), Choice<T>.pick(xs))
+}
+
+priv fn choose<T: std.Copy>(first: T, second: T) -> T needs { Choice<T> } {
+    Choice<T>.choose(first, second)
+}
+
+// The caller handles these applications in either order.
+pub fn both() -> u64 needs { Choice<u64>, Choice<bool> } {
+    if !choose<bool>(true, false) { return 0 }
+    choose<u64>(1, 21) + 21
+}
+
+pub fn shared(xs: [u64]) -> u64 needs { Choice<u64> } {
+    let values: Vec<u64> = [20, 22]
+    let key = "a heap string kept alive across the shared branches"
+    key.push("!")
+    let i = Choice<u64>.pick(xs)
+    if key != "a heap string kept alive across the shared branches!" { return 0 }
+    values[i]
+}

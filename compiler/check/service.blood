@@ -737,14 +737,38 @@ priv fn call_require(env: Env, s: State, r: Request, t: Target, needs: Vec<blood
     let at = site(r.expr)
     let w = wiring_of(r, .All)
     let callee = blood.row_at(env.sigs, t.path)
-    for p in needs { reach_require_for(env, s, w, need_path(env, t.path, p, at)?, callee, at)? }
+    // An applied label can mention parameters whose types are fixed only by call_args.
+    for p in needs {
+        if p.effect_args.is_empty() { reach_require_for(env, s, w, need_path(env, t.path, p, at)?, callee, at)? }
+    }
+}
+
+/// Import a label into the body's type arena before comparing it with the handler stack.
+priv fn import_need(env: Env, mut s: State, sig: blood.Sig, owner: blood.SlotPath, need: blood.SlotPath, sub: Subst, at: blood.Site) -> blood.SlotPath fails { blood.Rejected, blood.Unsupported } {
+    let label = need_path(env, owner, need, at)?
+    if !need.effect_args.is_empty() {
+        label.effect_args = [import_inst(env, mut s, sig.types, owner, id, sub, at)? for id in need.effect_args]
+        let decl = nominal_sig_view(env, label, at)?
+        check_effect_args(env, mut s, decl, label, args_subst(label.effect_args), at)?
+    }
+    label
+}
+
+priv fn body_needs(env: Env, mut s: State, needs: Vec<blood.SlotPath>, at: blood.Site) -> Vec<blood.SlotPath> fails { blood.Rejected, blood.Unsupported } {
+    let own = blood.SlotPath { slots: [] }
+    [import_need(env, mut s, env.own, own, p, own_subst(), at)? for p in needs]
 }
 
 /// The wiring a call of `t` needs, its state reads made now, before the call that takes them.
-pub fn call_needs(env: Env, mut s: State, r: Request, t: Target, needs: Vec<blood.SlotPath>) -> NeedsWiring fails { blood.Rejected, blood.Unsupported } {
+pub fn call_needs(env: Env, mut s: State, r: Request, t: Target, needs: Vec<blood.SlotPath>, sub: Subst) -> NeedsWiring fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     let w = NeedsWiring {}
     let callee = blood.row_at(env.sigs, t.path)
+    for p in needs {
+        if p.effect_args.is_empty() { continue }
+        let label = import_need(env, mut s, t.sig, t.path, p, sub, at)?
+        reach_require_for(env, s, wiring_of(r, .All), label, callee, at)?
+    }
     for q in blood_needs(env, t.path, needs, at)? {
         w.evidence.push(service_evidence_via(env, mut s, r.provided, r.provided.len(), q, .None, callee, at)?)
         collect_evidence_state_args(env, mut s, r, r.provided, r.provided.len(), q, r.expr, mut w.args)?

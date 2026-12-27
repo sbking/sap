@@ -345,7 +345,7 @@ priv fn lint_core(
                     "`@todo(\"$note\")` left in non-test definition `${subject.label()}`",
                     "finish the implementation and remove `@todo` before shipping")
             }
-            if check_ambient { flag_ambient_libc_in(subject, func.services, mut out) }
+            if check_ambient { flag_ambient_libc_in(subject, blood.need_refs(func.services), mut out) }
             if need_body_walk {
                 let frames: Vec<Frame> = []
                 walk_fn_body(subject, WalkBodyOpts { allowed_mask, track_quote, has_pres, locals_len }, mut cursor, func, mut budget, mut frames, mut synthetic, mut out)

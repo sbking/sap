@@ -47,6 +47,7 @@ priv fn effect_origin_of(env: Env, path: blood.SlotPath, at: blood.Site) -> bloo
 /// Unified across row checks, catch dispatch, landing gathering, and pass-on routing so
 /// aliased paths never leak `unrouted` landings.
 pub fn same_effect(env: Env, a: blood.SlotPath, b: blood.SlotPath, at: blood.Site) -> bool fails { blood.Unsupported } {
+    if a.effect_args != b.effect_args { return false }
     if a.forwarded || b.forwarded { return a.forwarded && b.forwarded }
     same_path(env, a, b, at)? || effect_origin_of(env, a, at)? == effect_origin_of(env, b, at)?
 }

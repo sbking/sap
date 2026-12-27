@@ -224,5 +224,14 @@ pub fn main() -> u8 {
     if repeated() != 20 { return 31 }
     let xs: [u64; 2] = [1, 2]
     if map_choices(xs) != 66 { return 32 }
+    if outer_number() != 42 { return 33 }
+    if outer_flag() != 42 { return 34 }
+    if typed_yield() != 42 { return 35 }
+    if typed_map() != 42 { return 36 }
+    if typed_inline(xs) != 66 { return 37 }
+    let indices: [u64; 2] = [0, 1]
+    if typed_prefix(indices, false) != 42 || typed_prefix(indices, true) != 20 { return 38 }
+    if typed_abort() != 21 { return 39 }
+    if picked(xs) != 4 { return 40 }
     0
 }
