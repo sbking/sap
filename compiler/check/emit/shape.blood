@@ -222,6 +222,46 @@ pub fn CfgBuilder.perform(mut b: CfgBuilder, ty: blood.TyId, move target: blood.
     dst
 }
 
+/// Installs a prompt for control effect `effect` around the `handle` body the next op calls:
+/// `handler`, the handler closure, answers each event the prompt hands it. `dst` is the token.
+pub fn CfgBuilder.prompt_push(mut b: CfgBuilder, ty: blood.TyId, move effect: blood.SlotPath, handler: blood.cfg.Arg, multi: bool, tail: bool) -> blood.cfg.TempId fails { blood.Unsupported } {
+    let sites: Vec<blood.cfg.UseId> = if handler is blood.cfg.Arg.Site { site } { [site] } else { [] }
+    let dst = b.temp(ty)
+    let _ = b.activate(blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail }, sites)?
+    dst
+}
+
+/// Unlinks prompt `prompt`: `dst` is its first event, the body's `value`, or none where the body
+/// left without one (a failure or an abort).
+pub fn CfgBuilder.prompt_pop(mut b: CfgBuilder, ty: blood.TyId, prompt: blood.cfg.TempId, value: Option<blood.cfg.TempId>) -> blood.cfg.TempId fails { blood.Unsupported } {
+    let dst = b.temp(ty)
+    let _ = b.emit(blood.cfg.Op.PromptPop { dst, prompt, value })?
+    dst
+}
+
+/// Part `part` of handler event `event`, of type `ty`.
+pub fn CfgBuilder.handler_event(mut b: CfgBuilder, ty: blood.TyId, event: blood.cfg.TempId, part: blood.cfg.EventPart) -> blood.cfg.TempId fails { blood.Unsupported } {
+    let dst = b.temp(ty)
+    let _ = b.emit(blood.cfg.Op.HandlerEvent { dst, event, part })?
+    dst
+}
+
+/// `resume(k, value)`: `dst` is the handler's result once the continuation finishes.
+pub fn CfgBuilder.cont_resume(mut b: CfgBuilder, ty: blood.TyId, k: blood.cfg.Arg, value: blood.cfg.Arg, multi: bool, by_move: bool) -> blood.cfg.TempId fails { blood.Unsupported } {
+    let sites = [site for arg in [k, value] if arg is blood.cfg.Arg.Site { site }]
+    let dst = b.temp(ty)
+    let _ = b.activate(blood.cfg.Op.ContResume { dst, k, value, multi, by_move }, sites)?
+    dst
+}
+
+/// `abort(move k)`: drops continuation `k`; `dst` is unit.
+pub fn CfgBuilder.cont_abort(mut b: CfgBuilder, ty: blood.TyId, k: blood.cfg.Arg) -> blood.cfg.TempId fails { blood.Unsupported } {
+    let sites: Vec<blood.cfg.UseId> = if k is blood.cfg.Arg.Site { site } { [site] } else { [] }
+    let dst = b.temp(ty)
+    let _ = b.activate(blood.cfg.Op.ContAbort { dst, k }, sites)?
+    dst
+}
+
 pub fn CfgBuilder.call(mut b: CfgBuilder, ty: blood.TyId, move callee: blood.Callee, move args: Vec<blood.cfg.Arg>, move conventions: Vec<blood.Binder>, move type_args: Vec<blood.TyId>, move evidence: Vec<blood.EvidenceId>) -> blood.cfg.TempId fails { blood.Unsupported } {
     if args.len() != conventions.len() { fail emit_malformed() }
     let sites = [site for arg in args if arg is blood.cfg.Arg.Site { site }]

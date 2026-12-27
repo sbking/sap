@@ -64,16 +64,17 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
     let operands = v_pass(mut s, pending)
     let conventions = [a.access for a in args]
     v_at(mut s, origin.id.to_u32())
-    let suspends = v_callee_suspends(env, callee, site(origin))
-    if suspends && (errors.len() != 0 || s.b.template is Option.Some || s.b.nested) { fail gap(site(origin), blood.Feature.Effects) }
+    let suspends = v_callee_suspends(env, s, callee, evidence, site(origin))?
+    if suspends && (s.b.template is Option.Some || s.b.nested) { fail gap(site(origin), blood.Feature.Effects) }
     let dst = s.b.call(ty, callee, operands, conventions, type_args.clone(), evidence.clone())?
     let op: blood.cfg.OpId = blood.Ordinal.of(s.b.g.ops.rows.len() - 1)
-    if suspends { s.b.suspend()? }
+    if suspends && errors.len() == 0 { s.b.suspend()? }
     if errors.len() != 0 {
         let types: Vec<blood.TyId> = Vec.with_capacity(errors.len())
         for e in errors { types.push(v_error_ty(env, mut s, e, ty, origin)?) }
         if s.cb_fail_slots.len() != 0 && blood.SlotPath.is_forward_marker(errors[errors.len() - 1]) {
             let (all_slots, has_opaque) = callback_collect_call_slots(env, s, args, site(origin))?
+            if all_slots.len() != 0 && suspends { fail gap(site(origin), blood.Feature.Effects) }
             if all_slots.len() != 0 {
                 let (fwd_bb, fwd_temp, ok_bb) = s.b.fallible_forwarding(env.sigs, errors, types)?
                 callback_emit_recovery(env, mut s, fwd_bb, fwd_temp, all_slots, has_opaque, errors[errors.len() - 1], origin)?
@@ -83,7 +84,7 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
                 return v_new_info(mut s, shape, ty, origin, VInfo.Call { fails: logical, op })
             }
         }
-        s.b.fallible(env.sigs, errors, types)?
+        if suspends { s.b.fallible_suspending(env.sigs, errors, types)? } else { s.b.fallible(env.sigs, errors, types)? }
     }
     let shape = if s.b.g.types.nodes[blood.Ordinal.index(ty)] is blood.TyNode.Never { s.b.end(blood.cfg.Term.Unreachable)?; VShape.Dead } else { VShape.Temp { temp: dst } }
     v_new_info(mut s, shape, ty, origin, VInfo.Call { fails: errors.clone(), op })
@@ -106,18 +107,55 @@ pub fn v_perform(env: Env, mut s: State, move effect: blood.SlotPath, op: u32, a
     v_new(mut s, shape, ty, origin)
 }
 
-/// Whether a direct call into `callee` may suspend: its signature's `needs` names a control
-/// effect, so a handler above the caller may abort the continuation at this call.
-priv fn v_callee_suspends(env: Env, callee: blood.Callee, at: blood.Site) -> bool {
-    let owner: blood.SlotPath = match callee {
-        blood.Callee.Slot { slot } => blood.SlotPath { slots: [slot] }
-        blood.Callee.SelfRef | blood.Callee.Member | blood.Callee.Op | blood.Callee.Local => return false
+/// Whether a call into `callee` may suspend: the `needs` of what it runs name a control effect,
+/// so a handler above the caller may abort the continuation at this call. A free function, a
+/// recursive call, a group member and an impl's or layer's op (chosen by the call's evidence) each
+/// state theirs; a closure call is a handle's own business (`handle_expr`).
+priv fn v_callee_suspends(env: Env, s: State, callee: blood.Callee, evidence: Vec<blood.EvidenceId>, at: blood.Site) -> bool fails { blood.Unsupported } {
+    let (owner, needs): (blood.SlotPath, Vec<blood.SlotPath>) = match callee {
+        blood.Callee.Slot { slot } => {
+            let owner = blood.SlotPath { slots: [slot] }
+            let sig = try { nominal_sig_view(env, owner, at)? } catch { blood.Unsupported { .. } => return false }
+            let blood.SigNode.Fn { needs, .. } = sig.node else { return false }
+            (owner, needs.clone())
+        }
+        blood.Callee.SelfRef => {
+            let blood.SigNode.Fn { needs, .. } = env.own.node else { return false }
+            (blood.SlotPath { slots: [] }, needs.clone())
+        }
+        blood.Callee.Member { index } => {
+            let found = try { sig_type_slot_ref(env.d, env.sigs, .Member { index })? } catch { blood.Unsupported { .. } => return false }
+            let Option.Some(slot) = found else { return false }
+            let owner = blood.SlotPath { slots: [slot] }
+            let sig = try { nominal_sig_view(env, owner, at)? } catch { blood.Unsupported { .. } => return false }
+            let blood.SigNode.Fn { needs, .. } = sig.node else { return false }
+            (owner, needs.clone())
+        }
+        blood.Callee.Op { slot, op } => {
+            let direct = blood.SlotPath { slots: [slot] }
+            let sig = try { nominal_sig_view(env, direct, at)? } catch { blood.Unsupported { .. } => return false }
+            match sig.node {
+                blood.SigNode.Impl { op_needs, .. } => (direct, blood.impl_op_needs(op_needs, op))
+                _ => {
+                    // A trait or service op runs what its evidence chose: an impl's method, or a layer.
+                    if evidence.len() == 0 { return false }
+                    let ei = blood.Ordinal.index(evidence[0])
+                    if ei >= s.b.g.evidence.len() { return false }
+                    let blood.Evidence.Impl { slot: chosen, .. } = s.b.g.evidence[ei] else { return false }
+                    let csig = try { nominal_sig_view(env, chosen, at)? } catch { blood.Unsupported { .. } => return false }
+                    match csig.node {
+                        blood.SigNode.Impl { op_needs, .. } => (chosen.clone(), blood.impl_op_needs(op_needs, op))
+                        blood.SigNode.Layer { needs, .. } => (chosen.clone(), needs.clone())
+                        _ => return false
+                    }
+                }
+            }
+        }
+        blood.Callee.Local => return false
     }
-    let sig = try { nominal_sig(env, owner, at)? } catch { _ => return false }
-    let blood.SigNode.Fn { needs, .. } = sig.node else { return false }
     for need in needs {
-        let t = try { target_path(env, owner, need, at)? } catch { _ => continue }
-        if t.sig.node is blood.SigNode.Service { mode: blood.ServiceMode.OneShot, .. } || t.sig.node is blood.SigNode.Service { mode: blood.ServiceMode.MultiShot, .. } { return true }
+        let path = if owner.slots.len() == 0 { need.clone() } else { try { rebase(env, owner, need, at)? } catch { blood.Unsupported { .. } => continue } }
+        if handle_is_control(env, path, at)? { return true }
     }
     false
 }

@@ -12,11 +12,19 @@ priv fn ht_refusal(source: str) -> Option<blood.Code> {
     }
 }
 
-/// Whether `source`'s last item stops at the named `Feature.Effects` gap.
+/// Whether `source`'s last item, checked after `HT_STD`, stops at the `Feature.Effects` gap.
 priv fn ht_effects_gap(source: str) -> bool {
-    try { let _ = rc_source(source)?; false } catch {
+    try { let _ = ht_source(source)?; false } catch {
         blood.Rejected { .. } => false
         blood.Unsupported { feature, .. } => feature is blood.Feature.Effects
+    }
+}
+
+/// The code `source`'s last item, checked after `HT_STD`, is refused with.
+priv fn ht_std_refusal(source: str) -> Option<blood.Code> {
+    try { let _ = ht_source(source)?; Option<blood.Code>.None } catch {
+        blood.Rejected { diags } => if diags.len() != 0 { Option.Some(diags[0].code) } else { Option<blood.Code>.None }
+        blood.Unsupported { .. } => Option<blood.Code>.None
     }
 }
 
@@ -46,8 +54,8 @@ test "handle refuses a clause without its continuation binder" {
     assert ht_refusal(ht_handle("        put(v, w, k) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
 }
 
-test "a well-formed handle reaches the effects lowering gap" {
-    assert ht_effects_gap(ht_handle("        put(v, k) => 0u64\n        stop(k) => 0u64\n"))
+test "a handle whose clauses name no continuation op refuses the unconsumed k" {
+    assert ht_refusal(ht_handle("        put(v, k) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.LinearNotConsumed)
 }
 
 /// How many of `g`'s ops are performs, and how many are service-op calls.
@@ -100,4 +108,289 @@ test "ordinary service calls emit no control op and no abort edge" {
     assert !g.has_control()
     assert ht_abort_edge(g) is Option.None
     assert ht_op_counts(g) == (0u64, 1u64)
+}
+
+/// The continuation types and ops of `std/effect.blood`, written as std.
+priv const HT_STD: str = """
+namespace std;
+pub linear struct std.effect.Resume<T, R> {
+    priv handle: u64
+}
+pub linear struct std.effect.MultiResume<T, R> {
+    priv handle: u64
+}
+pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
+    let std.effect.Resume { .. } = move k
+    loop {}
+}
+pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) {
+    let std.effect.Resume { .. } = move k
+}
+"""
+
+/// `rc_source` over two files, `HT_STD` as std then `source`, with each row's name recorded so
+/// the checker can vouch for `std.effect`'s rows.
+priv fn ht_source(source: str) -> RcFixture fails { blood.Rejected, blood.Unsupported } {
+    let names = blood.Names { bindings: Map.new(), by_hash: Map.new(), prelude: [] }
+    let sigs = blood.Sigs.empty()
+    let n: u64 = 0
+    for fi in 0..2u64 {
+        let path = if fi == 0 { "std/effect.blood" } else { "compiler/check/handle_tests.blood" }
+        let tree = blood.parse(if fi == 0 { HT_STD } else { source })?
+        for i in 0..tree.items.len() {
+            let draft = blood.resolve.resolve_at(tree, i.to_u32(), names, path)?
+            let d = draft.def
+            sigs.slot = []
+            let edges: Vec<Option<u32>> = []
+            for slot in d.slots {
+                let row = sigs.defs.index_of(slot.target) ?? fail missing(blood.Site.Whole, blood.Construct.Malformed)
+                sigs.slot.push(row.to_u32())
+                edges.push(Option.Some(row.to_u32()))
+            }
+            let own = sig_of(d, sigs)?
+            if fi == 1 && i + 1 == tree.items.len() {
+                // A method call's dot candidates join the row's slots the way the batch fills them.
+                let full = fill_restore_dot_slots(draft, sigs)
+                let checked = check(draft, full)?
+                return RcFixture { env: Env { d: checked.def, sigs: full, own }, cfg: checked.cfg }
+            }
+            n += 1
+            let hash = fx_hash(n)
+            let name = blood.surface_binding(tree, tree.items[i])
+            names.bindings.insert(name.clone(), hash)
+            names.by_hash.insert(hash, [name.clone()])
+            let _ = blood.Sigs.push_instance(mut sigs, hash, own, edges)
+            sigs.names.push(name)
+        }
+    }
+    fail missing(blood.Site.Whole, blood.Construct.Malformed)
+}
+
+/// What one graph and every closure body under it hold of the handler machinery.
+priv struct HtCounts {
+    push: u64, pop: u64, events: u64, resumes: u64, moved_resumes: u64, multi_resumes: u64,
+    aborts: u64, performs: u64, tail_pushes: u64, multi_pushes: u64, op_calls: u64,
+}
+
+priv fn ht_counts(g: blood.cfg.Cfg) -> HtCounts {
+    let c = HtCounts { push: 0, pop: 0, events: 0, resumes: 0, moved_resumes: 0, multi_resumes: 0, aborts: 0, performs: 0, tail_pushes: 0, multi_pushes: 0, op_calls: 0 }
+    ht_count_into(g, mut c)
+    c
+}
+
+priv fn ht_count_into(g: blood.cfg.Cfg, mut c: HtCounts) {
+    for op in g.ops.rows {
+        match op {
+            blood.cfg.Op.PromptPush { multi, tail, .. } => {
+                c.push += 1
+                if tail { c.tail_pushes += 1 }
+                if multi { c.multi_pushes += 1 }
+            }
+            blood.cfg.Op.PromptPop { .. } => c.pop += 1
+            blood.cfg.Op.HandlerEvent { .. } => c.events += 1
+            blood.cfg.Op.ContResume { multi, by_move, .. } => {
+                c.resumes += 1
+                if by_move { c.moved_resumes += 1 }
+                if multi { c.multi_resumes += 1 }
+            }
+            blood.cfg.Op.ContAbort { .. } => c.aborts += 1
+            blood.cfg.Op.EffectPerform { .. } => c.performs += 1
+            blood.cfg.Op.Call { callee: blood.Callee.Op { .. }, .. } => c.op_calls += 1
+            _ => ()
+        }
+    }
+    for cl in g.closures.rows { ht_count_into(cl.body, mut c) }
+}
+
+/// The closure bodies of `g` whose header needs `effect_row`'s path, and those that do not.
+priv fn ht_closures_needing(f: RcFixture, name: str) -> (u64, u64) {
+    let with: u64 = 0
+    let without: u64 = 0
+    for cl in f.cfg.closures.rows {
+        if ht_needs_named(f, cl.body.header.needs, name) { with += 1 } else { without += 1 }
+    }
+    (with, without)
+}
+
+priv fn ht_needs_named(f: RcFixture, needs: Vec<blood.SlotPath>, name: str) -> bool {
+    for p in needs {
+        if blood.row_at(f.env.sigs, p) is Option.Some(row) && row.to_u64() < f.env.sigs.names.len() && f.env.sigs.names[row.to_u64()] == name { return true }
+    }
+    false
+}
+
+priv const HT_ASK: str = "namespace t;\neffect Ask {\n    fn ask() -> u64\n}\n"
+
+test "a one-shot handle without a return clause lowers to a prompt, its body and a handler" {
+    let f = ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => resume(move k, 41u64)\n    }\n}\n")?
+    let c = ht_counts(f.cfg)
+    assert c.push == 1u64 && c.pop == 1u64 && c.multi_pushes == 0u64
+    assert c.tail_pushes == 1u64
+    assert c.performs == 1u64
+    assert c.resumes == 1u64 && c.moved_resumes == 1u64 && c.multi_resumes == 0u64
+    // The tag, the body's value, and `ask`'s continuation.
+    assert c.events == 3u64
+    assert f.cfg.closures.rows.len() == 2u64
+}
+
+test "a handle discharges its effect from the body's needs and keeps it out of the frame's" {
+    let f = ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => resume(move k, 41u64)\n    }\n}\n")?
+    assert !ht_needs_named(f, f.cfg.header.needs, "t.Ask")
+    assert ht_closures_needing(f, "t.Ask") == (1u64, 1u64)
+    // The prompt frame itself never suspends: nothing it runs still needs a control effect.
+    for b in f.cfg.blocks.rows { assert !(b.term is blood.cfg.Term.Fallible { abort: Option.Some { .. }, .. }) }
+}
+
+test "a return clause binds the body's value and sets the handle's type" {
+    let f = ht_source("${HT_ASK}fn run() -> bool {\n    handle { Ask.ask() } with Ask {\n        ask(k) => resume(move k, 2u64)\n        return(x) => x == 2u64\n    }\n}\n")?
+    let c = ht_counts(f.cfg)
+    assert c.push == 1u64 && c.pop == 1u64 && c.resumes == 1u64 && c.events == 3u64
+}
+
+test "a clause that aborts lowers to ContAbort and the handler is not in tail form" {
+    let f = ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => { abort(move k); 0u64 }\n    }\n}\n")?
+    let c = ht_counts(f.cfg)
+    assert c.aborts == 1u64 && c.resumes == 0u64
+    assert c.push == 1u64 && c.tail_pushes == 0u64
+}
+
+test "a clause that uses its result after resuming is not in tail form" {
+    let f = ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => resume(move k, 41u64) + 1u64\n    }\n}\n")?
+    let c = ht_counts(f.cfg)
+    assert c.resumes == 1u64 && c.push == 1u64 && c.tail_pushes == 0u64
+}
+
+test "a clause whose branches each resume in tail position keeps the tail form" {
+    let f = ht_source("namespace t;\neffect Ask {\n    fn ask(n: u64) -> u64\n}\nfn run() -> u64 {\n    handle { Ask.ask(3u64) } with Ask {\n        ask(n, k) => if n == 0u64 { resume(move k, 1u64) } else { resume(move k, n) }\n    }\n}\n")?
+    let c = ht_counts(f.cfg)
+    assert c.resumes == 2u64 && c.tail_pushes == 1u64
+    // The tag, the value, `n` and `k`.
+    assert c.events == 4u64
+}
+
+test "resume(mut k, v) is refused on a one-shot Resume" {
+    let src = "${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() } with Ask {\n        ask(k) => { let a = resume(mut k, 1u64); a }\n    }\n}\n"
+    assert ht_std_refusal(src) is Option.Some(blood.Code.ConventionMismatch)
+}
+
+test "a multi-shot clause resumes by mut, then by move" {
+    let src = "namespace t;\nmultishot effect Pick {\n    fn pick() -> u64\n}\nfn run() -> u64 {\n    handle { Pick.pick() + 1u64 } with Pick {\n        pick(k) => {\n            let j: std.effect.MultiResume<u64, u64> = move k\n            let a = resume(mut j, 1u64)\n            resume(move j, a)\n        }\n    }\n}\n"
+    let f = ht_source(src)?
+    let c = ht_counts(f.cfg)
+    assert c.push == 1u64 && c.multi_pushes == 1u64 && c.tail_pushes == 0u64
+    assert c.resumes == 2u64 && c.multi_resumes == 2u64 && c.moved_resumes == 1u64
+}
+
+test "a multi-shot handle with no MultiResume in reach waits on the resolver join" {
+    let src = "namespace t;\nmultishot effect Pick {\n    fn pick() -> u64\n}\nfn run() -> u64 {\n    handle { Pick.pick() } with Pick {\n        pick(k) => resume(move k, 1u64)\n    }\n}\n"
+    assert ht_effects_gap(src)
+}
+
+test "a handle inside a frame that needs another effect leaves that effect to the body" {
+    let src = "namespace t;\neffect Ask {\n    fn ask() -> u64\n}\neffect Log {\n    fn log(v: u64) -> ()\n}\nfn run() -> u64 needs { Log } {\n    handle { Log.log(1u64); Ask.ask() } with Ask {\n        ask(k) => resume(move k, 2u64)\n    }\n}\n"
+    let f = ht_source(src)?
+    assert ht_needs_named(f, f.cfg.header.needs, "t.Log") && !ht_needs_named(f, f.cfg.header.needs, "t.Ask")
+    let c = ht_counts(f.cfg)
+    assert c.performs == 2u64 && c.push == 1u64
+    // The body's call can suspend for `Log`'s handler: its suspend edge pops this prompt first.
+    let pops_on_abort: u64 = 0
+    for b in f.cfg.blocks.rows {
+        if b.term is blood.cfg.Term.Fallible { abort: Option.Some(ab), .. } {
+            let ab_ops = f.cfg.blocks.rows[blood.Ordinal.index(ab)].ops
+            for o in ab_ops { if f.cfg.op_view(o) is blood.cfg.Op.PromptPop { value: Option.None, .. } { pops_on_abort += 1 } }
+        }
+    }
+    assert pops_on_abort == 1u64
+}
+
+/// "ok", or how checking `source` stopped.
+priv fn ht_status(source: str) -> str {
+    try { let _ = ht_source(source)?; "ok" } catch {
+        blood.Rejected { diags } => if diags.len() != 0 { "rej:${diags[0].code.name()}" } else { "rej:empty" }
+        blood.Unsupported { feature, rule, .. } => "unsup:${feature.name()}:$rule"
+    }
+}
+
+test "a method that needs a control effect is a suspend site" {
+    let src = "${HT_GEN}struct Box { v: u64 }\nfn Box.emit(b: Box) -> u64 needs { Gen } {\n    Gen.put(b.v)\n}\nfn twice(b: Box) -> u64 needs { Gen } {\n    b.emit() + 1u64\n}\n"
+    assert ht_status(src) == "ok"
+    let g = ht_source(src)?.cfg
+    let Option.Some((at, ab)) = ht_abort_edge(g) else { assert false; return }
+    let ops = g.blocks.rows[blood.Ordinal.index(at)].ops
+    assert ops.len() != 0 && g.op_view(ops[ops.len() - 1]) is blood.cfg.Op.Call
+    assert g.blocks.rows[blood.Ordinal.index(ab)].term is blood.cfg.Term.Abort
+}
+
+test "a self-recursive call under a control effect is a suspend site" {
+    let src = "${HT_GEN}fn count(n: u64) -> u64 needs { Gen } {\n    if n == 0u64 { Gen.put(0u64) } else { count(n - 1u64) + 1u64 }\n}\n"
+    let g = rc_source(src)?.cfg
+    let edges: u64 = 0
+    for b in g.blocks.rows { if b.term is blood.cfg.Term.Fallible { abort: Option.Some { .. }, .. } { edges += 1 } }
+    assert edges == 2u64
+}
+
+test "a call that can fail and suspend carries both its failures and an abort edge" {
+    let src = "${HT_GEN}enum Oops { Bad }\nfn emit(a: u64) -> u64 needs { Gen } fails { Oops } {\n    if a == 0u64 { fail Oops.Bad }\n    Gen.put(a)\n}\nfn twice() -> u64 needs { Gen } fails { Oops } {\n    emit(1u64)? + 1u64\n}\n"
+    let g = rc_source(src)?.cfg
+    let found = false
+    for b in g.blocks.rows {
+        if b.term is blood.cfg.Term.Fallible { failures, abort: Option.Some(ab), .. } && failures.len() != 0 {
+            found = true
+            // The abort edge leaves through the unwinding exit and ends the frame.
+            let chain = loop (cur: blood.cfg.BlockId = ab, steps: u64 = 0) {
+                if steps > g.blocks.rows.len() { break false }
+                match g.blocks.rows[blood.Ordinal.index(cur)].term {
+                    blood.cfg.Term.Abort => break true
+                    blood.cfg.Term.Goto { to } => continue(to, steps + 1u64)
+                    _ => break false
+                }
+            }
+            assert chain
+        }
+    }
+    assert found
+}
+
+/// "ok push=N resumes=N" for the linked, verified module of `source` over `HT_STD`, or how it
+/// stopped.
+priv fn ht_bir_status(source: str) -> str fails { compiler.InvalidBir, blood.prove.OwnInvalid, blood.drive.CloseFault, NotFound } {
+    try {
+        let m = check_k2_link([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT)], source, "ht.entry")?
+        let push: u64 = 0
+        let resumes: u64 = 0
+        for fe in m.functions {
+            compiler.verify_fn(m, fe.function)?
+            blood.prove.verify_bir_own(m, fe.function)?
+            for b in fe.function.blocks {
+                for inst in b.insts {
+                    if inst.op is compiler.BirOp.PromptPush { push += 1 }
+                    if inst.op is compiler.BirOp.ContResume { by_move: true, .. } { resumes += 1 }
+                }
+            }
+        }
+        "ok push=$push resumes=$resumes"
+    } catch {
+        blood.drive.CloseFault.Check { fault } => match fault.why {
+            .Rejected { diags } => "rej:${if diags.len() != 0 { diags[0].code.name() } else { "empty" }}@${fault.item}"
+            .Unsupported { gap } => "unsup:${gap.feature.name()}:${gap.rule}@${fault.item}"
+            _ => "check-fault@${fault.item}"
+        }
+        blood.drive.CloseFault.InvalidBir { item, reason } => "invalid-bir:$reason@$item"
+        blood.drive.CloseFault.BodyGap { item, reason } => "body-gap:$reason@$item"
+        blood.drive.CloseFault.Unsupported { item, gap } => "unsup:${gap.feature.name()}:${gap.rule}@$item"
+        blood.Rejected { diags } => "rej:${if diags.len() != 0 { diags[0].code.name() } else { "empty" }}"
+        blood.Unsupported { feature, rule, .. } => "unsup:${feature.name()}:$rule"
+        blood.eval.Gap { what } => "eval-gap:$what"
+        _ => ?
+    }
+}
+
+// The source spells `std.effect.resume`: a load's name slice does not yet carry the bare
+// clause names `resume` and `abort` (`implicit_std_names`). Checking accepts the frame; closing
+// it stops where the BIR writer meets the prompt's handler, which the graph holds as a place
+// (`Arg.Site`) and `write_arg` takes only as a temp. When the writer takes a held place this
+// reads "ok push=1 resumes=1".
+test "a checked handle closes up to the BIR writer's prompt-handler gap" {
+    let src = "namespace ht\neffect Ask {\n    fn ask() -> u64\n}\npub fn entry() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask(k) => std.effect.resume(move k, 41u64)\n    }\n}\n"
+    assert ht_bir_status(src)? == "unsup:construct: write_shape:0@ht.entry"
 }

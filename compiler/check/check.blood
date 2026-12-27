@@ -172,6 +172,8 @@ pub struct State {
     recovered_diags: Vec<blood.Diag> = []
     /// Caller stack `Option<Ei>` error slots recorded per concrete-failing callback actual.
     cb_fail_slots: Vec<CallbackFailEntry> = []
+    /// The `handle`s whose clauses are being checked, innermost last (`handle_cont_call`).
+    handles: Vec<HandleFrame> = []
 }
 
 /// A body's builder before checking: the unit type at 0, no locals, the default overflow mode.

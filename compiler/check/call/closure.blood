@@ -383,7 +383,9 @@ priv fn call_closure_run_ambient(env: Env, mut s: State, r: Request, ret: blood.
     call_closure_run_in(env, mut s, r, ret, unit_default, first, params, callable, mode, snapshot, ambient, false)?
 }
 
-priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId, unit_default: Option<blood.UVarId>, first: u64, params: Vec<u32>, callable: blood.TyId, mode: InlineMode, snapshot: bool, ambient: BodyAmbient, want_fwd: bool) -> u32 fails { blood.Rejected, blood.Unsupported } {
+/// `handled` marks a `handle` body (`handle_body`): a failure leaving it waits on the fallible
+/// handle-body lowering, so it is that gap rather than an undeclared failure.
+priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId, unit_default: Option<blood.UVarId>, first: u64, params: Vec<u32>, callable: blood.TyId, mode: InlineMode, snapshot: bool, ambient: BodyAmbient, want_fwd: bool, handled: bool = false) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let inline = !(mode is InlineMode.None); let forward_fx = mode is InlineMode.Once || mode is InlineMode.Loop; let is_loop = mode is InlineMode.Loop
     let kind = if inline { BodyKind.Inline { stubs: [], rerun: is_loop } } else { BodyKind.Lifted }
     let allow_slots = !inline && want_fwd && !snapshot && !(ambient is BodyAmbient.PlainFn || ambient is BodyAmbient.Isolated || ambient is BodyAmbient.Parallel)
@@ -418,6 +420,7 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let slots: Vec<CallbackFailSlot> = []
     if !forward_fx {
         let frame = s.tries.pop() ?? fail missing(site(r.expr), blood.Construct.Malformed)
+        if handled && frame.raised.len() != 0 { fail gap(site(r.expr), blood.Feature.Effects) }
         if frame.raised.len() != 0 {
             let (concrete, opaque) = callback_collect_concrete(env, frame.raised, site(r.expr))?
             has_opaque = opaque
