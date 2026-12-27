@@ -1302,7 +1302,7 @@ priv fn flow_step(g: blood.cfg.Cfg, d: BodyDomains, m: ModeResult, oracle: Calle
     }
     match g.ops.rows[oi] {
         blood.cfg.Op.Fill | blood.cfg.Op.Bind | blood.cfg.Op.Make | blood.cfg.Op.Closure => flow_step_value_op(ctx, mut cur, oi)
-        .ContResume { dst, k, value } => flow_resume(ctx, mut cur, dst, k, value)
+        .ContResume { dst, k, value } => flow_resume(ctx, mut cur, oi, dst, k, value, oracle.handler.borrows_mut)
         blood.cfg.Op.Call { dst, args, .. } => {
             flow_task_joined(d, loans, mut cur, oi)
             flow_call(g, d, m, loans, oracle, mut cur, id, dst, oracle_call_args(oracle, oi, args))

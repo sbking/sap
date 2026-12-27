@@ -103,6 +103,8 @@ pub enum Code {
     HandleNeedsEffect
     ContinuationEscapes
     BorrowAcrossSuspend
+    MultishotLinearConsumed
+    MultishotNonCloneableCapture
 }
 
 /// Stable oracle spelling, from the same registry as Code.

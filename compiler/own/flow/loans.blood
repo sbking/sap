@@ -1216,6 +1216,12 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
         let id: blood.cfg.OpId = blood.Ordinal.of(oi)
         let op = g.ops.rows[oi]
         if op is .HandlerEvent { dst, event, part: .Cont } { flow_continuation_loans(ctx, defs, holders, id, dst, event, mut loans) }
+        if op is .ContResume { dst, k, multi: true, by_move: false } && sg_may_borrow(d, g.temp_ty(dst))
+            && flow_arg_path(g, d, k) is .Some(path) {
+            // Give a returned view its own identity. Reusing the mut
+            // argument loan would exempt it on the next loop iteration.
+            let _ = flow_mint(mut loans, holders.temps[blood.Ordinal.index(dst)], [path], .View, id, .AfterOp(id), flow_source(g, d, m, path), .Result)
+        }
         if op is .Call { callee: .Local(local), conventions, .. }
             && local < g.header.param_count
             && conventions.any({ c => c is .Mut }) {

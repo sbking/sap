@@ -95,8 +95,18 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
     let bounds = sg_op_slot_bounds(g, env, slot_sigs, method, args, evidence, n)?
     let worker = unshared_ext is Option.None && (!service || sg_worker_io(g, env, n, row, method.name, evidence)?)
     let deterministic = !may_interrupt && unshared_ext is Option.None && sg_op_deterministic(g, env, slot_sigs, n, service, which, method.params.len(), state_count, args, evidence)?
-    let has_extra = unshared_ext is Option.Some || host_reach != 0u32 || may_interrupt
+    let controls: Vec<blood.Hash> = []
+    if evidence.len() > 0 && g.evidence[blood.Ordinal.index(evidence[0])] is .Impl { slot }
+        && blood.row_at(env, slot) is .Some(chosen) {
+        match env.sig_view(chosen.to_u64()).node {
+            .Impl { op_needs } => controls = sg_control_effects(env, blood.impl_op_needs(op_needs, which), chosen)
+            .Layer { needs } => controls = sg_control_effects(env, needs, chosen)
+            _ => ()
+        }
+    }
+    let has_extra = unshared_ext is Option.Some || host_reach != 0u32 || may_interrupt || controls.len() != 0
     let out = sg_seal(reads, changes, method.fails.len() + 1, result, [], blood.LoanKind.View, false, deterministic, worker, transient, escapes, bounds, seal_hash && !has_extra)
+    if controls.len() != 0 { out.control_effects = move controls; out.deterministic = false }
     if has_extra { out.unshared_extern = unshared_ext; out.host_reach = host_reach; out.may_interrupt = may_interrupt; if seal_hash { out.hash = sig_hash(out) } }
     out
 }

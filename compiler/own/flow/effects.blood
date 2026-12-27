@@ -4,15 +4,29 @@ namespace blood.own
 
 priv struct PromptCaptures {
     priv push: blood.cfg.OpId
+    priv block: blood.cfg.BlockId
     priv token: blood.cfg.TempId
     priv handler: Option<blood.ClosureId>
     priv state: Vec<blood.cfg.UseId>
     priv body: Vec<blood.cfg.UseId>
 }
 
+priv struct HandlerInputs {
+    priv shared: Vec<(u32, blood.LoanKind)> = []
+    priv borrows_mut: bool = false
+    priv resumes_multishot: bool = false
+}
+
 priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>) -> Vec<PromptCaptures> {
     if !ctx.g.ops.rows.any({ op => op is .PromptPush }) { return [] }
-    let caps = sg_closure_caps(ctx.g, ctx.g.closures.rows.len())
+    // In a nested body the closure ids address the enclosing flat table.
+    let count = ctx.g.closures.rows.len()
+    if count == 0 {
+        for op in ctx.g.ops.rows {
+            if op is .Closure { closure } { count = std.num.max(count, blood.Ordinal.index(closure) + 1) }
+        }
+    }
+    let caps = sg_closure_caps(ctx.g, count)
     let prompts: Vec<PromptCaptures> = []
     for bid in ctx.m.rpo.order {
         let ops = ctx.g.blocks.rows[blood.Ordinal.index(bid)].ops
@@ -24,7 +38,7 @@ priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>
             let cl = cx_worker_closure(ctx.g, defs, handler)
             let state = if cl is .Some(c) && blood.Ordinal.index(c) < caps.len() { caps[blood.Ordinal.index(c)].clone() } else { Vec.new<blood.cfg.UseId>() }
             let body = if call < ctx.oracle.call_captures.len() { ctx.oracle.call_captures[call].clone() } else { Vec.new<blood.cfg.UseId>() }
-            prompts.push(PromptCaptures { push, token: dst, handler: cl, state, body })
+            prompts.push(PromptCaptures { push, block: bid, token: dst, handler: cl, state, body })
         }
     }
     prompts
@@ -32,20 +46,26 @@ priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>
 
 /// In the outlined handler only captures shared with the body are even
 /// addressable. Capture i becomes parameter i in check_closure_input_ordered.
-priv fn flow_handler_inputs(ctx: CheckBodyCtx, ci: u64) -> Vec<(u32, blood.LoanKind)> {
-    let inputs: Vec<(u32, blood.LoanKind)> = []
+priv fn flow_handler_inputs(ctx: CheckBodyCtx, mut handlers: Vec<HandlerInputs>) {
     for frame in ctx.flow.loans.prompts {
-        if !(frame.handler is .Some(cl) && blood.Ordinal.index(cl) == ci) { continue }
+        let .Some(cl) = frame.handler else { continue }
+        let ci = blood.Ordinal.index(cl)
+        if ci >= handlers.len() { continue }
+        let inputs = HandlerInputs {}
+        let block = ctx.g.blocks.rows[blood.Ordinal.index(frame.block)]
+        inputs.resumes_multishot = block.ops.len() >= 2 && block.ops[block.ops.len() - 2] == frame.push
+            && ctx.oracle.replaying_bodies.contains(block.ops[block.ops.len() - 1])
+        inputs.borrows_mut = frame.body.any({ site => ctx.g.use_site(site).how == .Mut })
         for i in 0..frame.state.len() {
             let p = flow_path(ctx.g, ctx.domains, ctx.g.use_site(frame.state[i]).place)
             for site in frame.body {
                 let u = ctx.g.use_site(site)
                 if u.how == .Move || !own_path_overlaps(ctx.domains.tree, p, flow_path(ctx.g, ctx.domains, u.place)) { continue }
-                inputs.push((i.to_u32(), if u.how == .Mut { blood.LoanKind.Mut } else { blood.LoanKind.View }))
+                inputs.shared.push((i.to_u32(), if u.how == .Mut { blood.LoanKind.Mut } else { blood.LoanKind.View }))
             }
         }
+        handlers[ci] = move inputs
     }
-    inputs
 }
 
 priv fn flow_continuation_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>, holders: FlowHolders, id: blood.cfg.OpId, dst: blood.cfg.TempId, event: blood.cfg.TempId, mut loans: LoanTable) {
@@ -62,7 +82,7 @@ priv fn flow_continuation_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpI
             }
         }
     } else {
-        for (input, kind) in ctx.oracle.handler_inputs {
+        for (input, kind) in ctx.oracle.handler.shared {
             if flow_root(ctx.d, .Local { local: blood.Ordinal.of(input.to_u64()) }) is .Some(path) { paths.push((path, kind)) }
         }
     }
@@ -73,14 +93,27 @@ priv fn flow_continuation_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpI
 
 /// Only a result that can contain a borrow may carry a captured loan past
 /// resume. Include any loan the operation's resumed value contributes too.
-priv fn flow_resume(ctx: FlowStepCtx, mut cur: StateCursor, dst: blood.cfg.TempId, k: blood.cfg.Arg, value: blood.cfg.Arg) {
+priv fn flow_resume(ctx: FlowStepCtx, mut cur: StateCursor, oi: u64, dst: blood.cfg.TempId, k: blood.cfg.Arg, value: blood.cfg.Arg, handler_mut: bool) {
     if !sg_may_borrow(ctx.d, ctx.g.temp_ty(dst)) { return }
     let .Some(into) = flow_root(ctx.d, .Temp { temp: dst }) else { return }
     flow_path_clear(ctx.d, mut cur.origins, into)
+    let borrows_mut = handler_mut
     for arg in [k, value] {
         if flow_arg_path(ctx.g, ctx.d, arg) is .Some(p) {
             let held = flow_path_words(ctx.d, cur.origins, p, true)
+            if arg == k && !borrows_mut {
+                borrows_mut = own_bits(held, ctx.loans.metas.len()).any({ li => ctx.loans.metas[li].kind == .Mut })
+            }
             flow_path_add_tree(ctx.d, mut cur.origins, into, held)
+        }
+    }
+    // A live view of a mutable capture pins k until the last use of
+    // the result. Shared captures need no such exclusion between shots.
+    if borrows_mut {
+        for lid in ctx.loans.op_loans[oi] {
+            if ctx.loans.metas[blood.Ordinal.index(lid)].role == .Result {
+                flow_path_add_tree(ctx.d, mut cur.origins, into, flow_single(lid, cur.origins.word_stride.to_u64()))
+            }
         }
     }
 }

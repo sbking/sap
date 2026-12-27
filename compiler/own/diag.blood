@@ -245,6 +245,10 @@ priv fn render_diag_in(g: blood.cfg.Cfg, op_g: blood.cfg.Cfg, from_closure: bool
             }
             diag_borrow_expr(g, op_g, from_closure, mut args, borrow_op, lender)
         }
+        .MultishotLinearConsumed | .MultishotNonCloneableCapture => {
+            diag_local(mut args, "local", pres_local)
+            diag_local(mut args, "bind_expr", diag_binding_expr(g, op_g, from_closure, local))
+        }
         blood.Code.LinearNotConsumed => {
             if pres_local is .Some(value) { args.push(blood.DiagArg.Num { n: value.to_u64() }) }
             if d.why is .Overwrite { field, subplace, mode, .. } {

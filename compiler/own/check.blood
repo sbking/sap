@@ -95,7 +95,7 @@ priv fn check_body_rules_with(root: blood.cfg.Cfg, g: blood.cfg.Cfg, self_row: O
     let cur = flow_cursor(g, domains, flow.slabs, g.entry)
     let ctx = CheckBodyCtx { g, env, domains, mode, flow, live, oracle }
     check_continuations(ctx, mut out)
-    check_effect_edges(ctx, mut out)
+    check_effect_edges(ctx, in_place_borrow, mut cur, mut out)
     // Resolve each frame with the loans reaching the copied callee, before its first op.
     // A pair conflict takes precedence over a live-view error on either individual use.
     for sc in g.spliced_calls {
@@ -511,7 +511,13 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
             }
         }
     }
-    for ci in 0..ctx.g.closures.rows.len() {
+    let closure_order = handler_check_order(ctx.g)
+    let handlers: Vec<HandlerInputs> = if ctx.flow.loans.prompts.len() != 0 || closure_order.len() != 0 {
+        Vec.filled(ctx.g.closures.rows.len(), HandlerInputs {})
+    } else { [] }
+    flow_handler_inputs(ctx, mut handlers)
+    for i in 0..ctx.g.closures.rows.len() {
+        let ci = if closure_order.len() == 0 { i } else { closure_order[i] }
         let cl = ctx.g.closures.rows[ci]
         let child_caps: Vec<Option<ClosureContract>> = [
             if k < cl.capture_modes.len() && !(cl.capture_modes[k] is blood.Binder.View) {
@@ -524,12 +530,15 @@ priv fn check_body_finalize(ctx: CheckBodyCtx, root: blood.cfg.Cfg, self_row: Op
         let (body, order) = check_closure_input_ordered(ctx.g, cl)?
         let d = build_body_domains_from(body, ctx.env, ctx.oracle.slot_sigs, [])?
         let co = build_callee_oracle_in_caps(body, root, self_row, ctx.env, mut d, ctx.oracle.slot_sigs, ctx.oracle.self_sig, ctx.oracle.group_sigs, child_formal)?
-        co.handler_inputs = flow_handler_inputs(ctx, ci)
+        if ci < handlers.len() { co.handler = std.mem.replace(mut handlers[ci], HandlerInputs {}) }
         let m = build_mode_with(body, ctx.env, d, co)?
         let f = solve_flow(body, ctx.env, d, m, co)?
         let l = solve_live(body, d, m, f, co)
+        if body.closures.rows.len() == 0 && f.loans.prompts.len() != 0 {
+            flow_handler_inputs(CheckBodyCtx { g: body, env: ctx.env, domains: d, mode: m, flow: f, live: l, oracle: co }, mut handlers)
+        }
         let child = check_body_rules_with(root, body, self_row, ctx.env, d, m, f, l, co, child_caps)?
-        for diag in child.diags { out.diags.push(check_unmap_diag(diag.clone(), ci.to_u32(), order)) }
+        for diag in child.diags { out.diags.push(check_unmap_diag(diag, ci.to_u32(), order)) }
         // A closure used as a value is called under `callback_ceiling`'s contract, which lets a
         // formal's lenders reach only the other formals and the result: it must not keep a
         // formal's borrow in a capture (`each(s, |v| bag.push(v))` frees `s` under `bag`,

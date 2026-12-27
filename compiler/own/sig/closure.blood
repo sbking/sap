@@ -174,7 +174,7 @@ priv fn sg_closure_sig_in(outer: blood.cfg.Cfg, cl: blood.cfg.CfgClosure, owner:
     let cap_formal = sg_closure_cap_formal(outer, [], cl)
     let body = check_closure_input(outer, cl)?
     let cl_tbl = if body.closures.rows.len() != 0 { body } else if outer.closures.rows.len() != 0 { outer } else { owner }
-    sg_closure_sig_with_tbl(body, owner, cl_tbl, self_row, env, slot_sigs, self_sig, group_sigs, cap_formal, 255u8)?
+    closure_sig_with_tbl(body, owner, cl_tbl, self_row, env, slot_sigs, self_sig, group_sigs, cap_formal, 255u8, 0, .None)?.0
 }
 
 /// Summarize a spliced `capture_facts` snapshot whose `ClosureId`s were renumbered starting at 0
@@ -184,14 +184,40 @@ priv fn sg_spliced_closure_sig_in(outer: blood.cfg.Cfg, cl: blood.cfg.CfgClosure
     // `sg_closure_cap_formal` above read the true `cl.capture_modes`; assign `Binder.View` to
     // leading capture slots here to preserve `LoanTable.spliced_captures`'s contract.
     let body = check_closure_input(outer, cl, .SplicedView)?
-    closure_sig_with_tbl(body, owner, body, self_row, env, slot_sigs, self_sig, group_sigs, cap_formal, 255u8, cl.captures.len().to_u32())?
+    closure_sig_with_tbl(body, owner, body, self_row, env, slot_sigs, self_sig, group_sigs, cap_formal, 255u8, cl.captures.len().to_u32(), .None)?.0
 }
 
-priv fn sg_closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, target_os_mask: u8) -> blood.FactsSig fails { blood.Unsupported } {
-    closure_sig_with_tbl(body, owner, cl_tbl, self_row, env, slot_sigs, self_sig, group_sigs, cap_formal, target_os_mask, 0u32)?
+/// Lifted bodies inherit ambient needs and can also perform an effect
+/// provided by an enclosing handler. Publish the actual residual set.
+/// An outer multi-shot effect can replay the *clause* only if reachable
+/// after a handled perform, including within the same suspending call.
+priv fn closure_effects(body: blood.cfg.Cfg, env: blood.Sigs, co: CalleeOracle, rpo: RpoCfg, prompt: Option<blood.Hash>, mut out: blood.FactsSig) -> bool {
+    if out.control_effects.len() == 0 && !body.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return false }
+    let reached: Vec<blood.Hash> = []
+    let handled: Vec<u64> = []
+    let nb = body.blocks.rows.len()
+    let multi: Vec<u64> = if prompt.is_some() { Vec.filled(nb, 0u64) } else { [] }
+    for bid in rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        for h in suspend_effects(body, env, co, body.blocks.rows[bi]) {
+            if !reached.contains(h) { reached.push(h) }
+            if prompt is .Some(effect) {
+                if h == effect { handled.push(bi) }
+                else if multishot_effect(env, h) { multi[bi] = 1 }
+            }
+        }
+    }
+    if reached != out.control_effects {
+        out.control_effects = move reached
+        if out.control_effects.len() > 0 { out.deterministic = false }
+        out.hash = sig_hash(out)
+    }
+    if handled.len() == 0 || !multi.contains(1u64) { return false }
+    let (entry, _) = mode_solve_backward(rpo, nb, 1, Vec.filled(nb, 0u64), multi)
+    handled.any({ bi => entry[bi] != 0 })
 }
 
-priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, target_os_mask: u8, spliced_captures: u32) -> blood.FactsSig fails { blood.Unsupported } {
+priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: blood.cfg.Cfg, self_row: Option<u32>, env: blood.Sigs, slot_sigs: Vec<Option<blood.FactsSig>>, self_sig: Option<blood.FactsSig>, group_sigs: Vec<Option<blood.FactsSig>>, cap_formal: Vec<bool>, target_os_mask: u8, spliced_captures: u32, prompt: Option<blood.Hash>) -> (blood.FactsSig, bool) fails { blood.Unsupported } {
     let type_memo = type_memo_new()
     let d = build_body_domains_with_memo(body, env, slot_sigs, [], mut type_memo)?
     let cl_seen: Vec<u8> = []
@@ -200,6 +226,7 @@ priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: 
     let f = solve_flow_spliced(body, env, d, m, co, spliced_captures)?
     let cross = crossing_judge_with_tbl(body, owner, cl_tbl, self_row, env, d, co)?
     let out = summarize_body(body, env, d, m, f, co, cross.slot_bounds)?
+    let replay = closure_effects(body, env, co, m.rpo, prompt, mut out)
     // When `body.closures` is drained or holds empty placeholders (from `crossing_judge_with_tbl`),
     // walk reachable nested `Op.Closure` ops through the full flat `cl_tbl` so `unshared_extern`,
     // `host_reach`, and `may_interrupt` are never dropped on grandchildren or drained snapshots.
@@ -230,7 +257,7 @@ priv fn closure_sig_with_tbl(body: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tbl: 
             out.hash = sig_hash(out)
         }
     }
-    out
+    (out, replay)
 }
 
 priv fn sg_local_closure(g: blood.cfg.Cfg, local: u32) -> Option<blood.ClosureId> {

@@ -60,8 +60,10 @@ The parser can report a specific code such as `unclosed_delimiter` or fall back 
 | `convention_mismatch` | a parameter's read/`mut`/`move` convention and the argument's disagree | write `mut x`/`move x` at the call, or drop it |
 | `linear_copy` | copying a `linear` value | move it, and sink it exactly once |
 | `linear_not_consumed` | a `linear` value that is never consumed | pass it on, or close it |
-| `continuation_escapes` | a handler clause stores, returns, captures, or passes its continuation | consume it inside the clause with `resume(move k, value)` or `abort(move k)` |
-| `borrow_across_suspend` | a borrow of a frame local could outlive its stack address | finish the borrow before suspending, move an owned value, or borrow from outside `handle` |
+| `continuation_escapes` | a clause stores, returns, captures, or passes `k` | use `resume(move k, value)` or `abort(move k)` there |
+| `borrow_across_suspend` | suspension may move a borrowed local | end the borrow first or borrow from outside `handle` |
+| `multishot_linear_consumed` | each resume could consume the same linear value, even in a `defer` | consume it before suspension or acquire a fresh value per shot |
+| `multishot_non_cloneable_capture` | an owned capture lacks `std.Clone` | add the bound, borrow from outside `handle`, or create the value per shot |
 | `service_wiring` | a `provide` whose capability the function cannot hold, or a call with no provider | list it in `needs`, or provide it at a root (`main`, test) |
 | `layer_service_mismatch` | a layer provided for a different service | provide a layer of that service |
 | `layer_captures_borrow` | a `provide` wiring captures a borrow | give the layer an owned value |
@@ -101,11 +103,11 @@ The parser can report a specific code such as `unclosed_delimiter` or fall back 
 | `invalid_repr` | a `@repr` the type cannot take | match the shape `@repr` requires |
 | `jump_out_of_defer` | a jump out of a `defer` action, including early return via `Option` or `Result` `?` | let the body fall through |
 | `effect_kind_mismatch` | a `needs` entry that names something that is not a service | name a service or a service bundle (never a layer, value or plain fn) |
-| `handle_needs_effect` | `handle ... with E` names an ordinary `service` or a non-service | declare `effect E { .. }`, or `provide` the service instead |
-| `missing_effect_clause` | a `handle` leaves an operation of its effect without a clause | add `op(params, k) => ...` for it |
-| `duplicate_effect_clause` | a `handle` has two clauses for one operation | merge them into one clause |
-| `unknown_effect_op` | a `handle` clause names an operation its effect does not declare | name one of the effect's operations, or drop the clause |
-| `effect_clause_arity` | a clause binds the wrong number of names, or no continuation `k` | bind the operation's parameters, then `k` |
+| `handle_needs_effect` | `handle` requires an effect | declare `effect E` or `provide` the service |
+| `missing_effect_clause` | unhandled operation | add `op(params, k) => ...` |
+| `duplicate_effect_clause` | two clauses for one operation | merge them |
+| `unknown_effect_op` | undeclared operation | correct or remove the clause |
+| `effect_clause_arity` | wrong binder count | bind all parameters, then `k` |
 | `loop_move_capture` | a closure in a loop captures a value the loop moves | copy it, or restructure the capture |
 | `block_expand` | a `provide`, `defer` or `scope` block whose expansion was refused | read the inner fault |
 | `missing_runtime` | the program calls into the runtime and the link found none of it | write the definition as a fn, or move it to a .blood file the build loads |

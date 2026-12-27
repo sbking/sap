@@ -261,7 +261,9 @@ priv struct ClosureKeeps {
     priv keeps: Vec<bool>
 }
 pub struct CalleeOracle {
-    priv handler_inputs: Vec<(u32, blood.LoanKind)> = []
+    priv handler: HandlerInputs = HandlerInputs {}
+    /// Prompt body calls whose continuations can reach an outer multi-shot effect.
+    priv replaying_bodies: Vec<blood.cfg.OpId> = []
     /// Lazily populated only when a body has an `Op.Call` with closure captures (`op_args[oi]`
     /// holds prepended capture sites followed by call actuals); empty otherwise.
     op_args: Vec<Vec<blood.cfg.Arg>> = []

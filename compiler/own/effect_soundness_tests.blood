@@ -116,6 +116,7 @@ fn event(tag: u64) -> $kty { $kty { raw: tag } }
 fn cancel(move k: $kty) { let std.effect.$handle { .. } = move k }
 fn send(move k: $kty, move x: u64) { let std.effect.$handle { .. } = move k }
 fn again(mut k: $kty, move x: u64) {}
+fn again_view(mut k: $kty, move x: u64) -> view u64 { x }
 fn resumed_view(move k: $kty, move x: u64) -> view u64 { let std.effect.$handle { .. } = move k; x }
 fn pass<U: ?Discard>(move x: U) -> U { x }
 fn hold(f: () -> u64) -> u64 { f() }
@@ -209,8 +210,8 @@ test "a direct event temporary cannot be aborted twice" {
 
 /// Spell the prompt around the closure call explicitly so this probe is
 /// independent of the surface syntax and lowering for handle.
-priv fn prompt_probe(body: str, handler: str, clause: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
-    let p = handler_probe("Resume", """
+priv fn prompt_probe(body: str, handler: str, clause: str, handle: str = "Resume") -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let p = handler_probe(handle, """
 fn invoke(body: () -> (), handler: (u64) -> ()) { body() }
 fn run(mut x: u64, mut y: u64) {
     invoke(|| { $body }, |tag: u64| { $handler })
@@ -239,7 +240,7 @@ fn run(mut x: u64, mut y: u64) {
     let prompt: blood.cfg.TempId = blood.Ordinal.of(p.cfg.temps.rows.len())
     p.cfg.temps.append(p.cfg.temp_ty(token))
     let push: blood.cfg.OpId = blood.Ordinal.of(p.cfg.ops.rows.len())
-    p.cfg.ops.append(.PromptPush { dst: prompt, handler: args[1], effect: blood.SlotPath { slots: [0] }, multi: false, tail: false })
+    p.cfg.ops.append(.PromptPush { dst: prompt, handler: args[1], effect: blood.SlotPath { slots: [0] }, multi: handle == "MultiResume", tail: false })
     p.cfg.spans.append(.None)
     blood.put(mut p.cfg.ops, call, .Call { dst, callee, args: [], type_args: [], evidence: [], conventions: [] })?
     blood.put(mut p.cfg.ops, pop, .PromptPop { dst: token, prompt, value: .Some(dst) })?
@@ -337,4 +338,276 @@ test "a failing clause and a suspending clause owe k on unwind" {
     }
     let guarded = handler_probe("Resume", "$head; defer cancel(move k); Pause.stop(); fail std.NotFound {} }")?
     assert probe_actual(guarded) == "accepted"
+}
+
+priv const PICK_SOURCE: str = """
+namespace std.test
+pub service Asserts { fn check(site: u64, ok: bool) }
+namespace std
+trait Discard {}
+trait Clone {}
+trait Copy {}
+namespace std.sync
+@interior_mut
+struct Cell { raw: u64 }
+namespace app
+multishot effect Pick { fn pick() -> u64 }
+fn choose() -> u64 needs { Pick } { Pick.pick() }
+fn forward_choice() -> u64 needs { Pick } { choose() }
+fn maybe(flag: bool) -> u64 needs { Pick } fails { std.NotFound } {
+    let value = choose()
+    if flag { fail std.NotFound {} }
+    value
+}
+struct Parcel<T> { item: T }
+enum Envelope<T> { Empty, Full { item: T } }
+
+"""
+
+priv fn pick_probe(source: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    effect_probe("${PICK_SOURCE}${source}")?
+}
+
+test "multishot replay rejects direct and cross-frame linear cleanup" {
+    for suspend in ["Pick.pick()", "choose()", "forward_choice()"] {
+        let p = pick_probe("fn run(move f: File) needs { Pick } { defer close(move f); let _ = $suspend }")?
+        assert p.verdict == "multishot_linear_consumed"
+        assert p.diags[0].site is .Expr
+        let explicit = pick_probe("fn run(move f: File) needs { Pick } { let _ = $suspend; close(move f) }")?
+        assert explicit.verdict == "multishot_linear_consumed"
+    }
+    let temp = pick_probe("""
+fn finish(move f: File, n: u64) { close(move f) }
+fn run() needs { Pick } { finish(File { raw: 0 }, choose()) }
+""")?
+    assert temp.verdict == "multishot_linear_consumed"
+}
+
+test "multishot reach follows a service operation's chosen layer" {
+    let p = pick_probe("""
+service Source { fn get() -> u64 }
+layer Picks: Source needs { Pick } { fn get() -> u64 { choose() } }
+fn run(move f: File) -> u64 needs { Pick } {
+    defer close(move f)
+    provide { Source = Picks } { Source.get() }
+}
+""")?
+    assert p.verdict == "multishot_linear_consumed"
+}
+
+test "multishot replay follows failure cleanup and loop backedges" {
+    let failure = pick_probe("""
+fn run(flag: bool, move f: File) needs { Pick } fails { std.NotFound } {
+    errdefer close(move f)
+    let _ = maybe(flag)?
+    assert false
+}
+""")?
+    assert failure.verdict == "multishot_linear_consumed"
+    let backedge = pick_probe("""
+fn run(move f: File) needs { Pick } {
+    loop (again: bool = false) {
+        if again { close(move f); break }
+        let _ = choose()
+        continue(true)
+    }
+}
+""")?
+    assert backedge.verdict == "multishot_linear_consumed"
+}
+
+test "multishot replay covers structural linear fields, collections and generic obligations" {
+    for ty in ["Parcel<File>", "Envelope<File>", "std.Vec<File>", "(File, str)"] {
+        let p = pick_probe("fn run(move x: $ty) -> $ty needs { Pick } { let _ = choose(); move x }")?
+        assert p.verdict == "multishot_linear_consumed"
+    }
+    let generic = pick_probe("fn run<T: ?std.Discard>(move x: T) -> T needs { Pick } { let _ = choose(); move x }")?
+    assert generic.verdict == "multishot_linear_consumed"
+    let partial = pick_probe("""
+struct Files { first: File, second: File }
+fn run(move files: Files) needs { Pick } {
+    close(move files.first)
+    defer close(move files.second)
+    let _ = choose()
+}
+""")?
+    assert partial.verdict == "multishot_linear_consumed"
+}
+
+test "multishot replay excludes spent prefixes and freshly produced obligations" {
+    for body in [
+        "let f = File { raw: 1 }; close(move f); let _ = choose()",
+        "let n = choose(); let f = File { raw: n }; defer close(move f)",
+        "loop { let n = choose(); let f = File { raw: n }; close(move f); if n == 0 { break } }",
+        "let f = File { raw: 1 }; close(move f); let _ = choose(); f = File { raw: 2 }; close(move f)",
+    ] {
+        let p = pick_probe("fn run() needs { Pick } { $body }")?
+        assert p.verdict == "accepted"
+    }
+    let result = pick_probe("multishot effect Make { fn open() -> File }\nfn run() needs { Make } { close(Make.open()) }")?
+    assert result.verdict == "accepted"
+    let abort_only = pick_probe("fn run(move f: File) needs { Pick } { errdefer close(move f); let _ = choose(); assert false }")?
+    assert abort_only.verdict == "accepted"
+}
+
+test "multishot replay rejects a suspended handler's own linear continuation" {
+    for handle in ["Resume", "MultiResume"] {
+        let p = handler_probe(handle, """
+multishot effect Pick { fn pick() -> u64 }
+fn run() needs { Pick } { let k = event(1); defer cancel(move k); let _ = Pick.pick() }
+""")?
+        assert probe_actual(p) == "multishot_linear_consumed"
+    }
+}
+
+test "multishot borrowed shots exclude overlapping returned views until their last use" {
+    let held = "let v = again_view(mut k, 1)"
+    let next = "again(mut k, 2)"
+    let read = "let _ = observe(v)"
+    let good = prompt_probe("x = 1", "y = tag", "$held; $read; $next; send(move k, 3)", "MultiResume")?
+    assert probe_actual(good) == "accepted"
+    let bad = prompt_probe("x = 1", "y = tag", "$held; $next; $read; cancel(move k)", "MultiResume")?
+    assert probe_actual(bad) == "live_view"
+    let final_shot = prompt_probe("x = 1", "y = tag", "$held; send(move k, 2); $read", "MultiResume")?
+    assert probe_actual(final_shot) == "live_view"
+    let shared = prompt_probe("let _ = x", "y = tag", "$held; $next; $read; cancel(move k)", "MultiResume")?
+    assert probe_actual(shared) == "accepted"
+}
+
+priv fn handled_probe(source: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe_closed_home("""
+namespace std
+pub linear struct std.effect.Resume<T, R> { priv handle: u64 }
+pub linear struct std.effect.MultiResume<T, R> { priv handle: u64 }
+pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
+    std.effect.resume(move k, move value)
+}
+pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) { std.effect.abort(move k) }
+namespace app
+linear struct File { raw: u64 }
+fn close(move f: File) { let File { .. } = move f }
+effect Ask { fn ask() -> u64 }
+multishot effect Pick { fn pick() -> u64 }
+fn choose() -> u64 needs { Pick } { Pick.pick() }
+$source
+""", ".run")?
+}
+
+test "multishot shots mutate an outer borrow sequentially and consume the handle" {
+    let p = handled_probe("""
+fn run(mut x: u64) -> u64 {
+    handle { let n = Pick.pick(); x += n; x } with Pick {
+        pick(k) => { let a = resume(mut k, 1); let b = resume(mut k, a); resume(move k, b) }
+    }
+}
+""")?
+    assert p.verdict == "accepted"
+    assert p.cfg.ops.rows.any({ op => op is .PromptPush { multi: true } })
+}
+
+test "multishot consumption stops at the matching delimiter" {
+    let outer = handled_probe("""
+fn run(move f: File) -> u64 needs { Ask, Pick } {
+    defer close(move f)
+    handle { Ask.ask() + choose() } with Pick { pick(k) => resume(move k, 3) }
+}
+""")?
+    assert outer.verdict == "accepted"
+    let inner = handled_probe("""
+fn run() -> u64 {
+    handle { let f = File { raw: 0 }; defer close(move f); choose() } with Pick {
+        pick(k) => resume(move k, 3)
+    }
+}
+""")?
+    assert inner.verdict == "multishot_linear_consumed"
+    let residual = handled_probe("""
+fn run(move f: File) -> u64 needs { Pick } {
+    defer close(move f)
+    handle { Ask.ask() + choose() } with Ask { ask(k) => resume(move k, 3) }
+}
+""")?
+    assert residual.verdict == "multishot_linear_consumed"
+}
+
+test "multishot reach through a resumed body includes the handler frame" {
+    let clause = "ask(k) => { let f = File { raw: 0 }; defer close(move f); resume(move k, 3) }"
+    let inner = "handle { Ask.ask() + choose() } with Ask { $clause }"
+    let direct = handled_probe("fn run() -> u64 needs { Pick } { $inner }")?
+    assert direct.verdict == "multishot_linear_consumed"
+    let nested = handled_probe("""
+fn run() -> u64 {
+    handle { $inner } with Pick { pick(k) => resume(move k, 4) }
+}
+""")?
+    assert nested.verdict == "multishot_linear_consumed"
+    let unrelated = handled_probe("fn run() -> u64 needs { Pick } { handle { Ask.ask() } with Ask { $clause } }")?
+    assert unrelated.verdict == "accepted"
+    let earlier = handled_probe("fn run() -> u64 needs { Pick } { handle { choose() + Ask.ask() } with Ask { $clause } }")?
+    assert earlier.verdict == "accepted"
+}
+
+test "multishot clauses can suspend to an outer effect of the same type" {
+    let p = handled_probe("""
+fn run(move f: File) -> u64 needs { Pick } {
+    defer close(move f)
+    handle { choose() } with Pick { pick(k) => { abort(move k); choose() } }
+}
+""")?
+    assert p.verdict == "multishot_linear_consumed"
+}
+
+test "multishot returned loans exclude another shot in an outlined handler" {
+    let p = handled_probe("""
+fn observe(v: view u64) -> u64 { v }
+fn run(mut x: u64) -> view u64 {
+    handle { x = choose(); x } with Pick {
+        pick(k) => {
+            let a = resume(mut k, 1)
+            let b = resume(move k, 2)
+            let _ = observe(a)
+            b
+        }
+    }
+}
+""")?
+    assert p.verdict == "live_view"
+}
+
+test "multishot cloning requires structural Clone for live owned values" {
+    for ty in ["std.sync.Cell", "Parcel<std.sync.Cell>", "Envelope<std.sync.Cell>", "std.Vec<std.sync.Cell>"] {
+        let p = pick_probe("fn run(move x: $ty) -> $ty needs { Pick } { let _ = choose(); move x }")?
+        assert p.verdict == "multishot_non_cloneable_capture"
+    }
+    let unbound = pick_probe("fn run<T>(move x: T) -> T needs { Pick } { let _ = Pick.pick(); move x }")?
+    assert unbound.verdict == "multishot_non_cloneable_capture"
+    let read_only = pick_probe("fn run(move x: std.sync.Cell) -> u64 needs { Pick } { let _ = choose(); x.raw }")?
+    assert read_only.verdict == "multishot_non_cloneable_capture"
+    let temp = pick_probe("""
+fn make() -> std.sync.Cell { std.sync.Cell { raw: 2 } }
+fn use_cell(move x: std.sync.Cell, n: u64) -> u64 { x.raw + n }
+fn run() -> u64 needs { Pick } { use_cell(make(), choose()) }
+""")?
+    assert temp.verdict == "multishot_non_cloneable_capture"
+}
+
+test "multishot cloning allows Copy and Clone owners, loans and dead values" {
+    for ty in ["u64", "str", "std.Vec<u64>", "Parcel<str>", "Envelope<std.Vec<u64>>"] {
+        let p = pick_probe("fn run(move x: $ty) -> $ty needs { Pick } { let _ = choose(); move x }")?
+        assert p.verdict == "accepted"
+    }
+    for code in [
+        "fn run<T: std.Clone>(move x: T) -> T needs { Pick } { let _ = choose(); move x }",
+        "fn run<T: std.Clone>(move x: Parcel<T>) -> Parcel<T> needs { Pick } { let _ = choose(); move x }",
+        "fn run<T: std.Copy>(move x: T) -> T needs { Pick } { let _ = choose(); x }",
+        "fn run(x: std.sync.Cell) -> u64 needs { Pick } { let _ = choose(); x.raw }",
+        "fn run(mut x: std.sync.Cell) needs { Pick } { x.raw = choose() }",
+        "fn run(move x: std.sync.Cell) -> u64 needs { Pick } { let n = x.raw; n + choose() }",
+        "fn run() -> std.sync.Cell needs { Pick } { std.sync.Cell { raw: choose() } }",
+        "fn run(move x: std.sync.Cell) -> std.sync.Cell needs { Pause, Pick } { wait(); move x }",
+        "fn run(move f: File) needs { Pause, Pick } { defer close(move f); Pause.stop(); wait() }",
+    ] {
+        let p = pick_probe(code)?
+        assert p.verdict == "accepted"
+    }
 }

@@ -3,6 +3,40 @@ namespace blood.own;
 @derive(Copy, Eq)
 priv enum ClosureSite { Absent, One(blood.cfg.OpId), Many }
 
+priv fn multishot_effect(env: blood.Sigs, effect: blood.Hash) -> bool {
+    let row = env.defs.index_of(effect) ?? return false
+    row < env.sig_count() && env.sig_view(row).node is .Service { mode: .MultiShot }
+}
+
+/// Only the body call immediately under a prompt discharges its effect.
+/// The handler clause runs outside that prompt.
+priv fn prompt_effect(g: blood.cfg.Cfg, env: blood.Sigs, block: blood.cfg.Block) -> Option<blood.Hash> {
+    if block.ops.len() < 2 { return .None }
+    let .PromptPush { effect } = g.op_view(block.ops[block.ops.len() - 2]) else { return .None }
+    blood.def_at(env, effect)
+}
+
+/// A resume re-enters the handled body. The body call already accounts
+/// for those effects in its caller, and the handler checks its own suffix.
+priv fn suspend_effects(g: blood.cfg.Cfg, env: blood.Sigs, oracle: CalleeOracle, block: blood.cfg.Block) -> Vec<blood.Hash> {
+    if !(block.term is .Fallible { abort: .Some }) || block.ops.len() == 0 { return [] }
+    let pos = block.ops.len() - 1
+    let oi = blood.Ordinal.index(block.ops[pos])
+    match g.ops.rows[oi] {
+        .EffectPerform { target } => [blood.def_at(env, target.effect) ?? return []]
+        .Call => {
+            let si = oracle_sig_idx(oracle, oi)
+            if si == std.u32.MAX { return [] }
+            let effects = oracle.summaries[si.to_u64()].control_effects
+            if prompt_effect(g, env, block) is .Some(handled) {
+                return [h for h in effects if h != handled]
+            }
+            effects.clone()
+        }
+        _ => []
+    }
+}
+
 priv fn sg_local_is_fn(g: blood.cfg.Cfg, local: u32) -> bool {
     let lu = local.to_u64()
     lu < g.locals.rows.len() && {
@@ -83,6 +117,15 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
     let self_idx: u32 = std.u32.MAX
     let op_joins_task: Vec<bool> = Vec.filled(nops, false)
     let has_closures = cl_tbl.closures.rows.len() > 0
+    let prompts: Vec<(blood.cfg.OpId, blood.Hash)> = []
+    let replaying_bodies: Vec<blood.cfg.OpId> = []
+    if has_closures && g.ops.rows.any({ op => op is .PromptPush }) {
+        for block in g.blocks.rows {
+            if block.term is .Fallible { abort: .Some } && prompt_effect(g, env, block) is .Some(h) {
+                prompts.push((block.ops[block.ops.len() - 1], h))
+            }
+        }
+    }
     let call_captures: Vec<Vec<blood.cfg.UseId>> = if has_closures { Vec.filled(nops, Vec.new<blood.cfg.UseId>()) } else { [] }
     let op_args: Vec<Vec<blood.cfg.Arg>> = []
     let intrinsic_cache: Map<u64, u32> = Map.new()
@@ -121,7 +164,12 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
                             let next_caps = sg_closure_cap_formal_sites(g, cap_formal, call_captures[oi])
                             let cbody = check_closure_input(cl_tbl, cl)?
                             let next_tbl = if cbody.closures.rows.len() != 0 && !cbody.closures.rows.any(|c| c.body.blocks.rows.len() == 0) { cbody } else { cl_tbl }
-                            sg_closure_sig_with_tbl(cbody, owner, next_tbl, self_row, env, slot_sigs, self_sig, group_sigs, next_caps, target_os_mask)?
+                            let prompt: Option<blood.Hash> = for (call, effect) in prompts {
+                                if call == op { break .Some(effect) }
+                            } else { .None }
+                            let (sig, replay) = closure_sig_with_tbl(cbody, owner, next_tbl, self_row, env, slot_sigs, self_sig, group_sigs, next_caps, target_os_mask, 0, prompt)?
+                            if replay { replaying_bodies.push(op) }
+                            sig
                         }
                         let out = summaries.len().to_u32()
                         summaries.push(s)
@@ -242,7 +290,7 @@ priv fn build_callee_oracle_tables(g: blood.cfg.Cfg, owner: blood.cfg.Cfg, cl_tb
     // `Op.Closure` `sg_closure_unshared` walks after `g.closures` is pruned or drained; `call_captures`
     // stays `has_closures`-only.
     let (keep_slots, keep_env) = sg_oracle_keep_flags(g, env, slot_sigs, has_closures, has_closure_op)
-    let oracle = CalleeOracle { op_args, call_captures, slot_sigs: [], self_sig: .None, group_sigs: [], op_sig_idx, summaries, op_joins_task, closure_changes, closure_keeps, target_os_mask }
+    let oracle = CalleeOracle { op_args, call_captures, slot_sigs: [], self_sig: .None, group_sigs: [], op_sig_idx, summaries, op_joins_task, closure_changes, closure_keeps, target_os_mask, replaying_bodies }
     (oracle, keep_slots, keep_env)
 }
 

@@ -186,16 +186,147 @@ priv fn check_continuations(ctx: CheckBodyCtx, mut out: CheckResult) {
     }
 }
 
+priv fn multishot_site(ctx: CheckBodyCtx, block: blood.cfg.Block) -> bool {
+    if block.ops.len() != 0 && ctx.g.op_view(block.ops[block.ops.len() - 1]) is .ContResume {
+        return ctx.oracle.handler.resumes_multishot
+    }
+    suspend_effects(ctx.g, ctx.env, ctx.oracle, block).any({ h => multishot_effect(ctx.env, h) })
+}
+
+/// Index local obligations by leaf, and registers by temporary (even
+/// temporaries without a place). A projected fill only replaces its path.
+priv fn suffix_touch(ctx: CheckBodyCtx, groups: Vec<Option<OwnPathId>>, id: blood.cfg.OpId, touch: blood.cfg.Touch, mut bits: ModeSlabGenKill) {
+    let take = if touch.operand is .Site { site } {
+        let ui = blood.Ordinal.index(site)
+        ctx.mode.rpo.use_consumer[ui] == id && ctx.mode.releases[ui] == .Take
+    } else { touch.access is .Consume }
+    if !take && !(touch.access is .Fill | .Define) { return }
+    let register = match touch.operand {
+        .Temp { temp } => temp
+        _ => {
+            let path = live_operand_path(ctx.g, ctx.domains, touch.operand) ?? return
+            let p = ctx.domains.tree.paths[blood.Ordinal.index(path)]
+            let .Temp { temp } = p.root else {
+                live_owner_path(ctx.domains, groups, path, mut bits, take)
+                return
+            }
+            if !take && p.steps.len() != 0 { return }
+            temp
+        }
+    }
+    let bit = ctx.domains.leaves.len() + blood.Ordinal.index(register)
+    if take { LiveSink.gen(mut bits, bit) } else { LiveSink.kill(mut bits, bit) }
+}
+
+/// A bit at block entry means some reachable path consumes the incoming
+/// value before a replacement. Reuse the role table and the backward solver
+/// so cleanup blocks, nested unwinds and loop backedges are ordinary edges.
+priv fn suffix_takes(ctx: CheckBodyCtx, w: u64) -> Vec<u64> {
+    let nb = ctx.g.blocks.rows.len()
+    let temp_base = ctx.domains.leaves.len()
+    let groups = [live_enum_group(ctx.domains, leaf.path) for leaf in ctx.domains.leaves]
+    let bits = ModeSlabGenKill { kill: Vec.filled(nb * w, 0u64), gen: Vec.filled(nb * w, 0u64), off: 0 }
+    for bid in ctx.mode.rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        let block = ctx.g.blocks.rows[bi]
+        bits.off = bi * w
+        match block.term {
+            .Return { value } | .Raise { value } | .Nonlocal { value: .Some(value) } =>
+                LiveSink.gen(mut bits, temp_base + blood.Ordinal.index(value))
+            .Fallible { failures } => for edge in failures { LiveSink.kill(mut bits, temp_base + blood.Ordinal.index(edge.error)) }
+            _ => ()
+        }
+        for edge in block.edge_args { for t in edge.args { LiveSink.gen(mut bits, temp_base + blood.Ordinal.index(t)) } }
+        let pos = block.ops.len()
+        while pos > 0 {
+            pos -= 1
+            let id = block.ops[pos]
+            let oi = blood.Ordinal.index(id)
+            let ti = ctx.domains.op_touch_off[oi + 1].to_u64()
+            while ti > ctx.domains.op_touch_off[oi].to_u64() {
+                ti -= 1
+                suffix_touch(ctx, groups, id, ctx.domains.op_touches[ti], mut bits)
+            }
+        }
+        for param in block.params { LiveSink.kill(mut bits, temp_base + blood.Ordinal.index(param.temp)) }
+    }
+    let (entry, _) = mode_solve_backward(ctx.mode.rpo, nb, w, bits.kill, bits.gen)
+    entry
+}
+
+/// The abort edge of this suspension disposes of the original frame once.
+/// Subsequent suspensions in a resumed suffix can themselves be aborted.
+priv fn resumed_takes(block: blood.cfg.Block, entry: Vec<u64>, w: u64) -> Vec<u64> {
+    let .Fallible { ok, failures, interrupt } = block.term else { return [] }
+    let takes = Vec.filled(w, 0u64)
+    live_or(mut takes, 0, entry, blood.Ordinal.index(ok) * w, w)
+    for edge in failures { live_or(mut takes, 0, entry, blood.Ordinal.index(edge.to) * w, w) }
+    if interrupt is .Some(to) { live_or(mut takes, 0, entry, blood.Ordinal.index(to) * w, w) }
+    takes
+}
+
+/// The v0 frame clones every owned non-Copy capture, even a read-only
+/// one. TypeOwn.copyable is the structural Clone answer, including bounds.
+priv fn non_cloneable_capture(ty: TypeOwn) -> bool {
+    !ty.linear && !ty.implicit_copy && !ty.copyable
+}
+
+priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, takes: Vec<u64>, in_place_borrow: Vec<bool>, mut cur: StateCursor, mut out: CheckResult) {
+    let bi = blood.Ordinal.index(bid)
+    let block = ctx.g.blocks.rows[bi]
+    let id = block.ops[block.ops.len() - 1]
+    let nl = ctx.g.locals.rows.len()
+    let live = ctx.mode.live_val
+    let base = bi * live.word_stride.to_u64()
+    let leaf_off = flow_words_2bit(nl)
+    flow_load_cursor(mut cur, ctx.flow.slabs, bid)
+    for op in block.ops { flow_step_standing_op(ctx.g, ctx.domains, ctx.mode, op, mut cur) }
+    for li in 0..nl {
+        if ctx.domains.local_root_cap[li] != .Owned || in_place_borrow[li] { continue }
+        let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.locals.rows[li].ty)]
+        // As in live_emit_all_drops, a freshly built linear aggregate
+        // holding a reference still owns its linear obligations.
+        if !ty.linear && (ctx.mode.local_storage[li] == .Borrowed || !non_cloneable_capture(ty)) { continue }
+        let captured = own_bit(live.exit_words, base, li) && flow_get2(cur.leaves, 0, li) >= 2
+        for k in ctx.domains.local_leaf_off[li].to_u64()..ctx.domains.local_leaf_off[li + 1].to_u64() {
+            let i = ctx.domains.local_leaf_ids[k].to_u64()
+            let leaf = ctx.domains.leaves[i]
+            if flow_get2(cur.leaves, leaf_off, i) < 2 { continue }
+            if leaf.linear && own_bit(takes, 0, i) {
+                check_note(ctx.g, mut out, id, .MultishotLinearConsumed, .Some(leaf.path), ctx.domains)
+                break
+            }
+            if own_bit(ctx.live.owner_exit, bi * ctx.live.owner_stride.to_u64(), i) { captured = true }
+        }
+        if captured && non_cloneable_capture(ty) {
+            let path = flow_root(ctx.domains, .Local { local: blood.Ordinal.of(li) })
+            check_note(ctx.g, mut out, id, .MultishotNonCloneableCapture, path, ctx.domains)
+        }
+    }
+    for ti in 0..ctx.g.temps.rows.len() {
+        if !own_bit(live.exit_words, base, nl + ti) || ctx.mode.temp_mode[ti] == .Lent || ti == dst.to_u64() { continue }
+        if block.term is .Fallible { failures } && failures.any({ f => blood.Ordinal.index(f.error) == ti }) { continue }
+        let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.temps.rows[ti])]
+        if ty.linear && ctx.mode.temp_mode[ti] == .Own && own_bit(takes, 0, ctx.domains.leaves.len() + ti) {
+            check_note(ctx.g, mut out, id, .MultishotLinearConsumed, .None, ctx.domains)
+        } else if non_cloneable_capture(ty) {
+            check_note(ctx.g, mut out, id, .MultishotNonCloneableCapture, .None, ctx.domains)
+        }
+    }
+}
+
 /// A register temporary has no local drop slot. Check the obligations that
 /// cross a branch on each edge, including the pre-suspension temporaries on
 /// unwind. A result born only on success cannot discharge an older obligation.
-priv fn check_effect_edges(ctx: CheckBodyCtx, mut out: CheckResult) {
+priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cur: StateCursor, mut out: CheckResult) {
     let has_k = ctx.domains.type_own.any({ own => own.continuation.is_some() })
     if !has_k && !ctx.g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return }
     let live = ctx.mode.live_val
     let w = live.word_stride.to_u64()
     let nl = ctx.g.locals.rows.len()
     let traps = live_unreachable_blocks(ctx.g, ctx.mode)
+    let stride = (ctx.domains.leaves.len() + ctx.g.temps.rows.len() + 63) / 64
+    let takes: Vec<u64> = []
     for bid in ctx.mode.rpo.order {
         let bi = blood.Ordinal.index(bid)
         let blk = ctx.g.blocks.rows[bi]
@@ -204,6 +335,10 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, mut out: CheckResult) {
         let dst = if suspend && blk.ops.len() > 0 {
             ctx.domains.op_def_temp[blood.Ordinal.index(blk.ops[blk.ops.len() - 1])]
         } else { std.u32.MAX }
+        if suspend && multishot_site(ctx, blk) {
+            if takes.len() == 0 { takes = suffix_takes(ctx, stride) }
+            check_multishot(ctx, bid, dst, resumed_takes(blk, takes, stride), in_place_borrow, mut cur, mut out)
+        }
         for ti in 0..ctx.g.temps.rows.len() {
             if !own_bit(live.exit_words, bi * w, nl + ti) { continue }
             let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.temps.rows[ti])]
@@ -221,6 +356,27 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, mut out: CheckResult) {
             }
         }
     }
+}
+
+/// In the flat closure table an inner handler may precede the closure
+/// that installs its prompt. Check the maker first so we can pass its
+/// resolved body effects and borrowed inputs to each handler.
+priv fn handler_check_order(g: blood.cfg.Cfg) -> Vec<u64> {
+    if !g.closures.rows.any({ c => c.body.ops.rows.any({ op => op is .PromptPush }) }) { return [] }
+    let seen = Vec.filled(g.closures.rows.len(), false)
+    let order: Vec<u64> = []
+    let chain: Vec<u64> = []
+    for i in 0..g.closures.rows.len() {
+        let ci = i
+        while !seen[ci] {
+            seen[ci] = true
+            chain.push(ci)
+            if !g.closures.rows[ci].body.ops.rows.any({ op => op is .HandlerEvent }) { break }
+            ci = check_closure_parent(g, ci) ?? break
+        }
+        while chain.len() != 0 { order.push(chain.pop() ?? break) }
+    }
+    order
 }
 
 /// Handler state is exclusively borrowed for the entire dynamic extent

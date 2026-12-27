@@ -970,13 +970,14 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
 }
 
 /// The distinct definition digests of the control effects in `needs`, in `needs` (slot) order.
-priv fn sg_control_effects(env: blood.Sigs, needs: Vec<blood.SlotPath>) -> Vec<blood.Hash> {
+priv fn sg_control_effects(env: blood.Sigs, needs: Vec<blood.SlotPath>, owner: u32 = std.u32.MAX) -> Vec<blood.Hash> {
     let out: Vec<blood.Hash> = []
     for path in needs {
-        let Option.Some(row) = blood.row_at(env, path) else { continue }
-        if row.to_u64() >= env.sigs.len() { continue }
-        if !(env.sigs[row.to_u64()].node is blood.SigNode.Service { mode: blood.ServiceMode.OneShot, .. } || env.sigs[row.to_u64()].node is blood.SigNode.Service { mode: blood.ServiceMode.MultiShot, .. }) { continue }
-        let Option.Some(h) = blood.def_at(env, path) else { continue }
+        let .Some(row) = blood.row_from(env, owner, path) else { continue }
+        if row.to_u64() >= env.defs.len() { continue }
+        let .Service { mode } = env.sig_view(row.to_u64()).node else { continue }
+        if !mode.is_control() { continue }
+        let h = env.defs[row.to_u64()]
         if !out.contains(h) { out.push(h) }
     }
     out
