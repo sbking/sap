@@ -11,6 +11,7 @@ For people working on Blood itself. To learn or use the language, start with [`b
 | [`blood-defaults.md`](blood-defaults.md) | Runtime and `std` defaults, what each one trades away and how to override it |
 | [`features/ownership-spec.md`](features/ownership-spec.md) | The sixteen ownership rules, with programs the checker accepts and refuses |
 | [`features/algebraic-effects-spec.md`](features/algebraic-effects-spec.md) | Phase 1 (one-shot) and Phase 2 (multi-shot) algebraic effects design and soundness spec |
+| [`features/algebraic-effects-phase3-spec.md`](features/algebraic-effects-phase3-spec.md) | Phase 3A (ergonomics, prefix sharing) and Phase 3B (storable & portable continuations) spec |
 | [`releasing.md`](releasing.md) | Releasing the compiler and the command-line tools |
 | [`targets.md`](targets.md) | Supported `--target` values, outputs and status |
 | [`windows-bootstrap.md`](windows-bootstrap.md) | Building Blood on Windows |

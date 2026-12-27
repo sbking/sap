@@ -5,6 +5,7 @@ docs/README.md	2000
 docs/blood-defaults.md	8200
 docs/compiler-workflow.md	7500
 docs/features/algebraic-effects-spec.md	26000
+docs/features/algebraic-effects-phase3-spec.md	20000
 docs/features/ownership-spec.md	8000
 docs/guide/README.md	2500
 docs/invariants.md	8192
