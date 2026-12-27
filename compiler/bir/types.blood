@@ -738,13 +738,15 @@ pub struct BirFunction {
 /// continuation runtime enters to unwind this frame when a continuation that suspended here is
 /// dropped: the checked `DeferExit.Unwinding` chain, ending in `BirTerminator.Interrupt`, which no
 /// ordinary path reaches. Matches `SiteFrameLayout.abort_block`.
-@derive(Eq, bind.Pack, Copy)
+@derive(Eq, bind.Pack)
 pub struct BirAbortSite {
     pub block: u32
     pub inst: u32
     pub abort_block: u32
     /// The checked suffix can be replayed, even when its prompt lives in another unit.
     pub multi: bool = false
+    /// Owned slots certified immutable on every exit, including immediate abort.
+    pub shared_slots: Vec<u32> = []
 }
 
 pub struct BirFunctionEntry { def: u32, function: BirFunction }

@@ -853,6 +853,7 @@ priv fn finish_bind_runtime(units: Vec<FinalUnit>, by_hash: Map<blood.Hash, u64>
         if op_want != 0 && (found & op_want) != op_want {
             for cu in units {
                 let f = finish_decode_unit(cu)?
+                found = found | blood.link.rt_frame_bits(f)
                 for b in f.blocks { for inst in b.insts { found = found | blood.link.rt_op_bits(inst.op) | finish_op_utf8_bits(op_want & ~found, units.view_of(), nominals, cu, f, inst.op)? } }
                 if (found & op_want) == op_want { break }
             }

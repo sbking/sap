@@ -659,6 +659,7 @@ priv fn close_check_dirty_runtime(units: [FinalUnit], dirty_indices: [u64], runt
         let cu = units[idx]
         if op_want != 0u64 && (found & op_want) != op_want {
             let .Some(f) = (try blood.link.decode_unit_body(cu.unit)).ok() else { return false }
+            found = found | blood.link.rt_frame_bits(f)
             for b in f.blocks {
                 for inst in b.insts {
                     found = found | blood.link.rt_op_bits(inst.op)

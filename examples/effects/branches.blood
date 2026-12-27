@@ -132,3 +132,41 @@ pub fn final_shot() -> u8 {
     }
     if result == 42 { 0 } else { 1 }
 }
+
+priv fn look_up_all() -> u64 {
+    handle { lookup() } with Choice {
+        flip(k) => resume(mut k, false) + resume(move k, true)
+    }
+}
+
+priv fn rank(keep: bool, prune: bool) -> u64 {
+    handle { ranked(keep) } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            if prune { abort(move k); left } else { left + resume(move k, true) }
+        }
+    }
+}
+
+priv fn repeated() -> u64 {
+    handle {
+        handle { read_table() } with Choice {
+            flip(k) => {
+                let left = {
+                    errdefer abort(move k)
+                    resume(mut k, false)
+                }
+                left + resume(move k, true)
+            }
+        }
+    } with Ask {
+        ask(k) => resume(move k, 5)
+    }
+}
+
+priv fn map_choices(xs: [u64]) -> u64 {
+    handle { mapped(xs) } with Choice {
+        flip(k) => resume(mut k, false) + resume(move k, true)
+        return(row) => row[0] + row[1]
+    }
+}

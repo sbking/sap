@@ -253,10 +253,8 @@ priv fn eff_arg(a: compiler.BirCallArg, f: EvalFrame, h: Heap) -> Val fails { Tr
 priv fn eff_abort_pc(m: compiler.BirModule, func: u32, pc: EvalPc) -> EvalPc fails { Gap } {
     let k = func.to_u64()
     if k >= m.functions.len() || pc.ip == 0 { fail eff_gap("a suspended frame outside the module") }
-    let ip = pc.ip - 1
-    for s in m.functions[k].function.abort_sites {
-        if s.block == pc.bb && s.inst.to_u64() == ip { break EvalPc { bb: s.abort_block, ip: 0 } }
-    } else { fail eff_gap("a suspend site without its abort edge") }
+    let site = m.functions[k].function.abort_site(pc.bb, pc.ip - 1) ?? fail eff_gap("a suspend site without its abort edge")
+    EvalPc { bb: site.abort_block, ip: 0 }
 }
 
 /// Whether the call before `pc` in function `func` passes a `mut` argument by place.
@@ -522,11 +520,9 @@ priv fn eff_cont_shot(m: compiler.BirModule, mut bc: ByteCode, slot: u64, mut v:
     }
 }
 
-/// A copy of live continuation `slot` whose owned values stand apart from the entry's: each
-/// suspended frame's owned slots and boxed registers are cloned as a guest `.clone()` would
-/// (`eff_frame_own`), its borrowed parameters stay shared, and the copy's lent string bytes join
-/// the clock with the other suspended frames'. `f` is the resuming frame, charged for the copies;
-/// a failed copy leaves the heap and clock as they were.
+/// A shot retains the same GC roots for borrowed parameters and immutable
+/// prefix slots. Charge its lent bytes and private guest copies to the clock.
+/// A failed copy leaves the heap and clock as they were.
 priv fn eff_cont_copy(m: compiler.BirModule, mut bc: ByteCode, eff: VmEffects, slot: u64, f: EvalFrame, mut h: Heap, mut clk: EvalClock) -> DetachedCont fails { Trap, Gap } {
     if slot >= eff.conts.len() { fail eff_gap("a continuation resumed or aborted twice") }
     let hmk = heap_mark(h)
@@ -539,8 +535,11 @@ priv fn eff_cont_copy(m: compiler.BirModule, mut bc: ByteCode, eff: VmEffects, s
         .Some(d) => d.clone()
         .None => fail eff_gap("a continuation resumed or aborted twice")
     }
-    for i in 0..c.frames.len() { eff_frame_own(m, mut bc, mut c.frames[i].caller, f, mut h, mut clk)? }
-    eff_frame_own(m, mut bc, mut c.active, f, mut h, mut clk)?
+    for i in 0..c.frames.len() {
+        let pc = c.frames[i].pc
+        eff_frame_own(m, mut bc, mut c.frames[i].caller, pc, f, mut h, mut clk)?
+    }
+    eff_frame_own(m, mut bc, mut c.active, c.active_pc, f, mut h, mut clk)?
     let lent = c.active.lent_bytes
     for r in c.frames { lent = seq_cap_add(lent, r.caller.lent_bytes) }
     if lent != 0 {
@@ -550,17 +549,20 @@ priv fn eff_cont_copy(m: compiler.BirModule, mut bc: ByteCode, eff: VmEffects, s
     c
 }
 
-/// Clones the owned values of a copied suspended frame `g` the way a guest `.clone()` clones them
-/// (`eval_clone_ty_plan`): every slot but a `view` or `mut` parameter's, by the slot's type, and
-/// every boxed register, by its register type. A `view` or `mut` parameter is a borrow of a place
-/// outside the frame, so the copy keeps reading the same value. `f` is charged for the copies.
-priv fn eff_frame_own(m: compiler.BirModule, mut bc: ByteCode, mut g: EvalFrame, f: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+/// Clone private slots and boxed registers as a guest clone would. The
+/// saved PC follows the suspension in each caller and in the performer.
+priv fn eff_frame_own(m: compiler.BirModule, mut bc: ByteCode, mut g: EvalFrame, pc: EvalPc, f: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
     let k = g.func.to_u64()
     if k >= m.functions.len() { fail eff_gap("a suspended frame outside the module") }
     let borrowed: Vec<bool> = Vec.filled(g.slots.len(), false)
     for p in m.functions[k].function.params {
         let s = p.slot.to_u64()
         if !(p.convention is .Move) && s < borrowed.len() { borrowed[s] = true }
+    }
+    if pc.ip > 0 && m.functions[k].function.abort_site(pc.bb, pc.ip - 1) is .Some(site) {
+        for slot in site.shared_slots {
+            if slot.to_u64() < borrowed.len() { borrowed[slot.to_u64()] = true }
+        }
     }
     let typed = m.functions[k].function.slots.len()
     for s in 0..g.slots.len() {

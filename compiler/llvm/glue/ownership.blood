@@ -404,7 +404,9 @@ pub fn drop_slot(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut me
         if owns_buf(m, ty, mut memo.abi) && !(fe.states[si] is SlotState.Uninit) && staged_def(c, slot) is Option.None {
             let p = slot_ptr(fe, slot)?
             let done = if cont_tracked(fe, slot) { cont_guard(mut out, mut fe, slot) } else { "" }
+            let end = cont_prefix_guard(mut out, mut fe, slot, .Root)
             emit_drop_call(mut out, mut fe, c, m, mut memo, ty, p)?
+            cont_guard_end(mut out, fe, end)
             cont_guard_end(mut out, fe, done)
             cont_set_occupied(mut out, fe, slot, .Uninit)
             if clear is DropStorage.Clear && flags.needs_zero { zero_value(mut out, fe, c, m, mut memo, ty, p, ValueStorage.Slot) }
@@ -639,7 +641,9 @@ pub fn init_value(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut m
 
 priv fn drop_replaced(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, ty: u32, ptr: str, slot: Option<u32>) fails { BodyGap } {
     let done = if slot is .Some(id) && cont_tracked(fe, id) { cont_guard(mut out, mut fe, id) } else { "" }
+    let end = if slot is .Some(id) { cont_prefix_guard(mut out, mut fe, id, .Root) } else { "" }
     glue_drop(mut out, mut fe, c, m, mut memo, ty, ptr)?
+    cont_guard_end(mut out, fe, end)
     cont_guard_end(mut out, fe, done)
 }
 
@@ -754,7 +758,9 @@ pub fn push_solved_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
             if place.projections.len() != 0 {
                 if flag is Option.Some { fail BodyGap { reason: "projected drop flag" } }
                 let (ptr, ty) = walk_place(mut out, mut fe, c, m, mut memo, place, true)?
+                let end = cont_prefix_guard(mut out, mut fe, id, .Projection)
                 glue_drop(mut out, mut fe, c, m, mut memo, ty, ptr)?
+                cont_guard_end(mut out, fe, end)
                 if owns_buf(m, ty, mut memo.abi) { zero_value(mut out, fe, c, m, mut memo, ty, ptr, ValueStorage.Slot) }
             } else if slot.ownership is BirSlotOwn.Lexical {
                 let ptr = slot_ptr(fe, id)?
@@ -769,7 +775,9 @@ pub fn push_solved_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                     push_ir_cond_br(mut out, fe, occupied, destroy, empty)
                     push_ir_label(mut out, destroy)
                 }
+                let end = cont_prefix_guard(mut out, mut fe, id, .Root)
                 glue_drop(mut out, mut fe, c, m, mut memo, slot.ty, ptr)?
+                cont_guard_end(mut out, fe, end)
                 cont_set_occupied(mut out, fe, id, .Uninit)
                 if slot.guarded {
                     let full = ir_id("%full_", id.to_u64())

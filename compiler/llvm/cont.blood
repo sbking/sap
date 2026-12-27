@@ -404,6 +404,88 @@ priv fn cont_transfer_flags(
     }
 }
 
+priv struct ContPrefix {
+    priv size: u64
+    priv drop: str
+}
+
+priv fn cont_prefix_decls(mut fe: FnEmitter) {
+    let alloc = RT_HOOK_CONT_PREFIX_ALLOC
+    cont_push_decl_once(mut fe, c_decl(alloc, "declare ptr @$alloc(i64, i64, ptr)"))
+    for name in [RT_HOOK_CONT_PREFIX_RETAIN, RT_HOOK_CONT_PREFIX_RELEASE] {
+        cont_push_decl_once(mut fe, c_decl(name, "declare void @$name(ptr)"))
+    }
+}
+
+priv fn cont_has_prefix(fe: FnEmitter, id: u32) -> bool {
+    id.to_u64() < fe.cont_prefixes.len() && fe.cont_prefixes[id.to_u64()].is_some()
+}
+
+@derive(Copy)
+priv enum PrefixDrop { Root, Projection }
+
+/// Only the private arm may run ordinary drop glue. Projected drops skip
+/// the shared bytes until the last field empties the root.
+priv fn cont_prefix_guard(mut out: str, mut fe: FnEmitter, id: u32, part: PrefixDrop) -> str {
+    if !cont_has_prefix(fe, id) { return "" }
+    let release = part is .Root
+    let n = fresh_tmp(mut fe)
+    let width = ptr_bytes(fe.ptr_width)
+    let done = "seg_done_$n"
+    push_ir_load(mut out, fe, "%seg_old_$n", "ptr", "%seg_$id", width)
+    inst_push(mut out, fe, "  %seg_live_$n = icmp ne ptr %seg_old_$n, null")
+    push_ir_cond_br(mut out, fe, "%seg_live_$n", if release { "seg_release_$n" } else { done }, "seg_private_$n")
+    if release {
+        push_ir_label(mut out, "seg_release_$n")
+        inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PREFIX_RELEASE}(ptr %seg_old_$n)")
+        push_ir_store(mut out, fe, "ptr", "null", "%seg_$id", width)
+        push_ir_br(mut out, fe, done)
+    }
+    push_ir_label(mut out, "seg_private_$n")
+    done
+}
+
+priv fn cont_prefix_payload(mut out: str, mut fe: FnEmitter, seg: str, align: u64) -> str {
+    if align <= std.rt.CONT_PREFIX_BYTES { return cont_addr_ir(mut out, mut fe, seg, std.rt.CONT_PREFIX_BYTES) }
+    let n = fresh_tmp(mut fe)
+    let addr = cont_addr_ir(mut out, mut fe, seg, std.rt.CONT_PREFIX_OFFSET)
+    push_ir_load(mut out, fe, "%seg_off_$n", "i32", addr, 4)
+    inst_push(mut out, fe, "  %seg_wide_$n = zext i32 %seg_off_$n to i64")
+    inst_push(mut out, fe, "  %seg_data_$n = getelementptr inbounds i8, ptr $seg, i64 %seg_wide_$n")
+    "%seg_data_$n"
+}
+
+/// Entered only for an occupied slot. The stack cell is a read-only alias
+/// after restore. A later suspension transfers the same reference again.
+priv fn cont_transfer_prefix(mut out: str, mut fe: FnEmitter, id: u32, field: str, cell: ContCell, direction: ContTransfer) fails { BodyGap } {
+    let .Some(prefix) = fe.cont_prefixes[id.to_u64()] else { fail BodyGap { reason: "missing prefix descriptor" } }
+    let size = prefix.size
+    let drop = prefix.drop.clone()
+    let width = ptr_bytes(fe.ptr_width)
+    let n = fresh_tmp(mut fe)
+    let seg = "%seg_ptr_$n"
+    if direction is .Save {
+        push_ir_load(mut out, fe, "%seg_prev_$n", "ptr", "%seg_$id", width)
+        inst_push(mut out, fe, "  %seg_new_$n = icmp eq ptr %seg_prev_$n, null")
+        push_ir_cond_br(mut out, fe, "%seg_new_$n", "seg_init_$n", "seg_spill_$n")
+        push_ir_label(mut out, "seg_init_$n")
+        let fresh = "%seg_alloc_$n"
+        inst_push(mut out, fe, "  $fresh = call ptr @${RT_HOOK_CONT_PREFIX_ALLOC}(i64 $size, i64 ${cell.align}, ptr $drop)")
+        let payload = cont_prefix_payload(mut out, mut fe, fresh, cell.align)
+        push_memcpy(mut out, fe, payload, cell.align, cell.ptr, cell.align, size)
+        push_ir_store(mut out, fe, "ptr", fresh, "%seg_$id", width)
+        push_ir_br(mut out, fe, "seg_spill_$n")
+        push_ir_label(mut out, "seg_spill_$n")
+        push_ir_load(mut out, fe, seg, "ptr", "%seg_$id", width)
+        push_ir_store(mut out, fe, "ptr", seg, field, width)
+    } else {
+        push_ir_load(mut out, fe, seg, "ptr", field, width)
+        push_ir_store(mut out, fe, "ptr", seg, "%seg_$id", width)
+        let payload = cont_prefix_payload(mut out, mut fe, seg, cell.align)
+        push_memcpy(mut out, fe, cell.ptr, cell.align, payload, cell.align, size)
+    }
+}
+
 priv fn cont_transfer_fields(
     mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout, sf: SiteFrameLayout,
     reg_cells: [ContCell], slot_cells: [ContCell], resume_code_slot: ContCell,
@@ -438,7 +520,9 @@ priv fn cont_transfer_fields(
         let done = if fld.drop_flag_bit is .Some && fld.kind is .Slot { id } {
             cont_guard(mut out, mut fe, id)
         } else { "" }
-        if direction is .Save {
+        if fld.shared && fld.kind is .Slot { id } {
+            cont_transfer_prefix(mut out, mut fe, id, field, cell, direction)?
+        } else if direction is .Save {
             push_memcpy(mut out, fe, field, fld.align, cell.ptr, cell.align, fld.size)
         } else {
             push_memcpy(mut out, fe, cell.ptr, cell.align, field, fld.align, fld.size)

@@ -272,6 +272,9 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
         let cplan = cont_bind_emit_plan(m, mut e.memo, c, mut run.state, move creq)?
         for si in 0..run.state.cont_occupancy.len() {
             cont_set_occupied(mut e.out, run.state, si.to_u32(), .Uninit)
+            if run.state.cont_prefixes[si].is_some() {
+                push_ir_store(mut e.out, run.state, "ptr", "null", "%seg_$si", cplan.layout.ptr_bytes)
+            }
         }
         cplan.entry_cells = e.out.clone()
         cplan.entry_regs = run.state.frame.regs.clone()
@@ -708,6 +711,14 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule, abort_bl
                 } else { Option<u32>.None }
                 for change in changes {
                     if stored is .Some(id) && change.slot == id && change.state is .Init { continue }
+                    if change.state is .Uninit && cont_has_prefix(run.state, change.slot)
+                        && run.ctx.f.blocks[b].insts[j].ownership is .Some(.Drop { access })
+                        && !access_place(access).projections.is_empty() {
+                        // A projected cleanup releases the segment only when
+                        // the last field empties the counted root.
+                        let done = cont_prefix_guard(mut e.out, mut run.state, change.slot, .Root)
+                        cont_guard_end(mut e.out, run.state, done)
+                    }
                     cont_set_occupied(mut e.out, run.state, change.slot, change.state)
                 }
             }

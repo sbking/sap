@@ -214,7 +214,7 @@ priv fn prepare_unit(
     if lu.unit.forwarded_caps != 0 { flags = flags | UNIT_FLAG_PROCESS }
     let (runtime_root, rt_flags) = unit_runtime_flags(key, lu.id, target.runtime)
     flags = flags | rt_flags
-    let needs_bits = blood.link.direct_type_bits(lu.unit.types)
+    let needs_bits = blood.link.direct_type_bits(lu.unit.types) | blood.link.rt_frame_bits(f)
     let process = blood.link.ProcessUse.Absent
     let has_state_get = false
     let has_ccall = false

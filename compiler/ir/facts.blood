@@ -248,11 +248,19 @@ pub enum Release { Read, Copy, Take, DropAfter }
 @derive(Eq, Copy)
 pub enum LoanKind { View, Mut }
 
+/// Identifies a replayable suffix and the local slots whose current
+/// owners remain immutable until their lexical drops on every exit.
+@derive(bind.Pack)
+pub struct ReplaySite {
+    pub op: blood.cfg.OpId
+    pub shared: Vec<LocalId>
+}
+
 /// Complete ownership decisions in the graph's own coordinates.
 pub struct Facts {
     sig: FactsSig
     /// Operations whose suffix passed the multi-shot replay checks.
-    pub multishot_sites: Vec<blood.cfg.OpId> = []
+    pub multishot_sites: Vec<ReplaySite> = []
     release: blood.Column<blood.cfg.UseId, Release> = blood.Column.new<blood.cfg.UseId, Release>()
     loans: blood.Column<blood.cfg.LoanId, blood.cfg.Loan> = blood.Column.new<blood.cfg.LoanId, blood.cfg.Loan>()
     drops: Vec<blood.cfg.OwnerDrop> = []

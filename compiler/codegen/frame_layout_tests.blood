@@ -743,10 +743,63 @@ test "frame layout: suffix access distinguishes reads from writes, moves and abo
         assert fields[2] is .Some(.MutOrMove)
         assert fields[3] is .Some(.MutOrMove)
     }
+    // The first site can share only the read-only slot. A later one-shot
+    // spills the same reference, and a missing certificate keeps raw fields.
+    f.abort_sites.push(BirAbortSite { block: 0, inst: 0, abort_block: 7, multi: true, shared_slots: [0, 1, 2, 3] })
+    for width in [PtrWidth.B32, PtrWidth.B64] {
+        let abi = abi_memo_at(m, width)
+        let packed = frame_layout_run(m, mut abi, f, sites, FrameLayoutConfig {})
+        assert !packed.has_errors
+        for k in 0..2 {
+            assert fl_t_find_slot(packed, k, 0) is .Some(FrameField { shared: true, size, align })
+                && size == ptr_bytes(width) && align == size
+        }
+        for s in 1u32..4u32 {
+            assert fl_t_find_slot(packed, 0, s) is .Some(FrameField { shared: false, .. })
+        }
+    }
+    let _ = f.abort_sites.pop()?
+    assert fl_t_find_slot(layout, 0, 0) is .Some(FrameField { shared: false, .. })
     // Only aborting the first site now takes slot 3.
     f.abort_sites[0].inst = 0
     let earlier = frame_layout_run(m, mut memo, f, sites, FrameLayoutConfig {})
     assert !earlier.has_errors
     assert fl_t_find_slot(earlier, 0, 3) is .Some(FrameField { suffix_access: .MutOrMove, .. })
     assert fl_t_find_slot(earlier, 1, 3) is .Some(FrameField { suffix_access: .ReadOnly, .. })
+}
+
+test "frame layout preserves the source of a copied external slice and refuses a local buffer view" {
+    let m = empty_module()
+    m.types = [.Unit, ty_scalar(.U64), .Slice { elem: 1 }, ty_buf(1)]
+    let desc = BirPlace { root: 1, projections: [] }
+    let own = fl_t_plain_own(5, 3, [7])
+    own.slots[0].borrowed = true
+    own.slots[1].borrowed = true
+    own.blocks[0].entry = [.Init, .Uninit, .Init]
+    own.blocks[0].insts[3].changes = [SlotChange { slot: 1, state: .Init }]
+    let f = fl_t_fn(0, 1, [1, 2, 2, 0, 1], [
+        BirSlot { id: 0, name: "xs", ty: 2, kind: .ParamBorrow },
+        BirSlot { id: 1, name: "copy", ty: 2, kind: .Local },
+        BirSlot { id: 2, name: "owner", ty: 3, kind: .ParamSink },
+    ], [
+        BirParam { name: "xs", slot: 0, ty: 2, convention: .Read },
+        BirParam { name: "owner", slot: 2, ty: 3, convention: .Move },
+    ], [fl_t_ret(0, [
+        fl_t_c64(0, 0),
+        fl_t_inst(.LoadPlace { dst: 1, place: BirPlace { root: 0, projections: [] } }),
+        fl_t_inst(.Copy { dst: 2, src: 1 }),
+        fl_t_inst(.StorePlace { place: desc, src: 2 }),
+        fl_t_inst(.EffectPerform { dst: 3, effect: as_def(1, 2, 3, 4), op: 0, args: [] }),
+        fl_t_inst(.LoadPlace { dst: 4, place: BirPlace { root: 1, projections: [.Index { index: 0, elem_ty: 1, bounds: .Checked }] } }),
+        fl_t_inst(.DropSlot { slot: 2 }),
+    ], 4)], .Some(own))
+    let cfg = FrameLayoutConfig { allow_external_borrows: true }
+    let sites = [SuspendCallSite { fn_def: 0, block_id: 0, inst_idx: 4 }]
+    let memo = abi_memo(m)
+    let allowed = frame_layout_run(m, mut memo, f, sites, cfg)
+    assert allowed.emit_ready
+    assert fl_t_find_slot(allowed, 0, 1) is .Some(FrameField { ownership: .ExternalBorrow, .. })
+    f.blocks[0].insts[1] = fl_t_inst(.BufSlice { dst: 1, elem_ty: 1, place: BirPlace { root: 2, projections: [] },
+        start: 0, end: 0, writable: false, bounds: .Checked })
+    assert fl_t_has_issue(frame_layout_run(m, mut memo, f, sites, cfg), .BorrowedSlotAcrossSuspend)
 }

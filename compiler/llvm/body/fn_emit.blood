@@ -199,12 +199,14 @@ pub struct FnEmitter {
     /// Scoped `!alias.scope` / `!noalias` metadata suffix active for the current validated
     /// triangular-loop element load or store; empty for all other instructions.
     pub active_alias_md: str = ""
-    /// Active stackless suspend call descriptor during continuation-split lowering (`None` otherwise).
     /// Slots whose occupancy varies across a suspension edge, indexed by BIR slot.
     priv cont_occupancy: Vec<bool> = []
+    /// Nullable segment handle per shared slot, independent of occupancy.
+    priv cont_prefixes: Vec<Option<ContPrefix>> = []
     priv cont_split: bool = false
     priv cont_symbol: str = ""
     priv pending_prompt: Option<u32> = .None
+    /// Active suspend call during continuation lowering.
     pub cont_call: Option<ContActiveCall> = Option<ContActiveCall>.None
     priv clmul_override: ClmulOverride = .Auto
     priv clmul_twin_callees: Vec<u32> = []

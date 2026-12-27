@@ -209,20 +209,28 @@ priv fn suffix_touch(ctx: CheckBodyCtx, groups: Vec<Option<OwnPathId>>, id: bloo
         let ui = blood.Ordinal.index(site)
         ctx.mode.rpo.use_consumer[ui] == id && ctx.mode.releases[ui] == .Take
     } else { touch.access is .Consume }
-    if !take && !(touch.access is .Fill | .Define) { return }
+    // The second domain is whole locals. A write to any field prevents
+    // sharing its enclosing allocation, even if it replaces the last leaf.
+    let exclusive = touch.access is .Hold { kind: .Mut }
+    if !take && !exclusive && !(touch.access is .Fill | .Define) { return }
     let register = match touch.operand {
         .Temp { temp } => temp
         _ => {
             let path = live_operand_path(ctx.g, ctx.domains, touch.operand) ?? return
             let p = ctx.domains.tree.paths[blood.Ordinal.index(path)]
             let .Temp { temp } = p.root else {
-                live_owner_path(ctx.domains, groups, path, mut bits, take)
+                if p.root is .Local { local } {
+                    let bit = ctx.domains.leaves.len() + ctx.g.temps.rows.len() + blood.Ordinal.index(local)
+                    if touch.access is .Define { LiveSink.kill(mut bits, bit) } else { LiveSink.gen(mut bits, bit) }
+                }
+                if !exclusive { live_owner_path(ctx.domains, groups, path, mut bits, take) }
                 return
             }
             if !take && p.steps.len() != 0 { return }
             temp
         }
     }
+    if exclusive { return }
     let bit = ctx.domains.leaves.len() + blood.Ordinal.index(register)
     if take { LiveSink.gen(mut bits, bit) } else { LiveSink.kill(mut bits, bit) }
 }
@@ -230,7 +238,7 @@ priv fn suffix_touch(ctx: CheckBodyCtx, groups: Vec<Option<OwnPathId>>, id: bloo
 /// A bit at block entry means some reachable path consumes the incoming
 /// value before a replacement. Reuse the role table and the backward solver
 /// so cleanup blocks, nested unwinds and loop backedges are ordinary edges.
-priv fn suffix_takes(ctx: CheckBodyCtx, w: u64) -> Vec<u64> {
+priv fn suffix_takes(ctx: CheckBodyCtx, w: u64) -> (Vec<u64>, Vec<u64>) {
     let nb = ctx.g.blocks.rows.len()
     let temp_base = ctx.domains.leaves.len()
     let groups = [live_enum_group(ctx.domains, leaf.path) for leaf in ctx.domains.leaves]
@@ -251,6 +259,9 @@ priv fn suffix_takes(ctx: CheckBodyCtx, w: u64) -> Vec<u64> {
             pos -= 1
             let id = block.ops[pos]
             let oi = blood.Ordinal.index(id)
+            if ctx.g.ops.rows[oi] is .ScopeEnd { locals } {
+                for local in locals { LiveSink.kill(mut bits, temp_base + ctx.g.temps.rows.len() + blood.Ordinal.index(local)) }
+            }
             let ti = ctx.domains.op_touch_off[oi + 1].to_u64()
             while ti > ctx.domains.op_touch_off[oi].to_u64() {
                 ti -= 1
@@ -259,8 +270,7 @@ priv fn suffix_takes(ctx: CheckBodyCtx, w: u64) -> Vec<u64> {
         }
         for param in block.params { LiveSink.kill(mut bits, temp_base + blood.Ordinal.index(param.temp)) }
     }
-    let (entry, _) = mode_solve_backward(ctx.mode.rpo, nb, w, bits.kill, bits.gen)
-    entry
+    mode_solve_backward(ctx.mode.rpo, nb, w, bits.kill, bits.gen)
 }
 
 /// The abort edge of this suspension disposes of the original frame once.
@@ -274,13 +284,23 @@ priv fn resumed_takes(block: blood.cfg.Block, entry: Vec<u64>, w: u64) -> Vec<u6
     takes
 }
 
-/// The v0 frame clones every owned non-Copy capture, even a read-only
-/// one. TypeOwn.copyable is the structural Clone answer, including bounds.
+/// Only a private copy needs structural Clone evidence. Registers and
+/// captures without an immutable local slot always take that path.
 priv fn non_cloneable_capture(ty: TypeOwn) -> bool {
     !ty.linear && !ty.implicit_copy && !ty.copyable
 }
 
-priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, takes: Vec<u64>, in_place_borrow: Vec<bool>, mut cur: StateCursor, mut out: CheckResult) {
+/// Packet follows buffers and handles, including nominal fields. Unknown
+/// layouts and unresolved type parameters cannot certify an immutable owner.
+priv fn immutable_prefix(ctx: CheckBodyCtx, grants: TypeGrants, mut query: TypeQuery, id: blood.TyId) -> bool {
+    let ty = ctx.domains.type_own[blood.Ordinal.index(id)]
+    if ty.linear || ty.implicit_copy || ty.has_param || ty.holds_ref || ty.inline_cell
+        || ty.has_closure || ty.kind_refused.is_some() { return false }
+    let packet = try TypeQuery.basic(mut query, grants, ctx.g.types, ctx.env, .Packet, id)
+    packet is .Ok(value) && value < 2
+}
+
+priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, takes: Vec<u64>, exits: Vec<u64>, stride: u64, grants: TypeGrants, mut query: TypeQuery, in_place_borrow: Vec<bool>, mut cur: StateCursor, mut out: CheckResult) {
     let bi = blood.Ordinal.index(bid)
     let block = ctx.g.blocks.rows[bi]
     let id = block.ops[block.ops.len() - 1]
@@ -288,6 +308,7 @@ priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, tak
     let live = ctx.mode.live_val
     let base = bi * live.word_stride.to_u64()
     let leaf_off = flow_words_2bit(nl)
+    let shared: Vec<blood.LocalId> = []
     flow_load_cursor(mut cur, ctx.flow.slabs, bid)
     for op in block.ops { flow_step_standing_op(ctx.g, ctx.domains, ctx.mode, op, mut cur) }
     for li in 0..nl {
@@ -295,7 +316,7 @@ priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, tak
         let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.locals.rows[li].ty)]
         // As in live_emit_all_drops, a freshly built linear aggregate
         // holding a reference still owns its linear obligations.
-        if !ty.linear && (ctx.mode.local_storage[li] == .Borrowed || !non_cloneable_capture(ty)) { continue }
+        if !ty.linear && (ctx.mode.local_storage[li] == .Borrowed || ty.implicit_copy) { continue }
         let captured = own_bit(live.exit_words, base, li) && flow_get2(cur.leaves, 0, li) >= 2
         for k in ctx.domains.local_leaf_off[li].to_u64()..ctx.domains.local_leaf_off[li + 1].to_u64() {
             let i = ctx.domains.local_leaf_ids[k].to_u64()
@@ -307,11 +328,18 @@ priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, tak
             }
             if own_bit(ctx.live.owner_exit, bi * ctx.live.owner_stride.to_u64(), i) { captured = true }
         }
-        if captured && non_cloneable_capture(ty) {
+        if !captured { continue }
+        // Unlike the linear rule, this includes the immediate abort edge.
+        // A consuming defer would otherwise invalidate all sibling shots.
+        let bit = ctx.domains.leaves.len() + ctx.g.temps.rows.len() + li
+        if !own_bit(exits, bi * stride, bit) && immutable_prefix(ctx, grants, mut query, ctx.g.locals.rows[li].ty) {
+            shared.push(blood.Ordinal.of(li))
+        } else if non_cloneable_capture(ty) {
             let path = flow_root(ctx.domains, .Local { local: blood.Ordinal.of(li) })
             check_note(ctx.g, mut out, id, .MultishotNonCloneableCapture, path, ctx.domains)
         }
     }
+    out.multishot_sites.push(blood.ReplaySite { op: id, shared })
     for ti in 0..ctx.g.temps.rows.len() {
         if !own_bit(live.exit_words, base, nl + ti) || ctx.mode.temp_mode[ti] == .Lent || ti == dst.to_u64() { continue }
         if block.term is .Fallible { failures } && failures.any({ f => blood.Ordinal.index(f.error) == ti }) { continue }
@@ -334,8 +362,8 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cu
     let w = live.word_stride.to_u64()
     let nl = ctx.g.locals.rows.len()
     let traps = live_unreachable_blocks(ctx.g, ctx.mode)
-    let stride = (ctx.domains.leaves.len() + ctx.g.temps.rows.len() + 63) / 64
-    let takes: Vec<u64> = []
+    let stride = (ctx.domains.leaves.len() + ctx.g.temps.rows.len() + nl + 63) / 64
+    let suffix: Option<(Vec<u64>, Vec<u64>, TypeGrants, TypeQuery)> = .None
     for bid in ctx.mode.rpo.order {
         let bi = blood.Ordinal.index(bid)
         let blk = ctx.g.blocks.rows[bi]
@@ -345,9 +373,14 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cu
             ctx.domains.op_def_temp[blood.Ordinal.index(blk.ops[blk.ops.len() - 1])]
         } else { std.u32.MAX }
         if suspend && multishot_site(ctx, blk) {
-            out.multishot_sites.push(blk.ops[blk.ops.len() - 1])
-            if takes.len() == 0 { takes = suffix_takes(ctx, stride) }
-            check_multishot(ctx, bid, dst, resumed_takes(blk, takes, stride), in_place_borrow, mut cur, mut out)
+            if suffix.is_none() {
+                let (entry, exits) = suffix_takes(ctx, stride)
+                let grants = type_grants(ctx.g.header.hash, ctx.g.types, ctx.env, ctx.g.evidence, ctx.g.header.linear_params)
+                suffix = .Some((entry, exits, grants, TypeQuery.new()))
+            }
+            let .Some((entry, exits, grants, query)) = std.mem.take(mut suffix) else { continue }
+            check_multishot(ctx, bid, dst, resumed_takes(blk, entry, stride), exits, stride, grants, mut query, in_place_borrow, mut cur, mut out)
+            suffix = .Some((entry, exits, grants, query))
         }
         for ti in 0..ctx.g.temps.rows.len() {
             if !own_bit(live.exit_words, bi * w, nl + ti) { continue }

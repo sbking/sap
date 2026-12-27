@@ -627,3 +627,47 @@ test "multishot cloning allows Copy and Clone owners, loans and dead values" {
         assert p.verdict == "accepted"
     }
 }
+
+test "a shared prefix requires an immutable suffix on every exit, independently of Clone" {
+    // Strip Clone evidence from a concrete checked owner. Ordinary concrete
+    // immutable records currently acquire that evidence structurally.
+    for (suffix, allowed) in [
+        ("let _ = choose(); x.item.len", true),
+        ("let _ = choose(); x.item = \"new\"; x.item.len", false),
+        ("let _ = choose(); edit(mut x); x.item.len", false),
+        ("let _ = choose(); consume(move x); 0", false),
+        ("defer consume(move x); choose()", false),
+        ("errdefer consume(move x); choose()", false),
+        ("let a = maybe(flag)?; x.item.len + a", true),
+        ("errdefer edit(mut x); let a = maybe(flag)?; x.item.len + a", false),
+    ] {
+        let p = pick_probe("""
+fn consume(move x: Parcel<str>) { let _ = move x }
+fn edit(mut x: Parcel<str>) { x.item = "changed" }
+fn run(move x: Parcel<str>, flag: bool) -> u64 needs { Pick } fails { std.NotFound } { $suffix }
+""")?
+        assert p.verdict == "accepted"
+        let body = check_body_full(p.cfg, p.env, p.callees, .None)?
+        let ti = blood.Ordinal.index(body.cfg.locals.rows[0].ty)
+        body.domains.type_own[ti].copyable = false
+        let checked = check_body_rules(body.cfg, p.env, body.domains, body.mode, body.flow, body.live, body.oracle)?
+        assert checked.multishot_sites.len() == 1
+        assert checked.multishot_sites[0].shared.contains(blood.Ordinal.of(0)) == allowed
+        assert checked.diags.any({ d => d.code is .MultishotNonCloneableCapture }) == !allowed
+    }
+}
+
+test "a borrowed use cannot certify generic or transitively mutable prefix data" {
+    for ty in ["Parcel<std.sync.Cell>", "std.Vec<std.sync.Cell>", "Parcel<std.Vec<std.sync.Cell>>"] {
+        let p = pick_probe("""
+fn observe(x: $ty) -> u64 { 1 }
+fn run(move x: $ty) -> u64 needs { Pick } { let _ = choose(); observe(x) }
+""")?
+        assert p.verdict == "multishot_non_cloneable_capture"
+    }
+    let generic = pick_probe("""
+fn read<T>(x: T) -> u64 { 1 }
+fn run<T>(move x: T) -> u64 needs { Pick } { let _ = choose(); read(x) }
+""")?
+    assert generic.verdict == "multishot_non_cloneable_capture"
+}

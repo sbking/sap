@@ -117,6 +117,7 @@ pub fn cont_bind_emit_plan(
         if pa is .AggregateByMovePtr { fail BodyGap { reason: "split entry cannot retain a moved caller allocation" } }
     }
     fe.cont_occupancy = Vec.filled(ns, false)
+    fe.cont_prefixes = Vec.filled(ns, .None)
     for flag in lay.drop_flags {
         let slot = flag.slot.to_u64()
         if slot >= ns || flag.site_idx >= lay.sites.len() {
@@ -321,7 +322,21 @@ pub fn cont_bind_emit_plan(
                 if indirect && !(fld.ownership is .ExternalBorrow) {
                     fail BodyGap { reason: "only external parameter pointers can be spilled indirectly" }
                 }
-                let size = if indirect { lay.ptr_bytes } else { type_size_align(m, mut memo.abi, ty).size }
+                let sa = type_size_align(m, mut memo.abi, ty)
+                if fld.shared {
+                    if !(fld.ownership is .Owned | .OwnedMaybe) || !(fld.suffix_access is .ReadOnly)
+                        || !owns_buf(m, ty, mut memo.abi) || fld.align != lay.ptr_bytes {
+                        fail BodyGap { reason: "invalid immutable prefix slot $id" }
+                    }
+                    if fe.cont_prefixes[su].is_none() {
+                        let gid = glue_id(mut fe, c, m, mut memo.abi, ty)
+                        let tag = memo_glue_tag(m, memo, gid, ty)?
+                        fe.cont_prefixes[su] = .Some(ContPrefix { size: sa.size, drop: "@__blood_drop_$tag" })
+                        fe.allocas.push(IrAlloca { name: "%seg_$id", ty: "ptr", align: lay.ptr_bytes })
+                        cont_prefix_decls(mut fe)
+                    }
+                }
+                let size = if indirect || fld.shared { lay.ptr_bytes } else { sa.size }
                 if fld.ty != ty || fld.size != size {
                     fail BodyGap { reason: "spilled slot $id field type/size mismatches slot layout" }
                 }
@@ -517,9 +532,15 @@ priv fn cont_emit_clone(
             push_ir_br(mut out, fe, "next_$i")
             push_ir_label(mut out, "clone_$i")
         }
-        push_memcpy(mut out, fe, dst, field.align, src, field.align, field.size)
-        if field.ownership is .Owned | .OwnedMaybe {
-            glue_retain(mut out, mut fe, c, m, mut memo, field.ty, dst)?
+        if field.shared {
+            push_ir_load(mut out, fe, "%prefix_$i", "ptr", src, field.align)
+            inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PREFIX_RETAIN}(ptr %prefix_$i)")
+            push_ir_store(mut out, fe, "ptr", "%prefix_$i", dst, field.align)
+        } else {
+            push_memcpy(mut out, fe, dst, field.align, src, field.align, field.size)
+            if field.ownership is .Owned | .OwnedMaybe {
+                glue_retain(mut out, mut fe, c, m, mut memo, field.ty, dst)?
+            }
         }
         if field.drop_flag_bit is .Some {
             push_ir_br(mut out, fe, "next_$i")
@@ -575,7 +596,12 @@ priv fn cont_emit_frame_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entr
                 let done = if field.drop_flag_bit is .Some && field.kind is .Slot { id } {
                     cont_guard(mut e.out, mut run.state, id)
                 } else { "" }
-                glue_drop(mut e.out, mut run.state, run.ctx, m, mut e.memo, field.ty, cell.ptr)?
+                if field.shared && field.kind is .Slot { id } {
+                    let end = cont_prefix_guard(mut e.out, mut run.state, id, .Root)
+                    cont_guard_end(mut e.out, run.state, end)
+                } else {
+                    glue_drop(mut e.out, mut run.state, run.ctx, m, mut e.memo, field.ty, cell.ptr)?
+                }
                 cont_guard_end(mut e.out, run.state, done)
             }
             e.out.push("  ret void\n")

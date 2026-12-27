@@ -30,6 +30,8 @@ priv fn collect_closing_body_cfg(env: Env, root: blood.cfg.Cfg, g: blood.cfg.Cfg
     for oi in 0..g.ops.rows.len() {
         let id: blood.cfg.OpId = blood.Ordinal.of(oi)
         match g.ops.rows[oi] {
+            blood.cfg.Op.PromptPush { effect } => closing_use(env, effect, mut used, mut used_set)?
+            blood.cfg.Op.EffectPerform { target } => closing_use(env, target.effect, mut used, mut used_set)?
             blood.cfg.Op.Call { callee } => closing_use_callee(env, callee, mut used, mut used_set)?
             blood.cfg.Op.Closure { closure } => {
                 let ci = blood.Ordinal.index(closure)
@@ -136,6 +138,14 @@ priv fn rewrite_closing_cfg_in(base: u64, remap: Vec<u32>, mut g: blood.cfg.Cfg,
     }
     for i in 0..g.ops.rows.len() {
         let changed: Option<blood.cfg.Op> = match g.ops.rows[i] {
+            blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail } => match compact_slot_path_head(base, remap, effect)? {
+                .Some(path) => .Some(.PromptPush { dst, effect: path, handler, multi, tail })
+                .None => .None
+            }
+            blood.cfg.Op.EffectPerform { dst, target, args, conventions } => match compact_slot_path_head(base, remap, target.effect)? {
+                .Some(effect) => .Some(.EffectPerform { dst, target: blood.cfg.EffectOp { effect, op: target.op }, args: args.clone(), conventions: conventions.clone() })
+                .None => .None
+            }
             blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions } => match callee {
                 blood.Callee.Slot { slot } if slot.to_u64() >= base => {
                     let ns = compact_slot_u16(base, remap, slot)?
@@ -271,4 +281,3 @@ pub fn compact_closing_cfg(env: Env, mut g: blood.cfg.Cfg, mut impl_lookups: Vec
     }
     used
 }
-

@@ -310,3 +310,15 @@ test "a decoded unit's C call finds its UTF-8 checks through the direct env, and
     db_walk_fn(mut b_u8, byte_env, caller_id, f_iter, wrefs, types)?
     assert !b_u8.rt_names.contains("std.rt.str_utf8_valid")
 }
+
+test "a separately compiled performer binds segment hooks without a handler" {
+    let m = args_module(.EffectPerform { dst: 1, effect: compiler.DefHash { a: 1, b: 2, c: 3, d: 4 }, op: 0, args: [] })
+    assert !rt_needs(m).contains("std.rt.cont_prefix_alloc")
+    m.functions[0].function.slots = [compiler.BirSlot { id: 0, name: "data", ty: 0, kind: .Local }]
+    m.functions[0].function.abort_sites = [compiler.BirAbortSite { block: 0, inst: 0, abort_block: 1, multi: true, shared_slots: [0] }]
+    let needs = rt_needs(m)
+    assert needs.contains("std.rt.cont_prefix_alloc")
+    assert needs.contains("std.rt.cont_prefix_retain")
+    assert needs.contains("std.rt.cont_prefix_release")
+    assert !needs.contains("std.rt.cont_clone")
+}

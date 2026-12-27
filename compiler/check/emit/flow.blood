@@ -427,7 +427,7 @@ pub fn CfgBuilder.fallible_suspending(mut b: CfgBuilder, env: blood.Sigs, errors
 /// Leave, each scope's drops) and ends in `Term.Abort`; the open block goes on at `ok`.
 pub fn CfgBuilder.suspend(mut b: CfgBuilder) fails { blood.Unsupported } { b.suspend_popping(Option.None)? }
 /// `suspend` for the call of a `handle` body under prompt `pop` (its token and the token's type):
-/// the abort edge unlinks that prompt (`PromptPop` with no value) before the frame unwinds. A
+/// the abort edge closes the already detached prompt (`PromptPop` with no value). A
 /// `resume` whose continuation may suspend for an outer handler is a suspend site too.
 pub fn CfgBuilder.suspend_popping(mut b: CfgBuilder, pop: Option<(blood.cfg.TempId, blood.TyId)>) fails { blood.Unsupported } {
     let at = b.open()
@@ -441,7 +441,7 @@ pub fn CfgBuilder.suspend_popping(mut b: CfgBuilder, pop: Option<(blood.cfg.Temp
     b.abort_chain(abort, pop)?
     b.enter(ok)?
 }
-/// The abort chain at `abort`: prompt `pop` unlinked first when given, then every scope left on
+/// The abort chain at `abort`: close the detached prompt `pop` when given, then every scope left on
 /// the `DeferExit.Unwinding` chain a failure takes, ending in `Term.Abort`.
 priv fn CfgBuilder.abort_chain(mut b: CfgBuilder, abort: blood.cfg.BlockId, pop: Option<(blood.cfg.TempId, blood.TyId)>) fails { blood.Unsupported } {
     b.enter(abort)?

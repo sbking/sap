@@ -10,7 +10,7 @@ pub struct RtMissing { names: Vec<str>, gap: blood.Unsupported }
 
 /// Why the emitter asks for a runtime helper. Runtime spelling has one home in RT_HELPERS.
 @derive(Eq, Copy)
-pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation { clone: bool } }
+pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation { clone: bool }, ContPrefix }
 /// One runtime helper: its std.rt name and why the emitter asks for it.
 pub struct RtName { name: str, need: RtNeed }
 
@@ -25,7 +25,7 @@ priv const RT_CONT_CLONE: RtNeed = .Continuation { clone: true }
 /// declares errors gets a writer-synthesized fail exit (a report also prints its result) that
 /// no body op names, so the driver walks them into the order and supply exactly then
 /// (rt_print_roots behind program_entry_fails) — an infallible program binds none and keeps its bytes.
-pub const RT_HELPERS: [RtName; 45] = [
+pub const RT_HELPERS: [RtName; 43] = [
     RtName { name: "std.rt.arg_at", need: RtNeed.Args },
     RtName { name: "std.rt.arena_alloc", need: RtNeed.Arena },
     RtName { name: "std.rt.arena_release", need: RtNeed.Arena },
@@ -65,13 +65,12 @@ pub const RT_HELPERS: [RtName; 45] = [
     RtName { name: "std.rt.cont_prompt_find", need: RT_CONT },
     RtName { name: "std.rt.cont_scratch_reserve_c", need: RT_CONT },
     RtName { name: "std.rt.cont_drop_chain", need: RT_CONT },
-    // Shared prefixes and restoration belong to the multi-shot runtime only.
+    // The handler clones a chain. Only a performer with a shared slot needs
+    // segment hooks. Checked allocation and rollback are explicit decoder calls.
     RtName { name: "std.rt.cont_clone", need: RT_CONT_CLONE },
-    RtName { name: "std.rt.cont_prefix_alloc", need: RT_CONT_CLONE },
-    RtName { name: "std.rt.cont_prefix_retain", need: RT_CONT_CLONE },
-    RtName { name: "std.rt.cont_prefix_release", need: RT_CONT_CLONE },
-    RtName { name: "std.rt.cont_alloc_checked", need: RT_CONT_CLONE },
-    RtName { name: "std.rt.cont_free_raw", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_prefix_alloc", need: .ContPrefix },
+    RtName { name: "std.rt.cont_prefix_retain", need: .ContPrefix },
+    RtName { name: "std.rt.cont_prefix_release", need: .ContPrefix },
 ]
 
 /// One C call link rewrites into a Blood helper: the symbol the emitter never declares
@@ -197,6 +196,7 @@ pub fn rt_need_bit(need: RtNeed) -> u64 {
         RtNeed.RtFree => 67108864
         RtNeed.BoxAlloc => 268435456
         RtNeed.Continuation { clone } => if clone { 1073741824 } else { 536870912 }
+        RtNeed.ContPrefix => 2147483648
     }
 }
 
@@ -223,6 +223,14 @@ pub fn rt_unmet_active_mask(bound: Set<str>) -> u64 {
 /// Unbound helper names from `RT_HELPERS` whose need bit is set in `found`, in ABI order.
 pub fn rt_missing_for_bits(bound: Set<str>, found: u64) -> Vec<str> {
     [r.name.clone() for r in RT_HELPERS if !bound.contains(r.name) && (found & rt_need_bit(r.need)) != 0]
+}
+
+/// A performer may share prefix owners even when the handler that
+/// requests another shot is compiled separately.
+pub fn rt_frame_bits(f: compiler.BirFunction) -> u64 {
+    if f.abort_sites.any({ site => !site.shared_slots.is_empty() }) {
+        rt_need_bit(RT_CONT) | rt_need_bit(.ContPrefix)
+    } else { 0 }
 }
 
 pub fn rt_op_bits(op: compiler.BirOp) -> u64 {
@@ -437,6 +445,7 @@ priv fn rt_needs_filtered(m: compiler.BirModule, skip: Set<str>) -> Vec<str> {
     let op_want = active & (active ^ type_mask)
     if op_want != 0 && (found & op_want) != op_want {
         for fi in 0..m.functions.len() {
+            found = found | rt_frame_bits(m.functions[fi].function)
             for bi in 0..m.functions[fi].function.blocks.len() {
                 for ii in 0..m.functions[fi].function.blocks[bi].insts.len() {
                     let bits = rt_op_bits_in(m, m.functions[fi].function, m.functions[fi].function.blocks[bi].insts[ii].op)

@@ -142,7 +142,7 @@ pub const ERROR_ROWS: [ErrorRow; 101] = [
     ErrorRow { code: "missing_effect_clause", when: "an operation has no clause", fix: "add its clause" },
     ErrorRow { code: "duplicate_effect_clause", when: "an operation has two clauses", fix: "combine them" },
     ErrorRow { code: "unknown_effect_op", when: "the effect lacks this operation", fix: "use a declared operation" },
-    ErrorRow { code: "effect_clause_arity", when: "wrong number of binders", fix: "bind the arguments in order, then `k`" },
+    ErrorRow { code: "effect_clause_arity", when: "wrong number of binders", fix: "use `op(x) => ...` to resume with the result or `op(x, k) => ...` to resume or abort explicitly" },
     ErrorRow { code: "handle_needs_effect", when: "`handle` needs a control effect", fix: "use `provide` for a service" },
     ErrorRow { code: "continuation_escapes", when: "`k` escapes its clause", fix: "resume or abort it there" },
     ErrorRow { code: "borrow_across_suspend", when: "a frame-local borrow crosses suspension", fix: "end it first or borrow outside the handler" },

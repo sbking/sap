@@ -549,9 +549,10 @@ priv fn matching_prompt(stack: Vec<ActivePrompt>, effect: DefHash) -> Option<Act
     .None
 }
 
-priv fn suspend_abort_site(f: BirFunction, site: SuspendCallSite) -> Option<BirAbortSite> {
+/// Checked cleanup and replay metadata for this exact instruction.
+pub fn BirFunction.abort_site(f: BirFunction, block: u32, inst: u64) -> Option<view BirAbortSite> {
     for row in f.abort_sites {
-        if row.block == site.block_id && row.inst == site.inst_idx { return .Some(row) }
+        if row.block == block && row.inst.to_u64() == inst { return .Some(row) }
     }
     .None
 }
@@ -705,7 +706,7 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
             let blk = f.blocks[bi]
             for ii in 0u64..blk.insts.len() {
                 let site = SuspendCallSite { fn_def, block_id: blk.id, inst_idx: ii.to_u32() }
-                if suspend_abort_site(f, site) is .Some(row) {
+                if f.abort_site(site.block_id, site.inst_idx.to_u64()) is .Some(row) {
                     // The matching prompt need not be present in this unit.
                     controls.insert(site, .AbortEdge)
                     if row.multi { multi_sites.insert(site) }

@@ -117,7 +117,7 @@ The parser can report a specific code such as `unclosed_delimiter` or fall back 
 | `missing_effect_clause` | an operation has no clause | add its clause |
 | `duplicate_effect_clause` | an operation has two clauses | combine them |
 | `unknown_effect_op` | the effect lacks this operation | use a declared operation |
-| `effect_clause_arity` | wrong number of binders | bind the arguments in order, then `k` |
+| `effect_clause_arity` | wrong number of binders | use `op(x) => ...` to resume with the result or `op(x, k) => ...` to resume or abort explicitly |
 | `handle_needs_effect` | `handle` needs a control effect | use `provide` for a service |
 | `continuation_escapes` | `k` escapes its clause | resume or abort it there |
 | `borrow_across_suspend` | a frame-local borrow crosses suspension | end it first or borrow outside the handler |

@@ -350,7 +350,7 @@ fn bake_ty_bits(types: blood.Types) -> u64 {
 /// (`BirOp.SiteHere`, whose token is its function's index in the module). Shared by
 /// `bake_unit_bits` and bare-cone `OmitImplicit` linking in `deriver_link_stub`.
 priv fn bake_fn_bits(f: compiler.BirFunction) -> Option<u64> {
-    let bits: u64 = 0
+    let bits = blood.link.rt_frame_bits(f)
     let ccall = blood.link.rt_need_bit(blood.link.RtNeed.Utf8) | blood.link.rt_need_bit(blood.link.RtNeed.CopyBytes)
     for blk in f.blocks {
         for inst in blk.insts {

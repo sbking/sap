@@ -22,7 +22,7 @@ priv fn is_emitter_helper_root(name: str) -> bool {
     match need {
         .Arena | .AllocExact | .BoxAlloc | .BufGlue | .Grow | .Regrow | .StrGlue | .Append | .Equal
         | .Slice | .Join | .Char | .CopyBytes | .Utf8 | .CellGlue | .RtFree => true,
-        .Args | .Clock | .WallClock | .Flush | .RtAlloc | .Continuation
+        .Args | .Clock | .WallClock | .Flush | .RtAlloc | .Continuation | .ContPrefix
         | .PrintF64 | .PrintI64 | .PrintU64 | .PrintStr => false,
     }
 }

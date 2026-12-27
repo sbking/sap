@@ -835,3 +835,29 @@ test "a shot's copy clones owned byte buffers and keeps borrowed parameters shar
     }
     assert kept == ids
 }
+
+test "immutable slots share guest allocations at the saved PC in both suspended frames" {
+    let sites: Vec<compiler.BirAbortSite> = [
+        compiler.BirAbortSite { block: 0, inst: 0, abort_block: 2, multi: true, shared_slots: [0] },
+        compiler.BirAbortSite { block: 0, inst: 1, abort_block: 2, multi: true, shared_slots: [1] },
+    ]
+    let m = effvm_module([effvm_fn(0, [interp_block(0, [], interp_ret(0))], 1, [], 2, [], sites)])
+    m.types = [.Scalar(.U8), .Buf(0)]
+    for s in 0..2 { m.functions[0].function.slots[s].ty = 1 }
+    let h = heap_new()
+    let clk = t_clk()
+    let f = t_frame()
+    let a = heap_put(mut h, .Bytes([1]))
+    let b = heap_put(mut h, .Bytes([2]))
+    let c = effvm_detached(eval_frame_with([], [a.clone(), b.clone()], 0, 0))
+    c.active_pc = EvalPc { bb: 0, ip: 1 }
+    c.frames.push(EvalResume { caller: c.active.clone(), pc: EvalPc { bb: 0, ip: 2 }, dst: 0, has_args: false })
+    let fib = Fibers {}
+    let slot = eff_slot(eff_cont_put(mut fib.eff, move c)) ?? fail Gap { what: "no continuation slot" }
+    let bc = bc_new(m)
+    let shot = eff_cont_copy(m, mut bc, fib.eff, slot, f, mut h, mut clk)?
+    assert heap_id(shot.active.slots[0])?.raw == heap_id(a)?.raw
+    assert heap_id(shot.active.slots[1])?.raw != heap_id(b)?.raw
+    assert heap_id(shot.frames[0].caller.slots[0])?.raw != heap_id(a)?.raw
+    assert heap_id(shot.frames[0].caller.slots[1])?.raw == heap_id(b)?.raw
+}

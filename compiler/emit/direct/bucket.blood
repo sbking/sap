@@ -258,7 +258,7 @@ priv fn emit_direct_pick_unit_leaf_idxs(
     let rt_mask: u64 = 0u64
     for (rid, bit) in rt_seeds { if rid != self_id && !skip_leaf_ids.contains(rid) && leaf_idx.contains(rid) { rt_mask = rt_mask | bit } }
     if rt_mask != 0u64 {
-        let used: u64 = 0u64
+        let used = blood.link.rt_frame_bits(f)
         // A C call's UTF-8 checks need its layouts and callee ABIs, so they are read only when a
         // seed leaf answers `RtNeed.Utf8`.
         let utf8 = blood.link.rt_need_bit(blood.link.RtNeed.Utf8)

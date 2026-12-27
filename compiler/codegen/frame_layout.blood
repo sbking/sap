@@ -126,6 +126,8 @@ pub struct FrameField {
     pub ty: u32,
     pub ownership: FrameOwnershipKind,
     pub suffix_access: SuffixAccess = .MutOrMove,
+    /// This field holds a segment pointer. The local keeps its original type.
+    pub shared: bool = false,
     /// True when moving out of the stack slot/reg on park must clear storage (matching
     /// `RcFlags.needs_zero`) so normal epilogue cleanup cannot double-drop it.
     pub needs_zero_on_spill: bool,
@@ -667,7 +669,10 @@ priv fn fl_op_count_linear_reg_consumes(op: BirOp, r: u32) -> u64 {
 priv fn fl_suffix_step(inst: BirInst, lo: LocalOperands, mut slots: Vec<u64>, mut regs: Vec<u64>) {
     for r in lo.defs { fl_bit_clear(mut regs, 0, r.to_u64()) }
     if inst.op is .DropSlot { slot } {
-        fl_bit_clear(mut slots, 0, slot.to_u64())
+        // A projected cleanup does not end the lifetime of its siblings.
+        if !(inst.ownership is .Some(.Drop { access }) && !access_place(access).projections.is_empty()) {
+            fl_bit_clear(mut slots, 0, slot.to_u64())
+        }
     } else {
         for s in lo.writes { fl_bit_set(mut slots, 0, s.to_u64()) }
     }
@@ -915,6 +920,38 @@ priv fn fl_all_targets_in(f: BirFunction, callee: u32, set: Set<u32>) -> bool {
     true
 }
 
+/// Unpacked external slice descriptors may be copied into loop temporaries.
+/// Every other slice producer starts tainted, including a local array
+/// conversion, a buffer view, a raw-parts construction or an unknown call.
+priv fn fl_slice_copy(f: BirFunction, op: BirOp, ty: u32) -> bool {
+    match op {
+        .LoadPlace { place } => place.projections.is_empty() && f.slots[place.root.to_u64()].ty == ty
+        .TakeSlot { slot } => f.slots[slot.to_u64()].ty == ty
+        .Copy { src } | .SliceSub { src } => f.reg_types[src.to_u64()] == ty
+        _ => false
+    }
+}
+
+/// A checked Blood call updating only an owned buffer cannot replace
+/// its storage with borrowed stack memory. Keep taint from actual inputs.
+/// Foreign and indirect calls have no checked mutation row.
+priv fn fl_buffer_update(m: BirModule, f: BirFunction, op: BirOp, arg: u64, ty: u32) -> bool {
+    let .Call { callee } = op else { return false }
+    let row = ty_struct_at(m, ty) ?? return false
+    let fields = m.structs[row.to_u64()].fields
+    if fields.len() != 1 || !(m.types[fields[0].ty.to_u64()] is .Buf) { return false }
+    // A missing summary or an empty path permits whole-owner replacement.
+    for changes in f.call_muts {
+        if changes.callee != callee { continue }
+        if arg >= changes.args.len() { return false }
+        for path in changes.args[arg] {
+            if path.len() != 1 || !(path[0] is .Field { field_idx: 0 }) { return false }
+        }
+        return true
+    }
+    false
+}
+
 priv fn fl_step_forward_inst(
     m: BirModule,
     f: BirFunction,
@@ -948,6 +985,14 @@ priv fn fl_step_forward_inst(
 ) {
     // 1. Register taint (monotone may-taint) and static provenance (when !freeze_regs).
     if !freeze_regs {
+        if cfg.allow_external_borrows && has_counted {
+            for d in lo.defs {
+                let ty = f.reg_types[d.to_u64()]
+                if m.types[ty.to_u64()] is .Slice && !fl_slice_copy(f, op, ty) {
+                    fl_bump_reg_taint(mut reg_taint, d, 1, mut reg_changed)
+                }
+            }
+        }
         if fl_op_is_clean_producer(op) {
             ()
         } else {
@@ -1000,7 +1045,8 @@ priv fn fl_step_forward_inst(
                     let su: u64 = src.to_u64()
                     let src_t: u8 = if su < nr { reg_taint[su] } else { 0u8 }
                     if !reg_static[du] {
-                        fl_bump_reg_taint(mut reg_taint, dst, fl_combine_taint(1u8, src_t), mut reg_changed)
+                        let base = if cfg.allow_external_borrows && has_counted { 0u8 } else { 1u8 }
+                        fl_bump_reg_taint(mut reg_taint, dst, fl_combine_taint(base, src_t), mut reg_changed)
                     }
                 },
                 BirOp.LoadPlace { dst, place } => {
@@ -1120,7 +1166,9 @@ priv fn fl_step_forward_inst(
                         detail: slot_st[su].to_u64(),
                     })
                 }
-                let base_t: u8 = if slot_has_borrow_ty[su] { 1u8 } else { 0u8 }
+                let descriptor = cfg.allow_external_borrows && has_counted
+                    && f.slots[su].ty == f.reg_types[src.to_u64()] && m.types[f.slots[su].ty.to_u64()] is .Slice
+                let base_t: u8 = if slot_has_borrow_ty[su] && !descriptor { 1u8 } else { 0u8 }
                 slot_taint[su] = fl_combine_taint(base_t, src_t)
                 if !has_counted { slot_st[su] = 1u8 }
             } else {
@@ -1187,6 +1235,7 @@ priv fn fl_step_forward_inst(
                 if addr_taken[su] || slot_is_ref[su] { max_arg_t = fl_combine_taint(max_arg_t, mem_taint) }
             }
             for pl in lo.places { if fl_place_has_deref(pl) { max_arg_t = fl_combine_taint(max_arg_t, mem_taint) } }
+            let input_t = max_arg_t
             let is_pure_call: bool = match op {
                 BirOp.Call { callee, .. } => fl_all_targets_in(f, callee, pure_intra_defs),
                 BirOp.MakeStackFn => true,
@@ -1202,7 +1251,8 @@ priv fn fl_step_forward_inst(
                 }
             }
             let moved_here: Vec<u32> = Vec.new()
-            for a in args {
+            for ai in 0..args.len() {
+                let a = args[ai]
                 if a is BirCallArg.ByPlace { place, convention } {
                     let su: u64 = place.root.to_u64()
                     match convention {
@@ -1221,7 +1271,10 @@ priv fn fl_step_forward_inst(
                             }
                         },
                         ParamConvention.Inout => {
-                            slot_taint[su] = fl_combine_taint(slot_taint[su], max_arg_t)
+                            let buffer = cfg.allow_external_borrows && has_counted && place.projections.is_empty()
+                                && !slot_is_ref[su] && !addr_taken[su] && !slot_has_borrow_ty[su] && !slot_is_imut[su]
+                                && slot_needs_drop[su] && fl_buffer_update(m, f, op, ai, f.slots[su].ty)
+                            slot_taint[su] = fl_combine_taint(slot_taint[su], if buffer { input_t } else { max_arg_t })
                             if slot_is_ref[su] || fl_place_has_deref(place) {
                                 mem_taint = fl_combine_taint(mem_taint, max_arg_t)
                             }
@@ -1726,6 +1779,14 @@ priv fn fl_layout_run_with(
                     taint_in[s] = 1u8
                 }
             }
+            for p in f.params {
+                let si = p.slot.to_u64()
+                if external[si] && !indirect[si] && p.convention is .Read && m.types[p.ty.to_u64()] is .Slice {
+                    // The ABI passes the descriptor by value. It is independent
+                    // of the caller's slot and points outside this delimiter.
+                    taint_in[si] = 0
+                }
+            }
             for r in 0u64..nr {
                 if reg_is_static_str(m, f, own, r.to_u32()) { reg_static[r] = true }
             }
@@ -2016,7 +2077,7 @@ priv fn fl_layout_run_with(
                     point -= 1
                     // An abort edge leaves at this instruction. Later lexical
                     // drops cannot kill its defer, or make it run at a later site.
-                    if suspend_abort_site(f, valid_sites[point].site) is .Some(row)
+                    if f.abort_site(valid_sites[point].site.block_id, valid_sites[point].site.inst_idx.to_u64()) is .Some(row)
                         && id_to_idx.lookup(row.abort_block) is .Some(ti) {
                         for w in 0..rw { changed_regs[w] |= reg_changes[ti * rw + w] }
                         for w in 0..sw { changed_slots[w] |= slot_changes[ti * sw + w] }
@@ -2196,9 +2257,18 @@ priv fn fl_layout_run_with(
     let tbuf: Vec<u32> = Vec.new()
 
     let scopes = prompt_scopes(f)
+    // A restored owner can park again under a one-shot prompt. Keep the
+    // segment representation for that slot while the suffix stays immutable.
+    let prefix_slots = Vec.filled(ns, false)
+    for row in f.abort_sites {
+        for id in row.shared_slots {
+            if id.to_u64() < ns { prefix_slots[id.to_u64()] = true }
+        }
+    }
     for k in 0u64..n_sites {
         let vs = valid_sites[k]
         let sc = vs.site
+        let abort = f.abort_site(sc.block_id, sc.inst_idx.to_u64())
         let op = f.blocks[vs.bi].insts[vs.ii].op
         let srow: u64 = k * ns
         local_items.clear()
@@ -2441,7 +2511,9 @@ priv fn fl_layout_run_with(
                 issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
                 continue
             }
-            let pinned = external[si] && !(vs.kind is .DirectPark)
+            let descriptor = cfg.allow_external_borrows && has_counted && m.types[s.ty.to_u64()] is .Slice
+                && site_taint[srow + si] == 0 && !site_addr[srow + si] && !dep_slot_borrowed[si]
+            let pinned = (external[si] || descriptor) && !(vs.kind is .DirectPark)
             if !pinned && (site_addr[srow + si] || dep_slot_borrowed[si]) {
                 issues.push(FrameIssue { kind: FrameIssueKind.AddressTakenSlotAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
             }
@@ -2490,14 +2562,18 @@ priv fn fl_layout_run_with(
                 Option.Some(own) => own.slots[si].needs_zero || slot_needs_drop[si],
                 Option.None => slot_needs_drop[si],
             }
+            let read_only = !fl_bit_get(suffix_slots.view_of(), k * sw, si) && !interior_mut(m, mut memo, s.ty)
+            let shared = read_only && prefix_slots[si] && (own_kind is .Owned | .OwnedMaybe)
+                && !(abort is .Some(site) && site.multi && !site.shared_slots.contains(s.id))
+            let pointer = shared || (pinned && indirect[si])
             local_items.push(FrameField {
                 kind: item,
                 offset: 0u64,
-                size: if pinned && indirect[si] { pbytes } else { tl.size },
-                align: if pinned && indirect[si] { pbytes } else if tl.size == 0 { 1 } else { tl.align },
+                size: if pointer { pbytes } else { tl.size },
+                align: if pointer { pbytes } else if tl.size == 0 { 1 } else { tl.align },
                 ty: s.ty,
                 ownership: own_kind,
-                suffix_access: if fl_bit_get(suffix_slots.view_of(), k * sw, si) || interior_mut(m, mut memo, s.ty) { .MutOrMove } else { .ReadOnly },
+                suffix_access: if read_only { .ReadOnly } else { .MutOrMove }, shared,
                 needs_zero_on_spill: nz && (own_kind is .Owned | .OwnedMaybe | .Linear | .LinearMaybe),
                 drop_on_interrupt: own_kind is .Owned | .OwnedMaybe,
                 drop_flag_bit: df_bit,
@@ -2561,7 +2637,7 @@ priv fn fl_layout_run_with(
                 site: sc,
                 state_id: (k + 1u64).to_u16(),
                 kind: vs.kind,
-                abort_block: suspend_abort_site(f, sc).map { move row => row.abort_block },
+                abort_block: if abort is .Some(row) { .Some(row.abort_block) } else { .None },
                 prompts, prompt_offset,
                 packet_offset, packet_size,
                 size: sz,

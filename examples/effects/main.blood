@@ -176,6 +176,14 @@ pub fn ordinary() -> u8 {
     if value == 42 { 0 } else { 1 }
 }
 
+priv fn nested_resume() -> u64 {
+    let log: u64 = 0
+    let result: u64 = handle { yield_around(mut log) } with Ask {
+        ask(k) => resume(move k, 5)
+    }
+    log * 100 + result
+}
+
 pub fn main() -> u8 {
     if answer() != 42 { return 1 }
     if sum(6) != 21 { return 2 }
@@ -209,5 +217,12 @@ pub fn main() -> u8 {
     if forwarded() != 2040 { return 24 }
     if single_shot() != 2 { return 25 }
     if cancelled() != 7 { return 26 }
+    if nested_resume() != 3110 { return 27 }
+    if look_up_all() != 100 { return 28 }
+    if rank(true, false) != 23 || rank(true, true) != 11 { return 29 }
+    if rank(false, false) != 3 || rank(false, true) != 1 { return 30 }
+    if repeated() != 20 { return 31 }
+    let xs: [u64; 2] = [1, 2]
+    if map_choices(xs) != 66 { return 32 }
     0
 }

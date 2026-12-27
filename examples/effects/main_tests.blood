@@ -51,3 +51,17 @@ test "return maps the body's value while a shorthand resumes with the operation'
 test "an outer handler captures through a shorthand arm that performs it" { assert forwarded() == 2040 }
 test "a multi-shot shorthand resumes its only shot by move" { assert single_shot() == 2 }
 test "an outer abort through a shorthand arm aborts its continuation too" { assert cancelled() == 7 }
+
+test "an outer resume restores the inner prompt and both frames' owned defers" { assert nested_resume() == 3110 }
+test "two choices share a read-only heap string and vector" { assert look_up_all() == 100 }
+test "only an occupied read-only owner is retained and released" {
+    assert rank(true, false) == 23
+    assert rank(true, true) == 11
+    assert rank(false, false) == 3
+    assert rank(false, true) == 1
+}
+test "a one-shot suspension preserves an earlier shared aggregate" { assert repeated() == 20 }
+test "an inline mapper keeps the external slice through a choice per element" {
+    let xs: [u64; 2] = [1, 2]
+    assert map_choices(xs) == 66
+}

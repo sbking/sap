@@ -192,7 +192,7 @@ priv fn prune_cut_blocks(mut f: BirFunction, live: Vec<bool>) {
     if !f.abort_sites.is_empty() {
         let rows: Vec<BirAbortSite> = []
         for row in f.abort_sites {
-            if row.block.to_u64() < nb && live[row.block.to_u64()] { rows.push(row) }
+            if row.block.to_u64() < nb && live[row.block.to_u64()] { rows.push(row.clone()) }
         }
         f.abort_sites = move rows
     }

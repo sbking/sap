@@ -46,3 +46,47 @@ priv fn conditional(keep: bool) -> u64 needs { Choice } {
     candidate.score = digit()
     candidate.score
 }
+
+// Both shots read the same owned vector and heap string. The second
+// choice suspends a frame that already holds the first shot's references.
+priv fn lookup() -> u64 needs { Choice } {
+    let values: Vec<u64> = [10, 20, 30, 40]
+    let key = "a heap string that stays live through both choices"
+    key.push("!")
+    let row: u64 = if flip() { 2 } else { 0 }
+    let col: u64 = if flip() { 1 } else { 0 }
+    if key != "a heap string that stays live through both choices!" { return 0 }
+    values[row + col]
+}
+
+priv fn ranked(keep: bool) -> u64 needs { Choice } {
+    let candidate = Candidate { path: [7, 8], score: 0 }
+    if !keep { discard(move candidate.path) }
+    candidate.score = 10
+    let n = digit()
+    if keep { candidate.score + n } else { n }
+}
+
+priv struct Table {
+    priv rows: Vec<u64>
+    priv title: str
+}
+
+priv fn read_table() -> u64 needs { Choice, Ask } {
+    let table = Table { rows: [4, 6], title: "shared through a later one-shot suspension" }
+    let i: u64 = if flip() { 1 } else { 0 }
+    let delta = Ask.ask()
+    if table.title != "shared through a later one-shot suspension" { return 0 }
+    table.rows[i] + delta
+}
+
+@inline
+priv fn map_each<T, U>(xs: [T], f: T -> U) -> Vec<U> {
+    let out: Vec<U> = []
+    for x in xs { out.push(f(x)) }
+    out
+}
+
+priv fn mapped(xs: [u64]) -> Vec<u64> needs { Choice } {
+    map_each(xs) { x => if Choice.flip() { x * 10 } else { x } }
+}
