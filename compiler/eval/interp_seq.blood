@@ -1031,19 +1031,27 @@ priv fn eval_clone_u8_reg_plan(m: compiler.BirModule, mut bc: ByteCode, h: Heap,
 
 @inline
 priv fn eval_clone_reg_plan(m: compiler.BirModule, mut bc: ByteCode, h: Heap, func: u32, reg: u32, v: Val) -> Option<(u32, bool)> {
+    eval_clone_ty_plan(m, mut bc, h, eval_reg_type_of(m, func, reg), v)
+}
+
+/// How `eval_clone_owned_val` copies `v`, an owned value of type `ty` (`.None` when unknown), as a
+/// guest `.clone()` would: the type to clone it at and its `want_buf`, or `.None` when sharing `v`
+/// already makes an independent copy.
+@inline
+priv fn eval_clone_ty_plan(m: compiler.BirModule, mut bc: ByteCode, h: Heap, ty: Option<u32>, v: Val) -> Option<(u32, bool)> {
     match v {
-        .Str { cap, .. } => if cap > 0 { .Some((eval_reg_type_of(m, func, reg) ?? STR_CLONE_ANY_TY, false)) } else { .None }
+        .Str { cap, .. } => if cap > 0 { .Some((ty ?? STR_CLONE_ANY_TY, false)) } else { .None }
         .Cell => {
             let has_str = h.has_reserved_str
             let has_bufs = h.bytes.len() > 0 || h.banks.len() > 0
             let has_cells = h.has_enum_cell
             if !has_str && !has_bufs && !has_cells { return .None }
-            let ty = eval_reg_type_of(m, func, reg) ?? STR_CLONE_ANY_TY
-            let mask = bc_ty_clone_mask(mut bc, m, ty)
+            let at = ty ?? STR_CLONE_ANY_TY
+            let mask = bc_ty_clone_mask(mut bc, m, at)
             let want_str = has_str && (mask & BC_CLONE_STR) != 0
             let want_buf = has_bufs && (mask & BC_CLONE_U8_BUF) != 0
             let want_cell = has_cells && (mask & BC_CLONE_CELL) != 0
-            if want_str || want_buf || want_cell { .Some((ty, want_buf || want_cell)) } else { .None }
+            if want_str || want_buf || want_cell { .Some((at, want_buf || want_cell)) } else { .None }
         }
         _ => .None
     }

@@ -438,25 +438,35 @@ priv fn eval_frame_apply_lent(m: compiler.BirModule, func: u32, val_lent: Vec<u6
 /// Writes a callee `child`'s `mut` argument slot `at` back through `place` into `target`,
 /// tracking lent string bytes in a flat target slot.
 priv fn eval_store_wb(place: compiler.BirPlace, child: EvalFrame, at: u64, mut target: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    eval_store_lent(place, child.slots[at], eval_slot_lent_at(child, at), mut target, mut h, mut clk)?
+}
+
+/// Stores `v`, which holds `lb` lent host bytes, into `place` of `target`; a slot root takes the
+/// lent tracking along with the value.
+priv fn eval_store_lent(place: compiler.BirPlace, v: Val, lb: u64, mut target: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
     if place.projections.len() == 0u64 {
         let ri = place.root.to_u64()
         if !in_frame(ri, target.slots.len()) { fail Gap { what: "place root outside frame" } }
-        let lb = eval_slot_lent_at(child, at)
         if lb != 0u64 { heap_check_bytes(clk, target.lent_bytes - eval_slot_lent_at(target, ri), lb)? }
-        eval_store(place, child.slots[at], mut target, mut h, mut clk)?
+        eval_store(place, v, mut target, mut h, mut clk)?
         if lb != 0u64 || target.lent_bytes != 0u64 { eval_slot_lent_set(mut target, ri, lb) }
     } else {
-        eval_store(place, child.slots[at], mut target, mut h, mut clk)?
+        eval_store(place, v, mut target, mut h, mut clk)?
     }
 }
 
 /// `eval_store_wb` into a paused frame whose lent bytes are already in `clk.lent_bytes`, with
 /// `active_lent` the lent bytes of the real active frame standing in for `target`.
 priv fn eval_store_wb_paused(place: compiler.BirPlace, child: EvalFrame, at: u64, mut target: EvalFrame, active_lent: u64, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    eval_store_lent_paused(place, child.slots[at], eval_slot_lent_at(child, at), mut target, active_lent, mut h, mut clk)?
+}
+
+/// `eval_store_lent` into a paused frame, as `eval_store_wb_paused` stores a child's slot.
+priv fn eval_store_lent_paused(place: compiler.BirPlace, v: Val, lb: u64, mut target: EvalFrame, active_lent: u64, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
     let before = target.lent_bytes
     clk.lent_bytes = clk.lent_bytes - before + active_lent
     defer { clk.lent_bytes = clk.lent_bytes - active_lent + target.lent_bytes }
-    eval_store_wb(place, child, at, mut target, mut h, mut clk)?
+    eval_store_lent(place, v, lb, mut target, mut h, mut clk)?
 }
 
 priv fn eval_outputs(args: Vec<compiler.BirCallArg>, fn_: compiler.BirFunction, mut child: EvalFrame, mut caller: EvalFrame, mut ret_val: Val, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
@@ -478,7 +488,8 @@ priv fn eval_args_read(captures: Vec<compiler.BirCallArg>, owner: EvalFrame, h: 
 /// 32 bits and that fiber's stack depth in the low: the suspended caller there, or the fiber's running
 /// frame (`top` for the running fiber) at the top, and only while that frame's id is the closure's.
 /// A closure whose frame is gone (its fiber returned past it, ended, or a new call took its depth)
-/// is a gap, never another frame's slots.
+/// is a gap, never another frame's slots. On the running fiber a frame a resumed continuation
+/// spliced back at another depth is found by its id: the depth is only where to look first.
 @derive(Copy)
 priv enum StackOwnerAt { Caller { at: u64 }, Top, Fiber { fiber: u64, at: Option<u64> } }
 
@@ -487,6 +498,14 @@ priv fn eval_stack_owner(env: StackEnvResume, top: EvalFrame, stack: Vec<EvalRes
     if o == fib.cur.to_u64() {
         if d < stack.len() && stack[d].caller.id == env.frame { return StackOwnerAt.Caller { at: d } }
         if d == stack.len() && top.id == env.frame { return StackOwnerAt.Top }
+        if env.frame != 0 {
+            if top.id == env.frame { return StackOwnerAt.Top }
+            let i = stack.len()
+            while i > 0 {
+                i -= 1
+                if stack[i].caller.id == env.frame { return StackOwnerAt.Caller { at: i } }
+            }
+        }
     } else if o < fib.all.len() && !(fib.all[o].state is FiberState.Done) {
         if d < fib.all[o].stack.len() && fib.all[o].stack[d].caller.id == env.frame { return StackOwnerAt.Fiber { fiber: o, at: Option.Some(d) } }
         if d == fib.all[o].stack.len() && fib.all[o].f.id == env.frame { return StackOwnerAt.Fiber { fiber: o, at: Option<u64>.None } }

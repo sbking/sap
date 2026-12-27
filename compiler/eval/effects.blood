@@ -1,6 +1,6 @@
-/// One-shot control effects in the BIR VM: each fiber's prompt stack, the handler events a
-/// `PromptPop` hands out, and the detached continuations a `HandlerEvent.Cont` names, with the
-/// run-loop steps for the six control ops (`PromptPush`, `PromptPop`, `EffectPerform`,
+/// One-shot and multi-shot control effects in the BIR VM: each fiber's prompt stack, the handler
+/// events a `PromptPop` hands out, and the detached continuations a `HandlerEvent.Cont` names,
+/// with the run-loop steps for the six control ops (`PromptPush`, `PromptPop`, `EffectPerform`,
 /// `HandlerEvent`, `ContResume`, `ContAbort`). The VM leaves slow-path dispatch on a control op
 /// (`EvalStep.Control`), so the step sees the whole guest stack, the frame pool and the fibers.
 ///
@@ -13,6 +13,17 @@
 /// landing record pops the prompt and calls the handler, whose result is the resume's.
 /// `abort(move k)` splices the frames back and runs each one's `BirFunction.abort_sites` block,
 /// innermost first, until its `BirTerminator.Interrupt`.
+///
+/// A multi-shot `resume(mut k, v)` splices a copy of the frames and leaves the entry for the next
+/// shot; `resume(move k, v)` and `abort(move k)` take the entry itself, as for one shot. VM values
+/// are persistent (a write makes a new version and older ids keep reading what they held), so the
+/// copy shares cells; owned values a guest `.clone()` would copy (`buf<u8>`, reserved strings,
+/// boxed enum cells) are copied the same way, and borrowed (`view` or `mut`) parameters stay shared.
+///
+/// A callee's `mut` argument or capture is a copy written back to its caller's place on return. A
+/// detaching perform writes every such link back outward, and a splice reads each one in again
+/// from the caller's side, outermost first, so while frames sit detached the places outside the
+/// prompt hold what the body last wrote, and each shot starts from what earlier shots left there.
 namespace blood.eval
 
 /// An installed `handle` delimiter. `stack_depth` is the guest-stack index the handled body's
@@ -40,7 +51,8 @@ priv struct EventRow { priv gen: u32 = 0, priv event: Option<EffEvent> = .None, 
 /// the handle-site call into the body, so the body's captures still write back when it returns.
 /// `alloc`/`steps`/`copies` are the budget pools the detached frames entered (live, so no other
 /// scope releases them), detached from chains that stood at `alloc_from`/`step_from`/`copy_from`;
-/// `depth_from` is the guest-stack index `frames[0]` stood at.
+/// `depth_from` is the guest-stack index `frames[0]` stood at. A multi-shot entry stays the base
+/// every `resume(mut k, ..)` copies, so its shots share these pools.
 priv struct DetachedCont {
     priv frames: Vec<EvalResume>,
     priv active: EvalFrame,
@@ -182,6 +194,20 @@ priv fn eff_cont_take(mut eff: VmEffects, token: u64, fiber: u32) -> DetachedCon
     eff.cont_free.push(slot.to_u32())
     if c.fiber != fiber { fail eff_gap("a continuation resumed on another fiber") }
     c
+}
+
+/// The slot of multi-shot continuation `token`, live for fiber `fiber`, left in place for later shots.
+priv fn eff_cont_live(eff: VmEffects, token: u64, fiber: u32) -> u64 fails { Gap } {
+    let slot = eff_slot(token) ?? fail eff_gap("not a continuation")
+    if slot >= eff.conts.len() || eff.cont_gens[slot] != eff_gen(token) { fail eff_gap("a continuation resumed or aborted twice") }
+    match eff.conts[slot] {
+        .Some(d) => {
+            if d.fiber != fiber { fail eff_gap("a continuation resumed on another fiber") }
+            if !d.prompt_multi { fail eff_gap("a one-shot continuation resumed by `resume(mut k, ..)`") }
+        }
+        .None => fail eff_gap("a continuation resumed or aborted twice")
+    }
+    slot
 }
 
 /// Whether a live continuation's frames entered allocation pool `p`.
@@ -328,8 +354,8 @@ priv fn eff_step_in(m: compiler.BirModule, fn_: compiler.BirFunction, mut bc: By
         }
         .EffectPerform { dst, effect, op, args } => eff_perform(m, mut bc, effect, op, args, dst, bb, ip, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
         .ContResume { dst, k, value, multi, by_move } => {
-            if multi || !by_move { fail eff_gap("a multi-shot or cloning resume (`resume(mut k, ..)`) is not supported yet") }
-            eff_resume(dst, k, value, mut f, mut pc, mut stack, mut fib, mut h, mut clk)?
+            if !multi && !by_move { fail eff_gap("a one-shot continuation resumed by `resume(mut k, ..)`") }
+            eff_resume(m, mut bc, dst, k, value, multi, by_move, mut f, mut pc, mut stack, mut fib, mut h, mut clk)?
         }
         .ContAbort { dst, k } => eff_abort(m, dst, k, mut f, mut pc, mut stack, mut fib, mut h, mut clk)?
         _ => fail eff_gap("not a control op")
@@ -350,6 +376,7 @@ priv fn eff_perform(m: compiler.BirModule, mut bc: ByteCode, effect: compiler.De
     if land != 0 && land != prompt_id { fail eff_gap("a prompt out of step with its handled body") }
     if land == 0 && stack[d].has_args && eff_call_has_inout(m, stack[d].caller.func, stack[d].pc) { fail eff_gap("a handled body taking `mut` arguments") }
     let vals = eval_args_read_call(m, mut bc, f, args, bb, ip, mut h, mut clk)?
+    eff_flush(m, d, f, mut stack, mut fib, mut h, mut clk)?
     step_pools_flush(mut clk)
     let frames = eff_split(mut stack, d + 1)
     let base = stack.pop() ?? fail eff_gap("a prompt out of step with its handled body")
@@ -438,19 +465,219 @@ priv fn eff_splice(move c: DetachedCont, dst: u32, land: u64, abort: bool, mut f
     pc = active_pc
 }
 
-/// `ContResume` by move: re-installs the handler under a fresh prompt and runs the rest of the body
-/// with `value` as its operation's result. The handler's answer lands in `dst` (`eff_land`).
-priv fn eff_resume(dst: u32, k: compiler.BirCallArg, value: compiler.BirCallArg, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+/// `ContResume`: re-installs the handler under a fresh prompt and runs the rest of the body with
+/// `value` as its operation's result. The handler's answer lands in `dst` (`eff_land`). By move
+/// (`resume(move k, v)`, one shot or a multi-shot's last) the entry itself is spliced; a multi-shot
+/// `resume(mut k, v)` splices a copy (`eff_cont_shot`) and keeps the entry for another shot.
+priv fn eff_resume(m: compiler.BirModule, mut bc: ByteCode, dst: u32, k: compiler.BirCallArg, value: compiler.BirCallArg, multi: bool, by_move: bool, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
     let token = eff_cont_handle(eff_arg(k, f, h)?, h)?
     let v = eff_arg(value, f, h)?
-    let c = eff_cont_take(mut fib.eff, token, fib.cur)?
+    let c: DetachedCont = if by_move {
+        let c = eff_cont_take(mut fib.eff, token, fib.cur)?
+        if c.prompt_multi != multi {
+            fail eff_gap(if multi { "a one-shot continuation resumed as a multi-shot one" } else { "a multi-shot continuation resumed as a one-shot one" })
+        }
+        c
+    } else {
+        let slot = eff_cont_live(fib.eff, token, fib.cur)?
+        eff_cont_shot(m, mut bc, slot, mut v, mut f, mut stack, mut fib, mut h, mut clk)?
+    }
     if stack.len() + c.frames.len() + 2 > MAX_CALL_FRAMES { fail eval_trap(f, compiler.BirTrapKind.HostDepthLimit) }
     let id = fib.eff.next_prompt
     fib.eff.next_prompt += 1
     fib.eff.cur.prompts.push(PromptFrame { prompt_id: id, effect: c.prompt_effect, handler: c.prompt_handler.clone(), multi: c.prompt_multi, tail: c.prompt_tail, stack_depth: stack.len() })
     let resume_dst = c.resume_dst
+    let land_at = stack.len()
     eff_splice(move c, dst, id, false, mut f, mut pc, mut stack, mut fib, mut h, mut clk)
+    eff_refresh(m, land_at, mut f, mut stack, fib, h, mut clk)?
     eval_set(mut f, resume_dst, move v)?
+}
+
+/// A copy of multi-shot continuation `slot` for one `resume(mut k, v)` shot (`eff_cont_copy`). A
+/// copy that runs out of VM bytes collects once, keeping `v` rooted, and copies the entry again.
+priv fn eff_cont_shot(m: compiler.BirModule, mut bc: ByteCode, slot: u64, mut v: Val, mut f: EvalFrame, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) -> DetachedCont fails { Trap, Gap } {
+    let retry_mk = heap_gc_retry_mark_at(h, clk, f, clk.steps, .None)
+    let first: Option<DetachedCont> = try {
+        .Some(eff_cont_copy(m, mut bc, fib.eff, slot, f, mut h, mut clk)?)
+    } catch {
+        Trap { kind, func, steps, site, detail } => fail Trap { kind, func, steps, site, detail },
+        Gap { what } => {
+            if !heap_gc_take_retry(what, move retry_mk, mut h, mut clk, mut f) { fail Gap { what } }
+            .None
+        }
+    }
+    match move first {
+        .Some(c) => c
+        .None => {
+            let spare = eval_frame_with([], [], 0, 0)
+            let unused: Val = .Unit
+            let active_lent = f.lent_bytes
+            heap_gc_collect_roots(mut h, mut clk, mut f, mut spare, mut v, mut unused, active_lent, mut stack, mut fib)
+            eff_cont_copy(m, mut bc, fib.eff, slot, f, mut h, mut clk)?
+        }
+    }
+}
+
+/// A copy of live continuation `slot` whose owned values stand apart from the entry's: each
+/// suspended frame's owned slots and boxed registers are cloned as a guest `.clone()` would
+/// (`eff_frame_own`), its borrowed parameters stay shared, and the copy's lent string bytes join
+/// the clock with the other suspended frames'. `f` is the resuming frame, charged for the copies;
+/// a failed copy leaves the heap and clock as they were.
+priv fn eff_cont_copy(m: compiler.BirModule, mut bc: ByteCode, eff: VmEffects, slot: u64, f: EvalFrame, mut h: Heap, mut clk: EvalClock) -> DetachedCont fails { Trap, Gap } {
+    if slot >= eff.conts.len() { fail eff_gap("a continuation resumed or aborted twice") }
+    let hmk = heap_mark(h)
+    let cmk = eval_clock_mark(clk)
+    errdefer {
+        heap_rollback(mut h, hmk)
+        eval_clock_restore(mut clk, move cmk)
+    }
+    let c: DetachedCont = match eff.conts[slot] {
+        .Some(d) => d.clone()
+        .None => fail eff_gap("a continuation resumed or aborted twice")
+    }
+    for i in 0..c.frames.len() { eff_frame_own(m, mut bc, mut c.frames[i].caller, f, mut h, mut clk)? }
+    eff_frame_own(m, mut bc, mut c.active, f, mut h, mut clk)?
+    let lent = c.active.lent_bytes
+    for r in c.frames { lent = seq_cap_add(lent, r.caller.lent_bytes) }
+    if lent != 0 {
+        heap_check_bytes(clk, f.lent_bytes, lent)?
+        clk.lent_bytes = clk.lent_bytes + lent
+    }
+    c
+}
+
+/// Clones the owned values of a copied suspended frame `g` the way a guest `.clone()` clones them
+/// (`eval_clone_ty_plan`): every slot but a `view` or `mut` parameter's, by the slot's type, and
+/// every boxed register, by its register type. A `view` or `mut` parameter is a borrow of a place
+/// outside the frame, so the copy keeps reading the same value. `f` is charged for the copies.
+priv fn eff_frame_own(m: compiler.BirModule, mut bc: ByteCode, mut g: EvalFrame, f: EvalFrame, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let k = g.func.to_u64()
+    if k >= m.functions.len() { fail eff_gap("a suspended frame outside the module") }
+    let borrowed: Vec<bool> = Vec.filled(g.slots.len(), false)
+    for p in m.functions[k].function.params {
+        let s = p.slot.to_u64()
+        if !(p.convention is .Move) && s < borrowed.len() { borrowed[s] = true }
+    }
+    let typed = m.functions[k].function.slots.len()
+    for s in 0..g.slots.len() {
+        if borrowed[s] || s >= typed { continue }
+        let ty = m.functions[k].function.slots[s].ty
+        if eval_clone_ty_plan(m, mut bc, h, .Some(ty), g.slots[s]) is .Some((cty, want_buf)) {
+            let v = std.mem.replace<Val>(mut g.slots[s], .Unit)
+            g.slots[s] = eval_clone_owned_val(m, mut h, move v, cty, want_buf, mut clk, f)?
+        }
+    }
+    let n = if g.kinds.len() < g.boxed.len() { g.kinds.len() } else { g.boxed.len() }
+    for r in 0..n {
+        if !(g.kinds[r] is .Boxed) { continue }
+        if eval_clone_ty_plan(m, mut bc, h, eval_reg_type_of(m, g.func, r.to_u32()), g.boxed[r]) is .Some((cty, want_buf)) {
+            let v = std.mem.replace<Val>(mut g.boxed[r], .Unit)
+            g.boxed[r] = eval_clone_owned_val(m, mut h, move v, cty, want_buf, mut clk, f)?
+        }
+    }
+}
+
+/// One `mut` link of a call record into its callee: the callee's parameter `slot` holds a copy of
+/// `place` in the frame `owner` names (the caller itself for an argument), written back there when
+/// the callee returns. `arg` is the argument or capture that passed it.
+priv struct EffLink { priv slot: u32, priv place: compiler.BirPlace, priv owner: StackOwnerAt, priv arg: compiler.BirCallArg }
+
+/// The `mut` links of record `stack[i]` into `callee`, the frame it called: its `mut` place
+/// arguments, then its stack closure's `mut` captures. `top` is the running frame.
+priv fn eff_links(m: compiler.BirModule, i: u64, callee: EvalFrame, top: EvalFrame, stack: Vec<EvalResume>, fib: Fibers) -> Vec<EffLink> fails { Gap } {
+    let ck = callee.func.to_u64()
+    if ck >= m.functions.len() { fail eff_gap("a suspended frame outside the module") }
+    let params = m.functions[ck].function.params
+    let out: Vec<EffLink> = []
+    let explicit: u64 = 0
+    let env: Option<StackEnvResume> = stack[i].stack_env.clone()
+    if stack[i].has_args {
+        let args = eval_site_call_args_clone(m, stack[i].caller.func, stack[i].pc)
+        explicit = args.len()
+        for a in 0..args.len() {
+            if args[a] is .ByPlace { place, convention: .Inout } {
+                if a >= params.len() { fail eff_gap("a `mut` argument outside its callee") }
+                out.push(EffLink { slot: params[a].slot, place: place.clone(), owner: .Caller(i), arg: args[a].clone() })
+            }
+        }
+    } else if env is .Some(se) {
+        if se.captures.len() > params.len() { fail eff_gap("a capture outside its callee") }
+        explicit = params.len() - se.captures.len()
+    }
+    let .Some(se) = env else { return out }
+    let writes = for c in se.captures { if c is .ByPlace { convention: .Inout, .. } { break true } } else { false }
+    if !writes { return out }
+    let owner = eval_stack_owner(se, top, stack, fib)?
+    for j in 0..se.captures.len() {
+        if se.captures[j] is .ByPlace { place, convention: .Inout } {
+            let pi = explicit + j
+            if pi >= params.len() { fail eff_gap("a capture outside its callee") }
+            out.push(EffLink { slot: params[pi].slot, place: place.clone(), owner, arg: se.captures[j].clone() })
+        }
+    }
+    out
+}
+
+/// Writes every `mut` link of the records from guest-stack index `d` up back to its owner,
+/// innermost first, as the frames' returns would, while each callee keeps its own copy: once they
+/// detach, the places outside the prompt hold what the body last wrote through them. `f` is the
+/// performing frame.
+priv fn eff_flush(m: compiler.BirModule, d: u64, f: EvalFrame, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let i = stack.len()
+    while i > d {
+        i -= 1
+        let top = i + 1 == stack.len()
+        let links = if top { eff_links(m, i, f, f, stack, fib)? } else { eff_links(m, i, stack[i + 1].caller, f, stack, fib)? }
+        for l in links {
+            let at = l.slot.to_u64()
+            let (v, lb): (Val, u64) = if top { eff_slot_out(f, at)? } else { eff_slot_out(stack[i + 1].caller, at)? }
+            match l.owner {
+                .Caller(o) => eval_store_lent_paused(l.place, v, lb, mut stack[o].caller, f.lent_bytes, mut h, mut clk)?,
+                .Fiber { fiber, at: .Some(o) } => eval_store_lent_paused(l.place, v, lb, mut fib.all[fiber].stack[o].caller, f.lent_bytes, mut h, mut clk)?,
+                .Fiber { fiber, at: .None } => eval_store_lent_paused(l.place, v, lb, mut fib.all[fiber].f, f.lent_bytes, mut h, mut clk)?,
+                .Top => fail eff_gap("a `mut` capture owned by the performing frame"),
+            }
+        }
+    }
+}
+
+/// Parameter slot `at` of `g`, with the lent host bytes it holds.
+priv fn eff_slot_out(g: EvalFrame, at: u64) -> (Val, u64) fails { Gap } {
+    if at >= g.slots.len() { fail eff_gap("a `mut` parameter outside its frame") }
+    (g.slots[at].clone(), eval_slot_lent_at(g, at))
+}
+
+/// Reads every `mut` link of the records from guest-stack index `from` up into its callee again,
+/// outermost first, as the calls passed them: a spliced continuation's frames see what the places
+/// outside the prompt hold now, and its callees see their callers' copies. `f` is the running frame.
+priv fn eff_refresh(m: compiler.BirModule, from: u64, mut f: EvalFrame, mut stack: Vec<EvalResume>, fib: Fibers, h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let n = stack.len()
+    for i in from..n {
+        let top = i + 1 == n
+        let links = if top { eff_links(m, i, f, f, stack, fib)? } else { eff_links(m, i, stack[i + 1].caller, f, stack, fib)? }
+        for l in links {
+            let (v, lb): (Val, u64) = match l.owner {
+                .Caller(o) => (eval_load_view(l.place, stack[o].caller, h)?, eval_arg_lent(l.arg, stack[o].caller)),
+                .Top => (eval_load_view(l.place, f, h)?, eval_arg_lent(l.arg, f)),
+                .Fiber { fiber, at: .Some(o) } => (eval_load_view(l.place, fib.all[fiber].stack[o].caller, h)?, eval_arg_lent(l.arg, fib.all[fiber].stack[o].caller)),
+                .Fiber { fiber, at: .None } => (eval_load_view(l.place, fib.all[fiber].f, h)?, eval_arg_lent(l.arg, fib.all[fiber].f)),
+            }
+            if top { eff_slot_in(mut f, l.slot, move v, lb)? } else {
+                // A suspended frame's lent bytes are in the clock.
+                let before = stack[i + 1].caller.lent_bytes
+                eff_slot_in(mut stack[i + 1].caller, l.slot, move v, lb)?
+                clk.lent_bytes = clk.lent_bytes - before + stack[i + 1].caller.lent_bytes
+            }
+        }
+    }
+}
+
+/// Stores `v`, holding `lb` lent host bytes, into parameter slot `slot` of `g`.
+priv fn eff_slot_in(mut g: EvalFrame, slot: u32, move v: Val, lb: u64) fails { Gap } {
+    let at = slot.to_u64()
+    if at >= g.slots.len() { fail eff_gap("a `mut` parameter outside its frame") }
+    g.slots[at] = v
+    if lb != 0 || g.lent_bytes != 0 { eval_slot_lent_set(mut g, at, lb) }
 }
 
 /// `ContAbort`: splices the frames back and starts the innermost one on its abort-unwind block.
@@ -463,6 +690,7 @@ priv fn eff_abort(m: compiler.BirModule, dst: u32, k: compiler.BirCallArg, mut f
     let start = eff_abort_pc(m, c.active.func, c.active_pc)?
     let floor = stack.len()
     eff_splice(move c, dst, 0, true, mut f, mut pc, mut stack, mut fib, mut h, mut clk)
+    eff_refresh(m, floor, mut f, mut stack, fib, h, mut clk)?
     fib.eff.cur.abort_floors.push(floor)
     fib.eff.cur.aborting.push(f.id)
     pc = start
