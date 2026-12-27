@@ -1302,7 +1302,7 @@ priv fn compact_drive_fn(
             .Swap { a, b, origin } => {
                 let _ = heap_gc_swap_step(m, a, b, origin, mut f, pc, mut stack, mut fib, mut h, mut clk, mut cap)?
             }
-            .Call | .Fiber | .Interrupt => fail Gap { what: "unexpected eval step" },
+            .Call | .Fiber | .Interrupt | .Control => fail Gap { what: "unexpected eval step" },
         }
     }
 }

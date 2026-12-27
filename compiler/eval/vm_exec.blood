@@ -845,6 +845,12 @@ priv fn vm_run_fn<C: EvalDeadline>(m: compiler.BirModule, fn_: compiler.BirFunct
             if h.gc.skip_step_trace { h.gc.skip_step_trace = false }
             else { trace_push(mut clk.trace, clk.steps, f.func, origin, .Step) }
         }
+        if op is .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort {
+            try { eval_tick(mut clk, mut f)? } catch {
+                Trap { kind, func, steps, site, detail } => fail Trap { kind, func, steps, site: eval_site(site, func, f, origin), detail }
+            }
+            break .Control
+        }
         if op is .PerfCounter { dst, counter } {
             try {
                 eval_tick(mut clk, mut f)?

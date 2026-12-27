@@ -1,0 +1,556 @@
+/// One-shot control effects in the BIR VM: each fiber's prompt stack, the handler events a
+/// `PromptPop` hands out, and the detached continuations a `HandlerEvent.Cont` names, with the
+/// run-loop steps for the six control ops (`PromptPush`, `PromptPop`, `EffectPerform`,
+/// `HandlerEvent`, `ContResume`, `ContAbort`). The VM leaves slow-path dispatch on a control op
+/// (`EvalStep.Control`), so the step sees the whole guest stack, the frame pool and the fibers.
+///
+/// A `handle` site runs `p = PromptPush(effect, handler)`, calls the body, then
+/// `ev = PromptPop(p, value)` and calls `handler(ev)`. A perform detaches the performing frame and
+/// every caller record above the prompt's handle-site record into a `DetachedCont`, pops the handle
+/// site back to running as if its body call returned unit, and leaves the event for its
+/// `PromptPop`. `resume(move k, v)` splices the frames back above the resuming frame under a fresh
+/// prompt for the same handler (deep handlers): when the body returns, or performs again, that
+/// landing record pops the prompt and calls the handler, whose result is the resume's.
+/// `abort(move k)` splices the frames back and runs each one's `BirFunction.abort_sites` block,
+/// innermost first, until its `BirTerminator.Interrupt`.
+namespace blood.eval
+
+/// An installed `handle` delimiter. `stack_depth` is the guest-stack index the handled body's
+/// caller record takes (the stack's length at `PromptPush`). `pending_event` is the event a perform
+/// left for the `PromptPop` its handle site runs next.
+priv struct PromptFrame { priv prompt_id: u64, priv effect: compiler.DefHash, priv handler: Val, priv multi: bool, priv tail: bool, priv stack_depth: u64, priv pending_event: Option<u64> = .None }
+
+/// One fiber's effect state: its live prompts, innermost last. `aborting` holds the id of each
+/// frame running its abort chain (innermost last) and `abort_floors` the guest-stack index of each
+/// running `ContAbort`'s own record, so a perform inside an abort chain never escapes it.
+priv struct EffFiber { priv prompts: Vec<PromptFrame> = [], priv aborting: Vec<u64> = [], priv abort_floors: Vec<u64> = [] }
+
+/// What a `PromptPop` hands its handler: the body's value, or the operation it performed with that
+/// operation's arguments and the continuation token of the rest of the body.
+priv enum EffEvent { Return { value: Val }, Perform { op: u32, args: Vec<Val>, cont: u64 } }
+
+/// An event slot. `taken[i]` marks a part a `HandlerEvent` already moved out (`Return`: the value;
+/// `Perform`: each argument, then the continuation); the slot frees once every part is taken.
+priv struct EventRow { priv gen: u32 = 0, priv event: Option<EffEvent> = .None, priv taken: Vec<bool> = [] }
+
+/// The suspended rest of a handled body. `frames` are the caller records that stood above the
+/// prompt's handle-site record, outermost first; `active` is the performing frame, resuming at
+/// `active_pc` with the operation's result in `resume_dst`. `inner` are the prompts installed
+/// inside the body, their `stack_depth` relative to `frames[0]`. `base_env` is the stack env of
+/// the handle-site call into the body, so the body's captures still write back when it returns.
+/// `alloc`/`steps`/`copies` are the budget pools the detached frames entered (live, so no other
+/// scope releases them), detached from chains that stood at `alloc_from`/`step_from`/`copy_from`;
+/// `depth_from` is the guest-stack index `frames[0]` stood at.
+priv struct DetachedCont {
+    priv frames: Vec<EvalResume>,
+    priv active: EvalFrame,
+    priv active_pc: EvalPc,
+    priv resume_dst: u32,
+    priv prompt_effect: compiler.DefHash,
+    priv prompt_handler: Val,
+    priv prompt_multi: bool,
+    priv prompt_tail: bool,
+    priv inner: Vec<PromptFrame>,
+    priv base_env: Option<StackEnvResume>,
+    priv alloc: Vec<u32>,
+    priv steps: Vec<u32>,
+    priv copies: Vec<u32>,
+    priv alloc_from: u64,
+    priv step_from: u64,
+    priv copy_from: u64,
+    priv depth_from: u64,
+    priv fiber: u32,
+}
+
+/// A run's effect tables. Event and continuation tokens are `gen << 32 | (slot + 1)`, so `0` is no
+/// event and a token whose slot was freed and reused never matches again: a second `resume` or
+/// `abort` of one continuation is refused rather than running another.
+priv struct VmEffects {
+    priv cur: EffFiber = EffFiber {},
+    priv events: Vec<EventRow> = [],
+    priv event_free: Vec<u32> = [],
+    priv conts: Vec<Option<DetachedCont>> = [],
+    priv cont_gens: Vec<u32> = [],
+    priv cont_free: Vec<u32> = [],
+    priv next_prompt: u64 = 1,
+}
+
+priv fn eff_gap(what: str) -> Gap { Gap { what: "effect: $what" } }
+priv fn eff_token(gen: u32, slot: u64) -> u64 { (gen.to_u64() << 32) | (slot + 1) }
+priv fn eff_slot(token: u64) -> Option<u64> {
+    let lo = token & 0xFFFF_FFFFu64
+    if lo == 0 { .None } else { .Some(lo - 1) }
+}
+priv fn eff_gen(token: u64) -> u32 { (token >> 32).to_u32() }
+priv fn eff_next_gen(gen: u32) -> u32 { if gen == std.u32.MAX { 0 } else { gen + 1 } }
+priv fn eff_same(a: compiler.DefHash, b: compiler.DefHash) -> bool { a.a == b.a && a.b == b.b && a.c == b.c && a.d == b.d }
+
+/// The innermost prompt for `effect`, if any.
+priv fn eff_find_prompt(prompts: Vec<PromptFrame>, effect: compiler.DefHash) -> Option<u64> {
+    let i = prompts.len()
+    while i > 0 {
+        i -= 1
+        if eff_same(prompts[i].effect, effect) { return .Some(i) }
+    }
+    .None
+}
+
+/// Moves `v[at..]` out of `v`, in order.
+priv fn eff_split<T>(mut v: Vec<T>, at: u64) -> Vec<T> {
+    let out: Vec<T> = []
+    while v.len() > at { out.push(v.pop() ?? break) }
+    out.reverse()
+    out
+}
+
+priv fn eff_event_new(mut eff: VmEffects, move ev: EffEvent) -> u64 {
+    let parts: u64 = match ev { .Return => 1, .Perform { args, .. } => args.len() + 1 }
+    let slot: u64 = if eff.event_free.len() > 0 { (eff.event_free.pop() ?? 0u32).to_u64() } else {
+        eff.events.push(EventRow {})
+        eff.events.len() - 1
+    }
+    eff.events[slot].event = .Some(ev)
+    eff.events[slot].taken = Vec.filled(parts, false)
+    eff_token(eff.events[slot].gen, slot)
+}
+
+priv fn eff_event_free(mut eff: VmEffects, slot: u64) {
+    eff.events[slot].event = .None
+    eff.events[slot].taken = []
+    eff.events[slot].gen = eff_next_gen(eff.events[slot].gen)
+    eff.event_free.push(slot.to_u32())
+}
+
+priv fn eff_event_slot(eff: VmEffects, token: u64) -> u64 fails { Gap } {
+    let slot = eff_slot(token) ?? fail eff_gap("no handler event")
+    if slot >= eff.events.len() || eff.events[slot].gen != eff_gen(token) || eff.events[slot].event is .None { fail eff_gap("a stale handler event") }
+    slot
+}
+
+/// Part `part` of event `token`: its tag in place, or a part moved out of it (a continuation as its token).
+priv fn eff_event_read(mut eff: VmEffects, token: u64, part: compiler.BirEventPart) -> Val fails { Gap } {
+    let slot = eff_event_slot(eff, token)?
+    if part is .Tag {
+        return match eff.events[slot].event {
+            .Some(.Perform { op, .. }) => .Bits(1 + op.to_u64())
+            .Some(.Return) | .None => .Bits(0)
+        }
+    }
+    let ev = std.mem.replace<Option<EffEvent>>(mut eff.events[slot].event, .None) ?? fail eff_gap("a stale handler event")
+    let (at, out, back): (u64, Val, EffEvent) = match move ev {
+        .Return { value } => {
+            if !(part is .Value) { fail eff_gap("an operation part of a returned body's event") }
+            (0u64, value, EffEvent.Return { value: .Unit })
+        }
+        .Perform { op, args, cont } => match part {
+            .Arg { op: want, index } => {
+                let i = index.to_u64()
+                if want != op || i >= args.len() { fail eff_gap("an argument the performed operation does not have") }
+                let v = std.mem.replace<Val>(mut args[i], .Unit)
+                (i, v, EffEvent.Perform { op, args, cont })
+            }
+            .Cont { op: want } => {
+                if want != op { fail eff_gap("the continuation of another operation") }
+                (args.len(), Val.Bits { bits: cont }, EffEvent.Perform { op, args, cont })
+            }
+            .Tag | .Value => fail eff_gap("the value part of a performed operation's event")
+        }
+    }
+    if at >= eff.events[slot].taken.len() || eff.events[slot].taken[at] { fail eff_gap("a handler event part moved out twice") }
+    eff.events[slot].taken[at] = true
+    let left = for t in eff.events[slot].taken { if !t { break true } } else { false }
+    if left { eff.events[slot].event = .Some(back) } else { eff_event_free(mut eff, slot) }
+    out
+}
+
+priv fn eff_cont_put(mut eff: VmEffects, move c: DetachedCont) -> u64 {
+    let slot: u64 = if eff.cont_free.len() > 0 { (eff.cont_free.pop() ?? 0u32).to_u64() } else {
+        eff.conts.push(.None)
+        eff.cont_gens.push(0)
+        eff.conts.len() - 1
+    }
+    eff.conts[slot] = .Some(c)
+    eff_token(eff.cont_gens[slot], slot)
+}
+
+/// Consumes continuation `token` for fiber `fiber`; a second use, or a use on another fiber, is refused.
+priv fn eff_cont_take(mut eff: VmEffects, token: u64, fiber: u32) -> DetachedCont fails { Gap } {
+    let slot = eff_slot(token) ?? fail eff_gap("not a continuation")
+    if slot >= eff.conts.len() || eff.cont_gens[slot] != eff_gen(token) { fail eff_gap("a continuation resumed or aborted twice") }
+    let c = std.mem.replace<Option<DetachedCont>>(mut eff.conts[slot], .None) ?? fail eff_gap("a continuation resumed or aborted twice")
+    eff.cont_gens[slot] = eff_next_gen(eff.cont_gens[slot])
+    eff.cont_free.push(slot.to_u32())
+    if c.fiber != fiber { fail eff_gap("a continuation resumed on another fiber") }
+    c
+}
+
+/// Whether a live continuation's frames entered allocation pool `p`.
+priv fn eff_holds_alloc_pool(eff: VmEffects, p: u32) -> bool {
+    for c in eff.conts { if c is .Some(d) && d.alloc.contains(p) { break true } } else { false }
+}
+/// Whether a live continuation's frames entered step pool `p`.
+priv fn eff_holds_step_pool(eff: VmEffects, p: u32) -> bool {
+    for c in eff.conts { if c is .Some(d) && d.steps.contains(p) { break true } } else { false }
+}
+/// Whether a live continuation's frames entered buffer-copy pool `p`.
+priv fn eff_holds_copy_pool(eff: VmEffects, p: u32) -> bool {
+    for c in eff.conts { if c is .Some(d) && d.copies.contains(p) { break true } } else { false }
+}
+
+/// Whether frame `f` of the running fiber is running its abort chain.
+priv fn eff_aborting(fib: Fibers, f: EvalFrame) -> bool {
+    let n = fib.eff.cur.aborting.len()
+    n > 0 && fib.eff.cur.aborting[n - 1] == f.id
+}
+
+/// The continuation token a `Resume` value holds: its one `handle` field.
+priv fn eff_cont_handle(v: Val, h: Heap) -> u64 fails { Gap } {
+    match v {
+        .Bits(bits) => bits
+        .Cell(id) => match heap_try_get(h, id)? {
+            .Record(fields) if fields.len() == 1 => match fields[0] { .Bits(bits) => bits, _ => fail eff_gap("a continuation without its handle") }
+            _ => fail eff_gap("a continuation without its handle")
+        }
+        _ => fail eff_gap("a continuation without its handle")
+    }
+}
+
+priv fn eff_arg(a: compiler.BirCallArg, f: EvalFrame, h: Heap) -> Val fails { Trap, Gap } {
+    match a {
+        .ByValue { reg, .. } => eval_reg(f, reg)?
+        .ByPlace { place, .. } => eval_load_view(place, f, h)?
+    }
+}
+
+/// The abort-unwind entry of the suspend site function `func` stopped at: the instruction before `pc`.
+priv fn eff_abort_pc(m: compiler.BirModule, func: u32, pc: EvalPc) -> EvalPc fails { Gap } {
+    let k = func.to_u64()
+    if k >= m.functions.len() || pc.ip == 0 { fail eff_gap("a suspended frame outside the module") }
+    let ip = pc.ip - 1
+    for s in m.functions[k].function.abort_sites {
+        if s.block == pc.bb && s.inst.to_u64() == ip { break EvalPc { bb: s.abort_block, ip: 0 } }
+    } else { fail eff_gap("a suspend site without its abort edge") }
+}
+
+/// Whether the call before `pc` in function `func` passes a `mut` argument by place.
+priv fn eff_call_has_inout(m: compiler.BirModule, func: u32, pc: EvalPc) -> bool {
+    for a in eval_site_call_args_clone(m, func, pc) { if a is .ByPlace { convention: .Inout, .. } { break true } } else { false }
+}
+
+/// Calls handler closure `handler` with event `ev` from the running frame `f`, its result landing
+/// in `dst` when it returns.
+priv fn eff_call_handler(m: compiler.BirModule, mut bc: ByteCode, handler: Val, ev: u64, dst: u32, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock, mut cap: TraceCapture) fails { Trap, Gap } {
+    let func: u32 = 0
+    let caps: Vec<Val> = []
+    let env: Option<StackEnvResume> = .None
+    match handler {
+        .Fn(code) => { func = code }
+        .Cell(id) => match heap_try_get(h, id)? {
+            .Closure { func: code, captures } => {
+                func = code
+                caps = captures.clone()
+            }
+            .StackClosure { func: code, owner_depth, frame, captures } => {
+                func = code
+                env = .Some(StackEnvResume { owner_depth, frame, captures: captures.clone() })
+            }
+            _ => fail eff_gap("a handler that is not a closure")
+        }
+        _ => fail eff_gap("a handler that is not a closure")
+    }
+    let cap_lent: Vec<u64> = match env { .Some(se) => eval_stack_env_lents(se, f, stack, fib)?, .None => [] }
+    let cap_vals: Vec<Val> = match env { .Some(se) => eval_stack_env_inputs(se, f, stack, fib, h)?, .None => caps }
+    let val_lent: Vec<u64> = []
+    if cap_lent.len() != 0 {
+        val_lent.push(0)
+        val_lent.append_copy(cap_lent)
+    }
+    let vals: Vec<Val> = [Val.Bits { bits: ev }]
+    vals.append_cloned(cap_vals)
+    eval_call_enter(m, mut bc, func, dst, false, move Option<Vec<Val>>.Some(vals), move val_lent, move env, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+}
+
+/// Runs the control op before `pc` in the running frame `f`.
+priv fn eff_step(m: compiler.BirModule, mut bc: ByteCode, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock, mut cap: TraceCapture) fails { Trap, Gap } {
+    let fk = f.func.to_u64()
+    if clk.const_stack.len() > 0 || fk >= m.functions.len() { fail eff_gap("a control effect in constant evaluation") }
+    eff_step_in(m, m.functions[fk].function, mut bc, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+}
+
+priv fn eff_step_in(m: compiler.BirModule, fn_: compiler.BirFunction, mut bc: ByteCode, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock, mut cap: TraceCapture) fails { Trap, Gap } {
+    let bb = pc.bb.to_u64()
+    if bb >= fn_.blocks.len() || pc.ip == 0 || pc.ip - 1 >= fn_.blocks[bb].insts.len() { fail eff_gap("a control op outside its function") }
+    let ip = pc.ip - 1
+    match fn_.blocks[bb].insts[ip].op {
+        .PromptPush { dst, effect, handler, multi, tail } => {
+            let hv = eval_reg(f, handler)?
+            let id = fib.eff.next_prompt
+            fib.eff.next_prompt += 1
+            fib.eff.cur.prompts.push(PromptFrame { prompt_id: id, effect, handler: hv, multi, tail, stack_depth: stack.len() })
+            eval_set(mut f, dst, move Val.Bits { bits: id })?
+        }
+        .PromptPop { dst, prompt, value } => {
+            let id = eval_bits(eval_reg(f, prompt)?)?
+            let n = fib.eff.cur.prompts.len()
+            if n == 0 || fib.eff.cur.prompts[n - 1].prompt_id != id { fail eff_gap("a prompt popped out of order") }
+            let top = fib.eff.cur.prompts.pop() ?? fail eff_gap("a prompt popped out of order")
+            let ev: u64 = match top.pending_event {
+                .Some(e) => {
+                    if value is .None { fail eff_gap("a failure unwind past a performed operation") }
+                    e
+                }
+                .None => match value {
+                    .Some(r) => eff_event_new(mut fib.eff, .Return { value: eval_reg(f, r)? })
+                    .None => 0
+                }
+            }
+            eval_set(mut f, dst, move Val.Bits { bits: ev })?
+        }
+        .HandlerEvent { dst, event, part } => {
+            let token = eval_bits(eval_reg(f, event)?)?
+            let v = eff_event_read(mut fib.eff, token, part)?
+            let out = if part is .Cont { heap_own(mut h, move Cell.Record { fields: [v] }, mut clk, f)? } else { v }
+            eval_set(mut f, dst, move out)?
+        }
+        .EffectPerform { dst, effect, op, args } => eff_perform(m, mut bc, effect, op, args, dst, bb, ip, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+        .ContResume { dst, k, value, multi, by_move } => {
+            if multi || !by_move { fail eff_gap("a multi-shot or cloning resume (`resume(mut k, ..)`) is not supported yet") }
+            eff_resume(dst, k, value, mut f, mut pc, mut stack, mut fib, mut h, mut clk)?
+        }
+        .ContAbort { dst, k } => eff_abort(m, dst, k, mut f, mut pc, mut stack, mut fib, mut h, mut clk)?
+        _ => fail eff_gap("not a control op")
+    }
+}
+
+/// `EffectPerform`: detaches the running frame and the records above the nearest prompt for
+/// `effect`'s handle site, then hands the operation to the handle site (or the landing record of
+/// the resume that installed the prompt).
+priv fn eff_perform(m: compiler.BirModule, mut bc: ByteCode, effect: compiler.DefHash, op: u32, args: Vec<compiler.BirCallArg>, dst: u32, bb: u64, ip: u64, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock, mut cap: TraceCapture) fails { Trap, Gap } {
+    let pi = eff_find_prompt(fib.eff.cur.prompts, effect) ?? fail eff_gap("no handler for the performed effect")
+    let d = fib.eff.cur.prompts[pi].stack_depth
+    let prompt_id = fib.eff.cur.prompts[pi].prompt_id
+    if d >= stack.len() { fail eff_gap("a perform before its handled body was called") }
+    let nf = fib.eff.cur.abort_floors.len()
+    if nf > 0 && d <= fib.eff.cur.abort_floors[nf - 1] { fail eff_gap("a perform escaping an abort unwind") }
+    let land = stack[d].land
+    if land != 0 && land != prompt_id { fail eff_gap("a prompt out of step with its handled body") }
+    if land == 0 && stack[d].has_args && eff_call_has_inout(m, stack[d].caller.func, stack[d].pc) { fail eff_gap("a handled body taking `mut` arguments") }
+    let vals = eval_args_read_call(m, mut bc, f, args, bb, ip, mut h, mut clk)?
+    step_pools_flush(mut clk)
+    let frames = eff_split(mut stack, d + 1)
+    let base = stack.pop() ?? fail eff_gap("a prompt out of step with its handled body")
+    let alloc_from = if base.saved_chain < clk.alloc_chain.len() { base.saved_chain } else { clk.alloc_chain.len() }
+    let step_from = if base.saved_step_chain < clk.step_chain.len() { base.saved_step_chain } else { clk.step_chain.len() }
+    let alloc = eff_split(mut clk.alloc_chain, alloc_from)
+    let steps = eff_split(mut clk.step_chain, step_from)
+    let copy_chain = heap_copies_chain_snapshot(mut h)
+    let copy_from = if base.saved_copy_chain < copy_chain.len() { base.saved_copy_chain } else { copy_chain.len() }
+    let copies = eff_split(mut copy_chain, copy_from)
+    heap_copies_chain_restore(mut h, move copy_chain)
+    step_pools_refresh(mut clk)
+    let inner = eff_split(mut fib.eff.cur.prompts, pi + 1)
+    for i in 0..inner.len() { inner[i].stack_depth = std.u64.saturating_sub(inner[i].stack_depth, d + 1) }
+    let matched_effect = fib.eff.cur.prompts[pi].effect
+    let matched_handler = fib.eff.cur.prompts[pi].handler.clone()
+    let matched_multi = fib.eff.cur.prompts[pi].multi
+    let matched_tail = fib.eff.cur.prompts[pi].tail
+    let EvalResume { caller, pc: base_pc, dst: base_dst, stack_env, .. } = move base
+    // The performing frame joins the suspended frames whose lent bytes the clock holds; the handle
+    // site leaves them to run again.
+    clk.lent_bytes = clk.lent_bytes + f.lent_bytes - caller.lent_bytes
+    let active = std.mem.replace<EvalFrame>(mut f, move caller)
+    f.steps = clk.steps
+    let cont = DetachedCont {
+        frames, active, active_pc: pc, resume_dst: dst,
+        prompt_effect: matched_effect, prompt_handler: matched_handler.clone(), prompt_multi: matched_multi, prompt_tail: matched_tail,
+        inner, base_env: stack_env, alloc, steps, copies, alloc_from, step_from, copy_from, depth_from: d + 1, fiber: fib.cur,
+    }
+    let cid = eff_cont_put(mut fib.eff, move cont)
+    let ev = eff_event_new(mut fib.eff, .Perform { op, args: vals, cont: cid })
+    pc = base_pc
+    if land == 0 {
+        fib.eff.cur.prompts[pi].pending_event = .Some(ev)
+        eval_set(mut f, base_dst, move Val.Unit)?
+    } else {
+        fib.eff.cur.prompts.truncate(pi)
+        eff_call_handler(m, mut bc, matched_handler, ev, base_dst, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+    }
+}
+
+/// Splices continuation `c` back above the running frame `f`, which suspends at `pc` in a record
+/// whose result lands in `dst`: a resume's landing for prompt `land`, or an abort's floor. The
+/// detached pools rejoin the chains and every record's chain marks and stack-env depths shift to
+/// where the frames now stand. A resume re-installs the body's inner prompts; an abort drops them.
+priv fn eff_splice(move c: DetachedCont, dst: u32, land: u64, abort: bool, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) {
+    let DetachedCont { frames, active, active_pc, inner, base_env, alloc, steps, copies, alloc_from, step_from, copy_from, depth_from, .. } = move c
+    step_pools_flush(mut clk)
+    let alloc_base = clk.alloc_chain.len()
+    let step_base = clk.step_chain.len()
+    let copy_chain = heap_copies_chain_snapshot(mut h)
+    let copy_base = copy_chain.len()
+    clk.lent_bytes = clk.lent_bytes + f.lent_bytes
+    let caller = std.mem.replace<EvalFrame>(mut f, move active)
+    stack.push(EvalResume { caller: move caller, pc, dst, has_args: false, saved_chain: alloc_base, saved_step_chain: step_base, saved_copy_chain: copy_base, stack_env: base_env, land, abort_base: abort })
+    let new_base = stack.len()
+    let cur = fib.cur.to_u64()
+    frames.reverse()
+    while frames.len() > 0 {
+        let r = frames.pop() ?? break
+        r.saved_chain = alloc_base + std.u64.saturating_sub(r.saved_chain, alloc_from)
+        r.saved_step_chain = step_base + std.u64.saturating_sub(r.saved_step_chain, step_from)
+        r.saved_copy_chain = copy_base + std.u64.saturating_sub(r.saved_copy_chain, copy_from)
+        if r.stack_env is .Some(se) {
+            let lo = se.owner_depth & 0xFFFF_FFFFu64
+            if (se.owner_depth >> 32) == cur && lo >= depth_from {
+                r.stack_env = .Some(StackEnvResume { owner_depth: (cur << 32) | (lo - depth_from + new_base), frame: se.frame, captures: se.captures.clone() })
+            }
+        }
+        stack.push(r)
+    }
+    clk.alloc_chain.append_copy(alloc)
+    clk.step_chain.append_copy(steps)
+    copy_chain.append_copy(copies)
+    heap_copies_chain_restore(mut h, move copy_chain)
+    step_pools_refresh(mut clk)
+    if !abort {
+        inner.reverse()
+        while inner.len() > 0 {
+            let p = inner.pop() ?? break
+            p.stack_depth = p.stack_depth + new_base
+            fib.eff.cur.prompts.push(p)
+        }
+    }
+    clk.lent_bytes = std.u64.saturating_sub(clk.lent_bytes, f.lent_bytes)
+    pc = active_pc
+}
+
+/// `ContResume` by move: re-installs the handler under a fresh prompt and runs the rest of the body
+/// with `value` as its operation's result. The handler's answer lands in `dst` (`eff_land`).
+priv fn eff_resume(dst: u32, k: compiler.BirCallArg, value: compiler.BirCallArg, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let token = eff_cont_handle(eff_arg(k, f, h)?, h)?
+    let v = eff_arg(value, f, h)?
+    let c = eff_cont_take(mut fib.eff, token, fib.cur)?
+    if stack.len() + c.frames.len() + 2 > MAX_CALL_FRAMES { fail eval_trap(f, compiler.BirTrapKind.HostDepthLimit) }
+    let id = fib.eff.next_prompt
+    fib.eff.next_prompt += 1
+    fib.eff.cur.prompts.push(PromptFrame { prompt_id: id, effect: c.prompt_effect, handler: c.prompt_handler.clone(), multi: c.prompt_multi, tail: c.prompt_tail, stack_depth: stack.len() })
+    let resume_dst = c.resume_dst
+    eff_splice(move c, dst, id, false, mut f, mut pc, mut stack, mut fib, mut h, mut clk)
+    eval_set(mut f, resume_dst, move v)?
+}
+
+/// `ContAbort`: splices the frames back and starts the innermost one on its abort-unwind block.
+/// Each frame that reaches its chain's `Interrupt` hands over to its caller's (`eff_abort_return`);
+/// `dst` takes unit once the outermost one finishes.
+priv fn eff_abort(m: compiler.BirModule, dst: u32, k: compiler.BirCallArg, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let token = eff_cont_handle(eff_arg(k, f, h)?, h)?
+    let c = eff_cont_take(mut fib.eff, token, fib.cur)?
+    if stack.len() + c.frames.len() + 2 > MAX_CALL_FRAMES { fail eval_trap(f, compiler.BirTrapKind.HostDepthLimit) }
+    let start = eff_abort_pc(m, c.active.func, c.active_pc)?
+    let floor = stack.len()
+    eff_splice(move c, dst, 0, true, mut f, mut pc, mut stack, mut fib, mut h, mut clk)
+    fib.eff.cur.abort_floors.push(floor)
+    fib.eff.cur.aborting.push(f.id)
+    pc = start
+}
+
+/// The aborting frame `f` reached the `Interrupt` ending its abort chain: pops its caller record,
+/// writes its `mut` arguments and captures back, and starts the caller's own abort chain, or, at
+/// the abort's floor, resumes the frame that ran `ContAbort` with unit.
+priv fn eff_abort_return(m: compiler.BirModule, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock) fails { Trap, Gap } {
+    let na = fib.eff.cur.aborting.len()
+    if na > 0 { fib.eff.cur.aborting.truncate(na - 1) }
+    let saved = stack.pop() ?? fail eff_gap("an abort unwind without its floor")
+    clk.lent_bytes = std.u64.saturating_sub(clk.lent_bytes, saved.caller.lent_bytes)
+    alloc_scope_end(mut clk, fib, saved.saved_chain)
+    step_scope_end(mut clk, fib, saved.saved_step_chain)
+    copy_scope_end(mut h, fib, saved.saved_copy_chain)
+    saved.caller.steps = clk.steps
+    let no_ret: Val = .Unit
+    eval_return_writebacks(m, f.func, saved.has_args, saved.stack_env, saved.pc, mut f, mut saved.caller, mut no_ret, mut stack, mut fib, mut h, mut clk)?
+    let EvalResume { caller, pc: caller_pc, dst, abort_base, .. } = move saved
+    let done = std.mem.replace<EvalFrame>(mut f, move caller)
+    if done.lent_bytes != 0 { eval_frame_clear_lent(mut done) }
+    pool.push(move done)
+    if abort_base {
+        let nf = fib.eff.cur.abort_floors.len()
+        if nf > 0 { fib.eff.cur.abort_floors.truncate(nf - 1) }
+        pc = caller_pc
+        eval_set(mut f, dst, move Val.Unit)?
+    } else {
+        pc = eff_abort_pc(m, f.func, caller_pc)?
+        fib.eff.cur.aborting.push(f.id)
+    }
+}
+
+/// The handled body returned `value` into the landing record of the resume that installed prompt
+/// `land`: pops that prompt and calls its handler with the body's return event, from the resuming
+/// frame `f`, its answer landing in `dst`.
+priv fn eff_land(m: compiler.BirModule, mut bc: ByteCode, land: u64, dst: u32, move value: Val, mut f: EvalFrame, mut pc: EvalPc, mut stack: Vec<EvalResume>, mut pool: Vec<EvalFrame>, mut fib: Fibers, mut h: Heap, mut clk: EvalClock, mut cap: TraceCapture) fails { Trap, Gap } {
+    let n = fib.eff.cur.prompts.len()
+    if n == 0 || fib.eff.cur.prompts[n - 1].prompt_id != land || fib.eff.cur.prompts[n - 1].pending_event is .Some { fail eff_gap("a prompt out of step with its handled body") }
+    let top = fib.eff.cur.prompts.pop() ?? fail eff_gap("a prompt out of step with its handled body")
+    let ev = eff_event_new(mut fib.eff, .Return { value })
+    eff_call_handler(m, mut bc, top.handler, ev, dst, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+}
+
+/// Marks every cell a prompt's handler holds.
+priv fn eff_gc_mark_prompts(prompts: Vec<PromptFrame>, mut marked: Vec<bool>, mut work: Vec<u32>) {
+    for p in prompts { heap_gc_mark_val(p.handler, mut marked, mut work) }
+}
+
+/// Marks every cell the effect tables hold: the running fiber's prompts, every event part not yet
+/// moved out, and every live continuation's frames, handler and inner prompts.
+priv fn eff_gc_mark(eff: VmEffects, mut marked: Vec<bool>, mut work: Vec<u32>) {
+    eff_gc_mark_prompts(eff.cur.prompts, mut marked, mut work)
+    for row in eff.events {
+        match row.event {
+            .Some(.Return { value }) => heap_gc_mark_val(value, mut marked, mut work)
+            .Some(.Perform { args, .. }) => { for a in args { heap_gc_mark_val(a, mut marked, mut work) } }
+            .None => ()
+        }
+    }
+    for c in eff.conts {
+        if c is .Some(d) {
+            heap_gc_mark_frame(d.active, mut marked, mut work)
+            for r in d.frames { heap_gc_mark_frame(r.caller, mut marked, mut work) }
+            heap_gc_mark_val(d.prompt_handler, mut marked, mut work)
+            eff_gc_mark_prompts(d.inner, mut marked, mut work)
+        }
+    }
+}
+
+priv fn eff_gc_rewrite_prompts(mut prompts: Vec<PromptFrame>, cell_map: Vec<u32>) {
+    for i in 0..prompts.len() {
+        if prompts[i].handler is .Cell(id) { prompts[i].handler = .Cell(heap_gc_remap_id(id, cell_map)) }
+    }
+}
+
+/// Rewrites every cell id `eff_gc_mark` visits after compaction moved it.
+priv fn eff_gc_rewrite(mut eff: VmEffects, cell_map: Vec<u32>) {
+    eff_gc_rewrite_prompts(mut eff.cur.prompts, cell_map)
+    for i in 0..eff.events.len() {
+        let ev = std.mem.replace<Option<EffEvent>>(mut eff.events[i].event, .None)
+        eff.events[i].event = match move ev {
+            .Some(.Return { value }) => .Some(.Return { value: heap_gc_rewrite_val(move value, cell_map) })
+            .Some(.Perform { op, args, cont }) => {
+                heap_gc_rewrite_vals(mut args, cell_map)
+                .Some(.Perform { op, args, cont })
+            }
+            .None => .None
+        }
+    }
+    for i in 0..eff.conts.len() {
+        let c = std.mem.replace<Option<DetachedCont>>(mut eff.conts[i], .None)
+        match move c {
+            .Some(d) => {
+                heap_gc_rewrite_frame(mut d.active, cell_map)
+                for j in 0..d.frames.len() { heap_gc_rewrite_frame(mut d.frames[j].caller, cell_map) }
+                if d.prompt_handler is .Cell(id) { d.prompt_handler = .Cell(heap_gc_remap_id(id, cell_map)) }
+                eff_gc_rewrite_prompts(mut d.inner, cell_map)
+                eff.conts[i] = .Some(d)
+            }
+            .None => ()
+        }
+    }
+}

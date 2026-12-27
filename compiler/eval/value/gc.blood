@@ -1031,8 +1031,10 @@ priv fn heap_gc_collect_roots(mut h: Heap, mut clk: EvalClock, mut f: EvalFrame,
         if i == fib.cur.to_u64() || fib.all[i].state is .Done { continue }
         heap_gc_mark_frame(fib.all[i].f, mut marked, mut work)
         for r in fib.all[i].stack { heap_gc_mark_frame(r.caller, mut marked, mut work) }
+        eff_gc_mark_prompts(fib.all[i].eff.prompts, mut marked, mut work)
         if fib.all[i].state is .Parked { cell, .. } { heap_gc_mark_cell(cell, mut marked, mut work) }
     }
+    eff_gc_mark(fib.eff, mut marked, mut work)
     for opt in clk.const_memo {
         if opt is .Some(v) { heap_gc_mark_val(v, mut marked, mut work) }
     }
@@ -1347,10 +1349,12 @@ priv fn heap_gc_collect_roots(mut h: Heap, mut clk: EvalClock, mut f: EvalFrame,
         if i == fib.cur.to_u64() || fib.all[i].state is .Done { continue }
         heap_gc_rewrite_frame(mut fib.all[i].f, cell_map)
         for j in 0..fib.all[i].stack.len() { heap_gc_rewrite_frame(mut fib.all[i].stack[j].caller, cell_map) }
+        eff_gc_rewrite_prompts(mut fib.all[i].eff.prompts, cell_map)
         if fib.all[i].state is .Parked { cell, wake_ns } {
             fib.all[i].state = .Parked { cell: heap_gc_remap_raw(cell, cell_map), wake_ns }
         }
     }
+    eff_gc_rewrite(mut fib.eff, cell_map)
     for i in 0..clk.const_memo.len() {
         if clk.const_memo[i] is .Some(.Cell(id)) {
             clk.const_memo[i] = .Some(.Cell(heap_gc_remap_id(id, cell_map)))

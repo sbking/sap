@@ -1,0 +1,339 @@
+/// One-shot control effects in the BIR VM, on hand-built modules: a handle site is
+/// `p = PromptPush; r = body(); ev = PromptPop(p, r); handler(ev)`, and a handler dispatches on
+/// `HandlerEvent.Tag` (`0` the body returned, `1 + op` an operation).
+namespace blood.eval
+
+priv fn effvm_effect(n: u64) -> compiler.DefHash { compiler.DefHash { a: n, b: 0xE0, c: 0, d: 0 } }
+priv fn effvm_val(reg: u32) -> compiler.BirCallArg { compiler.BirCallArg.ByValue { reg, convention: .Move } }
+priv fn effvm_at(slot: u32) -> compiler.BirCallArg { compiler.BirCallArg.ByPlace { place: interp_root(slot), convention: .Inout } }
+priv fn effvm_add(dst: u32, lhs: u32, rhs: u32) -> compiler.BirOp { compiler.BirOp.Binary { dst, operand_ty: 0, op: .IntAddChecked, lhs, rhs } }
+priv fn effvm_mul(dst: u32, lhs: u32, rhs: u32) -> compiler.BirOp { compiler.BirOp.Binary { dst, operand_ty: 0, op: .IntMulChecked, lhs, rhs } }
+priv fn effvm_param(slot: u32, convention: compiler.ParamConvention) -> compiler.BirParam { compiler.BirParam { name: "p$slot", slot, ty: 0, convention } }
+
+/// Function `def` with `nregs` `u64` registers (`bools` are `bool`), `nslots` `u64` slots, and its suspend sites.
+priv fn effvm_fn(def: u32, blocks: Vec<compiler.BirBlock>, nregs: u64, bools: Vec<u32>, nslots: u64, params: Vec<compiler.BirParam>, sites: Vec<compiler.BirAbortSite>) -> compiler.BirFunctionEntry {
+    let regs: Vec<u32> = Vec.filled(nregs, 0u32)
+    for b in bools { regs[b.to_u64()] = 1 }
+    let slots: Vec<compiler.BirSlot> = [interp_slot(i.to_u32(), 0) for i in 0..nslots]
+    let e = interp_function(def, blocks, regs, slots, params)
+    e.function.abort_sites = sites.clone()
+    e
+}
+
+/// A handle site for `effect` in registers `base..base + 5`: handler closure `handler`, body
+/// function `body`, the handler's answer in `base + 4`.
+priv fn effvm_handle(effect: compiler.DefHash, handler: u32, body: u32, base: u32) -> Vec<compiler.BirOp> {
+    [
+        compiler.BirOp.MakeFn { dst: base, code: handler, captures: [] },
+        compiler.BirOp.PromptPush { dst: base + 1, effect, handler: base, multi: false, tail: false },
+        compiler.BirOp.Call { dst: base + 2, callee: body, args: [] },
+        compiler.BirOp.PromptPop { dst: base + 3, prompt: base + 1, value: .Some(base + 2) },
+        compiler.BirOp.CallFn { dst: base + 4, callee: base, args: [compiler.BirCallArg.ByValue { reg: base + 3, convention: .Read }] },
+    ]
+}
+
+/// A function returning what the handle site in its one block answers.
+priv fn effvm_site_fn(def: u32, effect: compiler.DefHash, handler: u32, body: u32) -> compiler.BirFunctionEntry {
+    effvm_fn(def, [interp_block(0, effvm_handle(effect, handler, body, 0), interp_ret(4))], 5, [], 0, [], [])
+}
+
+/// Handler `def` for a one-operation effect: `return(x) => x + ret_add`, and the operation's
+/// clause `clause` (registers from 7, the event token in register 0), answering register `out`.
+/// `extra` blocks follow the clause's block (ids from 3) and slots `1..nslots` are its own.
+priv fn effvm_handler(def: u32, ret_add: u64, clause: Vec<compiler.BirOp>, clause_term: compiler.BirTerminator, extra: Vec<compiler.BirBlock>, nregs: u64, bools: Vec<u32>, nslots: u64) -> compiler.BirFunctionEntry {
+    let b0 = interp_block(0, [
+        compiler.BirOp.LoadPlace { dst: 0, place: interp_root(0) },
+        compiler.BirOp.HandlerEvent { dst: 1, event: 0, part: .Tag },
+        interp_u(2, 0),
+        compiler.BirOp.Binary { dst: 3, operand_ty: 0, op: .Eq, lhs: 1, rhs: 2 },
+    ], .Branch { cond: 3, then_bb: 1, else_bb: 2, weights: .None })
+    let b1 = interp_block(1, [compiler.BirOp.HandlerEvent { dst: 4, event: 0, part: .Value }, interp_u(5, ret_add), effvm_add(6, 4, 5)], interp_ret(6))
+    let blocks: Vec<compiler.BirBlock> = [b0, b1, interp_block(2, clause, clause_term)]
+    for b in extra { blocks.push(b.clone()) }
+    let all_bools: Vec<u32> = [3]
+    for b in bools { all_bools.push(b) }
+    effvm_fn(def, blocks, nregs, all_bools, nslots, [effvm_param(0, .Read)], [])
+}
+
+/// The clause `resume(move k, <reg 9>)` after `prep` fills register 9, answering register 10.
+priv fn effvm_resume_with(prep: Vec<compiler.BirOp>) -> Vec<compiler.BirOp> {
+    let ops: Vec<compiler.BirOp> = [compiler.BirOp.HandlerEvent { dst: 8, event: 0, part: .Cont { op: 0 } }]
+    for o in prep { ops.push(o.clone()) }
+    ops.push(compiler.BirOp.ContResume { dst: 10, k: effvm_val(8), value: effvm_val(9), multi: false, by_move: true })
+    ops
+}
+
+/// `log = log * 10 + d` on slot 0, in registers `at..at + 5`.
+priv fn effvm_digit(at: u32, d: u64) -> Vec<compiler.BirOp> {
+    [
+        compiler.BirOp.LoadPlace { dst: at, place: interp_root(0) },
+        interp_u(at + 1, 10),
+        effvm_mul(at + 2, at, at + 1),
+        interp_u(at + 3, d),
+        effvm_add(at + 4, at + 2, at + 3),
+        compiler.BirOp.StorePlace { place: interp_root(0), src: at + 4 },
+    ]
+}
+
+priv fn effvm_module(functions: Vec<compiler.BirFunctionEntry>) -> compiler.BirModule { interp_module(functions) }
+
+priv fn effvm_run(m: compiler.BirModule) -> u64 fails { Trap, Gap } {
+    let h = heap_new()
+    eval_bits(run(m, 0, [], mut h, Budget { max_steps: 1_000_000 })?)?
+}
+
+priv fn effvm_gap(m: compiler.BirModule) -> str {
+    let h = heap_new()
+    try {
+        let _ = run(m, 0, [], mut h, Budget { max_steps: 1_000_000 })?
+        "no gap"
+    } catch {
+        Gap { what } => what
+        Trap { .. } => "trap"
+    }
+}
+
+test "a handled body that returns runs only the return clause" {
+    let e = effvm_effect(1)
+    let body = effvm_fn(1, [interp_block(0, [interp_u(0, 7)], interp_ret(0))], 1, [], 0, [], [])
+    let handler = effvm_handler(2, 100, [interp_u(7, 0)], interp_ret(7), [], 8, [], 1)
+    assert effvm_run(effvm_module([effvm_site_fn(0, e, 2, 1), body, handler]))? == 107
+}
+
+/// `for i in 1..4 { Yield.yield(i * 10) }; 5` under `yield(v, k) => v + resume(move k, ())`:
+/// each resume re-installs the handler, so all three performs reach it.
+test "a deep handler sees every perform of a loop through each resume" {
+    let e = effvm_effect(1)
+    let b0 = interp_block(0, [interp_u(0, 1), compiler.BirOp.StorePlace { place: interp_root(0), src: 0 }], .Jump(1))
+    let b1 = interp_block(1, [compiler.BirOp.LoadPlace { dst: 1, place: interp_root(0) }, interp_u(2, 4), compiler.BirOp.Binary { dst: 3, operand_ty: 0, op: .Lt, lhs: 1, rhs: 2 }], .Branch { cond: 3, then_bb: 2, else_bb: 3, weights: .None })
+    let b2 = interp_block(2, [interp_u(4, 10), effvm_mul(5, 1, 4), compiler.BirOp.EffectPerform { dst: 6, effect: e, op: 0, args: [effvm_val(5)] }], .Jump(4))
+    let b3 = interp_block(3, [interp_u(7, 5)], interp_ret(7))
+    let b4 = interp_block(4, [interp_u(8, 1), effvm_add(9, 1, 8), compiler.BirOp.StorePlace { place: interp_root(0), src: 9 }], .Jump(1))
+    let b5 = interp_block(5, [], .Interrupt { origin: .None })
+    let body = effvm_fn(1, [b0, b1, b2, b3, b4, b5], 10, [3], 1, [], [compiler.BirAbortSite { block: 2, inst: 2, abort_block: 5 }])
+    let clause = effvm_resume_with([compiler.BirOp.Const { dst: 9, value: .Unit }])
+    clause.insert(0, compiler.BirOp.HandlerEvent { dst: 7, event: 0, part: .Arg { op: 0, index: 0 } })?
+    clause.push(effvm_add(11, 7, 10))
+    let handler = effvm_handler(2, 0, clause, interp_ret(11), [], 12, [], 1)
+    assert effvm_run(effvm_module([effvm_site_fn(0, e, 2, 1), body, handler]))? == 65
+}
+
+/// `ask() + ask()` under `ask(k) => 10 + resume(move k, 32)` and `return(x) => x + 1000`.
+test "a non-tail resume adds to the answer of the rest of the body" {
+    let e = effvm_effect(1)
+    let body = effvm_fn(1, [interp_block(0, [
+        compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] },
+        compiler.BirOp.EffectPerform { dst: 1, effect: e, op: 0, args: [] },
+        effvm_add(2, 0, 1),
+    ], interp_ret(2))], 3, [], 0, [], [])
+    let clause = effvm_resume_with([interp_u(9, 32)])
+    clause.push(interp_u(11, 10))
+    clause.push(effvm_add(12, 11, 10))
+    let handler = effvm_handler(2, 1000, clause, interp_ret(12), [], 13, [], 1)
+    assert effvm_run(effvm_module([effvm_site_fn(0, e, 2, 1), body, handler]))? == 1084
+}
+
+/// `log` starts at 9 and each cleanup appends a digit. The performing frame `f` runs its two
+/// cleanups (2, then 1, LIFO) before its caller `body` runs its own (3); both write `log` back
+/// through `f`'s `mut` parameter and `body`'s captured `mut` place. The clause answers 7.
+test "abort unwinds a two-frame suspended stack innermost first through its abort sites" {
+    let e = effvm_effect(1)
+    let main_ops: Vec<compiler.BirOp> = [
+        interp_u(0, 9),
+        compiler.BirOp.StorePlace { place: interp_root(0), src: 0 },
+        compiler.BirOp.MakeFn { dst: 1, code: 3, captures: [] },
+        compiler.BirOp.PromptPush { dst: 2, effect: e, handler: 1, multi: false, tail: false },
+        compiler.BirOp.MakeStackFn { dst: 3, code: 1, captures: [effvm_at(0)] },
+        compiler.BirOp.CallFn { dst: 4, callee: 3, args: [] },
+        compiler.BirOp.PromptPop { dst: 5, prompt: 2, value: .Some(4) },
+        compiler.BirOp.CallFn { dst: 6, callee: 1, args: [compiler.BirCallArg.ByValue { reg: 5, convention: .Read }] },
+        compiler.BirOp.LoadPlace { dst: 7, place: interp_root(0) },
+        interp_u(8, 100),
+        effvm_mul(9, 7, 8),
+        effvm_add(10, 9, 6),
+    ]
+    let main_fn = effvm_fn(0, [interp_block(0, main_ops, interp_ret(10))], 11, [], 1, [], [])
+    let body = effvm_fn(1, [
+        interp_block(0, [compiler.BirOp.Call { dst: 0, callee: 2, args: [effvm_at(0)] }], .Jump(1)),
+        interp_block(1, [interp_u(1, 0)], interp_ret(1)),
+        interp_block(2, effvm_digit(2, 3), .Interrupt { origin: .None }),
+    ], 7, [], 1, [effvm_param(0, .Inout)], [compiler.BirAbortSite { block: 0, inst: 0, abort_block: 2 }])
+    let f = effvm_fn(2, [
+        interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] }], .Jump(1)),
+        interp_block(1, [interp_u(1, 0)], interp_ret(1)),
+        interp_block(2, effvm_digit(2, 2), .Jump(3)),
+        interp_block(3, effvm_digit(7, 1), .Interrupt { origin: .None }),
+    ], 12, [], 1, [effvm_param(0, .Inout)], [compiler.BirAbortSite { block: 0, inst: 0, abort_block: 2 }])
+    let clause: Vec<compiler.BirOp> = [
+        compiler.BirOp.HandlerEvent { dst: 8, event: 0, part: .Cont { op: 0 } },
+        compiler.BirOp.ContAbort { dst: 9, k: effvm_val(8) },
+        interp_u(10, 7),
+    ]
+    let handler = effvm_handler(3, 0, clause, interp_ret(10), [], 11, [], 1)
+    assert effvm_run(effvm_module([main_fn, body, f, handler]))? == 921307
+}
+
+/// `A` outer, `B` inner; the body performs `A` (answered 7), then `B` (answered 3), and returns
+/// `a * 100 + b`. Resuming `A` must re-install `B`'s prompt inside the spliced frames.
+test "resuming an outer effect restores the inner handler it captured" {
+    let ea = effvm_effect(1)
+    let eb = effvm_effect(2)
+    let body_b = effvm_fn(2, [interp_block(0, [
+        compiler.BirOp.EffectPerform { dst: 0, effect: ea, op: 0, args: [] },
+        compiler.BirOp.EffectPerform { dst: 1, effect: eb, op: 0, args: [] },
+        interp_u(2, 100),
+        effvm_mul(3, 0, 2),
+        effvm_add(4, 3, 1),
+    ], interp_ret(4))], 5, [], 0, [], [])
+    let ha = effvm_handler(3, 1000, effvm_resume_with([interp_u(9, 7)]), interp_ret(10), [], 11, [], 1)
+    let hb = effvm_handler(4, 0, effvm_resume_with([interp_u(9, 3)]), interp_ret(10), [], 11, [], 1)
+    let m = effvm_module([effvm_site_fn(0, ea, 3, 1), effvm_site_fn(1, eb, 4, 2), body_b, ha, hb])
+    assert effvm_run(m)? == 1703
+}
+
+/// Two handlers for one effect: the inner answers its body's perform, and its clause's own
+/// perform reaches the outer one (answered 1), so the body sees `1 + 20`.
+test "a perform reaches the innermost handler and a clause's perform the next one out" {
+    let e = effvm_effect(1)
+    let inner = effvm_fn(2, [interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] }], interp_ret(0))], 1, [], 0, [], [])
+    let h1 = effvm_handler(3, 1000, effvm_resume_with([interp_u(9, 1)]), interp_ret(10), [], 11, [], 1)
+    let h2 = effvm_handler(4, 100, effvm_resume_with([
+        compiler.BirOp.EffectPerform { dst: 11, effect: e, op: 0, args: [] },
+        interp_u(12, 20),
+        effvm_add(9, 11, 12),
+    ]), interp_ret(10), [], 13, [], 1)
+    let m = effvm_module([effvm_site_fn(0, e, 3, 1), effvm_site_fn(1, e, 4, 2), inner, h1, h2])
+    assert effvm_run(m)? == 1121
+}
+
+test "a second use of one continuation and a perform with no handler are refused" {
+    let e = effvm_effect(1)
+    let body = effvm_fn(1, [interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] }], interp_ret(0))], 1, [], 0, [], [])
+    let clause = effvm_resume_with([interp_u(9, 1)])
+    clause.push(compiler.BirOp.ContAbort { dst: 11, k: effvm_val(8) })
+    let twice = effvm_handler(2, 0, clause, interp_ret(10), [], 12, [], 1)
+    assert effvm_gap(effvm_module([effvm_site_fn(0, e, 2, 1), body, twice])).contains("resumed or aborted twice")
+    let alone = effvm_fn(0, [interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] }], interp_ret(0))], 1, [], 0, [], [])
+    assert effvm_gap(effvm_module([alone])).contains("no handler")
+    let other = effvm_fn(1, [interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: effvm_effect(9), op: 0, args: [] }], interp_ret(0))], 1, [], 0, [], [])
+    let handler = effvm_handler(2, 0, effvm_resume_with([interp_u(9, 1)]), interp_ret(10), [], 11, [], 1)
+    assert effvm_gap(effvm_module([effvm_site_fn(0, e, 2, 1), other, handler])).contains("no handler")
+}
+
+test "a multi-shot resume is a named gap until multi-shot continuations land" {
+    let e = effvm_effect(1)
+    let body = effvm_fn(1, [interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: e, op: 0, args: [] }], interp_ret(0))], 1, [], 0, [], [])
+    let clause: Vec<compiler.BirOp> = [
+        compiler.BirOp.HandlerEvent { dst: 8, event: 0, part: .Cont { op: 0 } },
+        interp_u(9, 1),
+        compiler.BirOp.ContResume { dst: 10, k: effvm_val(8), value: effvm_val(9), multi: true, by_move: false },
+    ]
+    let handler = effvm_handler(2, 0, clause, interp_ret(10), [], 11, [], 1)
+    assert effvm_gap(effvm_module([effvm_site_fn(0, e, 2, 1), body, handler])).contains("multi-shot")
+}
+
+test "control effects are refused in constant evaluation" {
+    let e = effvm_effect(1)
+    let push = compiler.BirOp.PromptPush { dst: 1, effect: e, handler: 0, multi: false, tail: false }
+    let m = effvm_module([effvm_fn(0, [interp_block(0, [interp_u(0, 0), push], interp_ret(1))], 2, [], 0, [], [])])
+    let bc = bc_new(m)
+    let f = eval_frame_with([Val.Bits { bits: 0 }, Val.Unit], [], 0, 0)
+    let pc = EvalPc { bb: 0, ip: 2 }
+    let stack: Vec<EvalResume> = []
+    let pool: Vec<EvalFrame> = []
+    let fib = Fibers {}
+    let h = heap_new()
+    let clk = t_clk()
+    clk.const_stack.push(0)
+    let cap = TraceCapture {}
+    let what = try {
+        eff_step(m, mut bc, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)?
+        "stepped"
+    } catch {
+        Gap { what } => what
+        Trap { .. } => "trap"
+    }
+    assert what.contains("constant evaluation")
+    assert fib.eff.cur.prompts.len() == 0
+}
+
+/// The body keeps a `Vec` of 7, 8, 9 (allocated after a dropped 64-word buffer, so compaction
+/// slides it down) and a `str` while it is suspended; the clause churns 3000 short-lived buffers
+/// through a 64 KiB heap before resuming with 1. The body answers `sum * 100 + len + 1`.
+test "compaction while a continuation is suspended keeps its heap values intact" {
+    let e = effvm_effect(1)
+    let body_ops: Vec<compiler.BirOp> = [
+        interp_u(0, 64),
+        interp_u(1, 1),
+        compiler.BirOp.BufFilled { dst: 2, count: 0, elem_ty: 0, elem: 1 },
+        compiler.BirOp.StorePlace { place: interp_root(0), src: 2 },
+        compiler.BirOp.Const { dst: 3, value: .Unit },
+        compiler.BirOp.StorePlace { place: interp_root(0), src: 3 },
+        compiler.BirOp.Const { dst: 2, value: .Unit },
+        compiler.BirOp.BufNew { dst: 4, elem_ty: 0 },
+        compiler.BirOp.StorePlace { place: interp_root(1), src: 4 },
+        interp_u(5, 7),
+        compiler.BirOp.BufPush { place: interp_root(1), elem: 5 },
+        interp_u(6, 8),
+        compiler.BirOp.BufPush { place: interp_root(1), elem: 6 },
+        interp_u(7, 9),
+        compiler.BirOp.BufPush { place: interp_root(1), elem: 7 },
+        compiler.BirOp.Const { dst: 4, value: .Unit },
+        compiler.BirOp.StrConst { dst: 8, value: "suspended" },
+        compiler.BirOp.StorePlace { place: interp_root(2), src: 8 },
+        compiler.BirOp.EffectPerform { dst: 9, effect: e, op: 0, args: [] },
+    ]
+    let after_ops: Vec<compiler.BirOp> = [
+        interp_u(10, 0),
+        interp_u(11, 1),
+        interp_u(12, 2),
+        compiler.BirOp.BufGet { dst: 13, source: .Place(interp_root(1)), index: 10, bounds: .Checked, take: false },
+        compiler.BirOp.BufGet { dst: 14, source: .Place(interp_root(1)), index: 11, bounds: .Checked, take: false },
+        compiler.BirOp.BufGet { dst: 15, source: .Place(interp_root(1)), index: 12, bounds: .Checked, take: false },
+        effvm_add(16, 13, 14),
+        effvm_add(17, 16, 15),
+        interp_u(18, 100),
+        effvm_mul(19, 17, 18),
+        compiler.BirOp.LoadPlace { dst: 20, place: interp_root(2) },
+        compiler.BirOp.StrLen { dst: 21, src: 20 },
+        effvm_add(22, 19, 21),
+        effvm_add(23, 22, 9),
+    ]
+    let body = effvm_fn(1, [interp_block(0, body_ops, .Jump(1)), interp_block(1, after_ops, interp_ret(23)), interp_block(2, [], .Interrupt { origin: .None })], 24, [], 3, [], [compiler.BirAbortSite { block: 0, inst: 18, abort_block: 2 }])
+    body.function.reg_types[2] = 3
+    body.function.reg_types[4] = 3
+    body.function.reg_types[8] = 5
+    body.function.reg_types[20] = 5
+    body.function.slots[0].ty = 3
+    body.function.slots[1].ty = 3
+    body.function.slots[2].ty = 5
+    // The clause: `i = 0; while i < 3000 { churn = [5; 32]; i += 1 }; resume(move k, 1)`.
+    let clause: Vec<compiler.BirOp> = [interp_u(7, 0), compiler.BirOp.StorePlace { place: interp_root(1), src: 7 }]
+    let loop_head = interp_block(3, [compiler.BirOp.LoadPlace { dst: 11, place: interp_root(1) }, interp_u(12, 3000), compiler.BirOp.Binary { dst: 13, operand_ty: 0, op: .Lt, lhs: 11, rhs: 12 }], .Branch { cond: 13, then_bb: 4, else_bb: 5, weights: .None })
+    let loop_body = interp_block(4, [
+        interp_u(14, 32),
+        interp_u(15, 5),
+        compiler.BirOp.BufFilled { dst: 16, count: 14, elem_ty: 0, elem: 15 },
+        compiler.BirOp.StorePlace { place: interp_root(2), src: 16 },
+        interp_u(17, 1),
+        effvm_add(18, 11, 17),
+        compiler.BirOp.StorePlace { place: interp_root(1), src: 18 },
+    ], .Jump(3))
+    let resume_block = interp_block(5, effvm_resume_with([interp_u(9, 1)]), interp_ret(10))
+    let handler = effvm_handler(2, 0, clause, .Jump(3), [loop_head, loop_body, resume_block], 19, [13], 3)
+    handler.function.reg_types[16] = 3
+    handler.function.slots[2].ty = 3
+    let m = effvm_module([effvm_site_fn(0, e, 2, 1), body, handler])
+    m.types = [.Scalar(.U64), .Bool, .Scalar(.U8), .Buf(0), .Buf(2), .Str]
+    let h = heap_new()
+    let index = eval_callees(m)
+    let EvalRunOpts { hosts, bc, clk } = eval_run_opts_of(m, mut h, EvalRun { budget: Budget { max_steps: 1_000_000, max_bytes: 65_536 } })
+    clk.rt.program = true
+    let cap = TraceCapture {}
+    let cov = EdgeCoverage {}
+    let deadline = NoDeadline {}
+    let ans = eval_run_loop(m, index, 0, [], mut h, hosts, mut cap, mut bc, mut clk, mut cov, mut deadline, FIBER_SEED)?
+    assert eval_bits(ans.value)? == 2410
+    assert clk.bytes <= 65_536
+    assert h.cells.len() < 200
+}

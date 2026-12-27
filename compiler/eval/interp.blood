@@ -38,9 +38,13 @@ pub fn quote_handles(m: compiler.BirModule) -> QuoteHandles {
 pub struct EvalPc { bb: u32 = 0, ip: u64 = 0 }
 /// `frame` is the id of the frame that made the closure (`EvalFrame.id`).
 pub struct StackEnvResume { owner_depth: u64, frame: u64, captures: Vec<compiler.BirCallArg> }
-pub struct EvalResume { caller: EvalFrame, pc: EvalPc, dst: u32, has_args: bool, saved_chain: u64 = 0, saved_step_chain: u64 = 0, saved_copy_chain: u64 = 0, stack_env: Option<StackEnvResume> = Option.None }
-/// `Fiber`: a `Park` the scheduler serves (`vm_fibers.blood`).
-priv enum EvalStep { Call { dst: u32, func: u32, has_args: bool, captures: Vec<Val>, stack_env: Option<StackEnvResume> = .None }, Return { value: Val, lent: u64 = 0 }, Fiber { act: FiberAct }, Interrupt, Gc, Swap { a: compiler.BirPlace, b: compiler.BirPlace, origin: Option<u32> } }
+/// `land` is the prompt a `ContResume` installed when this record is that resume's landing (the
+/// handled body's return or perform calls the handler from here, `effects.blood`), else `0`;
+/// `abort_base` marks the record of the frame running a `ContAbort`, where the abort unwind ends.
+pub struct EvalResume { caller: EvalFrame, pc: EvalPc, dst: u32, has_args: bool, saved_chain: u64 = 0, saved_step_chain: u64 = 0, saved_copy_chain: u64 = 0, stack_env: Option<StackEnvResume> = Option.None, priv land: u64 = 0, priv abort_base: bool = false }
+/// `Fiber`: a `Park` the scheduler serves (`vm_fibers.blood`). `Control`: the control-effect op
+/// before `pc`, which the run loop steps over the whole stack (`effects.blood`).
+priv enum EvalStep { Call { dst: u32, func: u32, has_args: bool, captures: Vec<Val>, stack_env: Option<StackEnvResume> = .None }, Return { value: Val, lent: u64 = 0 }, Fiber { act: FiberAct }, Interrupt, Gc, Swap { a: compiler.BirPlace, b: compiler.BirPlace, origin: Option<u32> }, Control }
 pub struct EvalAnswer { value: Val, steps: u64, reached: Vec<blood.Hash> = [] }
 /// What one instruction asks of the run loop, one word wide: a call's captures go in its `EvalCallee`.
 @derive(Copy)
@@ -2797,7 +2801,7 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
             let s = if fk < m.functions.len() { vm_run_fn(m, m.functions[fk].function, index, hosts, depth, mut f, mut pc, mut h, mut clk, mut cov, mut bc, mut deadline)? }
             else if fk - m.functions.len() < m.consts.len() { vm_run_fn(m, m.consts[fk - m.functions.len()].init_fn, index, hosts, depth, mut f, mut pc, mut h, mut clk, mut cov, mut bc, mut deadline)? }
             else { fail Gap { what: "function ${f.func} outside module" } }
-            if s is EvalStep.Interrupt {
+            if s is EvalStep.Interrupt && !eff_aborting(fib, f) {
                 if !clk.rt.program { fail Gap { what: "interrupt: BirTerminator.Interrupt requires a program run" } }
                 if clk.const_stack.len() > 0 || fk >= m.functions.len() { fail Gap { what: "interrupt: cannot interrupt constant evaluation" } }
                 eval_interrupt_set(m.functions[fk].function.signal_safe, mut h, mut clk)?
@@ -2935,6 +2939,16 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
                 }
             }
             EvalStep.Fiber { act } => fiber_act(mut fib, act)
+            .Control => {
+                try { eff_step(m, mut bc, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)? } catch {
+                    Trap { kind, func, steps, site, detail } => {
+                        let t = eval_fault_trap(m, f, pc, stack, h, clk.trace, mut cap, kind, func, steps, site, detail)
+                        fail t
+                    }
+                    Gap { what } => { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what } }
+                }
+                false
+            }
             .Gc => {
                 heap_gc_collect(mut h, mut clk, mut f, mut stack, mut fib)
                 false
@@ -2959,6 +2973,9 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
                 }
                 let saved = try { stack.pop()? } catch { _ => { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what: "missing suspended call" } } }
                 clk.lent_bytes = clk.lent_bytes - saved.caller.lent_bytes
+                let land = saved.land
+                let land_dst = saved.dst
+                let landed: Option<Val> = .None
                 try {
                     let was_const = false
                     let const_k = 0u64
@@ -2987,7 +3004,9 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
                     let written = if was_const {
                         heap_gc_clone_const_ret(m, mut bc, mut h, move out, dst, const_k, mut clk, mut saved.caller, mut stack, mut fib)?
                     } else { out }
-                    if lent != 0 {
+                    if land != 0 {
+                        landed = .Some(written)
+                    } else if lent != 0 {
                         let di = eval_at(saved.caller, dst)?
                         let base_lent = saved.caller.lent_bytes - eval_lent_at(saved.caller, di)
                         if !heap_bytes_fit(clk, base_lent, lent) && heap_gc_can_retry_at(h, clk, clk.steps, clk.bytes) {
@@ -3012,12 +3031,33 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
                     }
                 }
                 if f.lent_bytes != 0u64 { eval_frame_clear_lent(mut f) }
-                pool.push(move f); pc = saved.pc; f = move saved.caller; false
+                pool.push(move f); pc = saved.pc; f = move saved.caller
+                if landed is .Some(v) {
+                    try { eff_land(m, mut bc, land, land_dst, v, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk, mut cap)? } catch {
+                        Trap { kind, func, steps, site, detail } => {
+                            let t = eval_fault_trap(m, f, pc, stack, h, clk.trace, mut cap, kind, func, steps, site, detail)
+                            fail t
+                        }
+                        Gap { what } => { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what } }
+                    }
+                }
+                false
+            }
+            EvalStep.Interrupt if eff_aborting(fib, f) => {
+                try { eff_abort_return(m, mut f, mut pc, mut stack, mut pool, mut fib, mut h, mut clk)? } catch {
+                    Trap { kind, func, steps, site, detail } => {
+                        let t = eval_fault_trap(m, f, pc, stack, h, clk.trace, mut cap, kind, func, steps, site, detail)
+                        fail t
+                    }
+                    Gap { what } => { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what } }
+                }
+                false
             }
             EvalStep.Interrupt => {
                 if clk.trace.on { trace_push(mut clk.trace, clk.steps, f.func, Option<u32>.None, .Return); if stack.len() == 0 { cap.ring = clk.trace.clone() } }
                 if stack.len() == 0 { break EvalAnswer { value: Val.Unit, steps: clk.steps, reached: clk.reach.reached.clone() } }
                 let saved = try { stack.pop()? } catch { _ => { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what: "missing suspended call" } } }
+                if saved.land != 0 { eval_fault_gap(m, f, pc, stack, h, clk.trace, mut cap); fail Gap { what: "effect: an interrupt out of a resumed handled body" } }
                 clk.lent_bytes = clk.lent_bytes - saved.caller.lent_bytes
                 try {
                     alloc_scope_end(mut clk, fib, saved.saved_chain)
@@ -3056,6 +3096,7 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
             fib.all[c].chain = []; fib.all[c].step_chain = []; fib.all[c].copy_chain = []
             if f.lent_bytes != 0u64 { eval_frame_clear_lent(mut f) }
             pool.push(f)
+            fib.eff.cur = EffFiber {}
             release_done_pools(mut clk, mut h, fib, done_alloc, done_step, c_copy)
         } else {
             fib.all[c].chain = clk.alloc_chain.clone()
@@ -3063,6 +3104,7 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
             fib.all[c].copy_chain = move c_copy
             clk.lent_bytes = clk.lent_bytes + f.lent_bytes
             fib.all[c].f = f; fib.all[c].stack = stack
+            fib.all[c].eff = std.mem.replace<EffFiber>(mut fib.eff.cur, EffFiber {})
         }
         if clk.trace.on {
             let nt = std.mem.replace<TraceCursor>(mut fib.all[n].trace, TraceCursor {})
@@ -3070,6 +3112,7 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
             if !c_done { fib.all[c].trace = pt }
         }
         let (nf, ns) = fiber_take(mut fib, n); clk.lent_bytes = clk.lent_bytes - nf.lent_bytes; f = nf; stack = ns; pc = fib.all[n].pc
+        fib.eff.cur = std.mem.replace<EffFiber>(mut fib.all[n].eff, EffFiber {})
         clk.unwind = fib.all[n].unwind
         clk.alloc_chain = std.mem.replace<Vec<u32>>(mut fib.all[n].chain, [])
         clk.step_chain = std.mem.replace<Vec<u32>>(mut fib.all[n].step_chain, []); step_pools_refresh(mut clk)
