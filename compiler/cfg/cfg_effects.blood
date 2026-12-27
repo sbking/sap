@@ -52,15 +52,16 @@ pub fn Op.is_control(op: Op) -> bool {
     }
 }
 
+/// A call can suspend without a perform in this graph. Both the edge and the
+/// end of its unwind chain require a caller that knows how to handle aborts.
+pub fn Term.has_abort(term: Term) -> bool {
+    term is .Abort | .Fallible { abort: .Some }
+}
+
 /// Whether g, or a closure it makes at any depth, holds a control-effect op or an abort edge.
-/// Expansion, lifting and the native back ends refuse such a graph until the outlined
-/// handle-body path covers them.
 pub fn Cfg.has_control(g: Cfg) -> bool {
     for op in g.ops.rows { if op.is_control() { return true } }
-    for b in g.blocks.rows {
-        if b.term is Term.Abort { return true }
-        if b.term is Term.Fallible { abort: Option.Some { .. }, .. } { return true }
-    }
+    for b in g.blocks.rows { if b.term.has_abort() { return true } }
     for cl in g.closures.rows { if cl.body.has_control() { return true } }
     false
 }

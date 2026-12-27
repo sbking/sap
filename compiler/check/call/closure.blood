@@ -386,7 +386,8 @@ priv fn call_closure_run_ambient(env: Env, mut s: State, r: Request, ret: blood.
 /// `handled` marks a `handle` body (`handle_body`): a failure leaving it waits on the fallible
 /// handle-body lowering, so it is that gap rather than an undeclared failure.
 priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId, unit_default: Option<blood.UVarId>, first: u64, params: Vec<u32>, callable: blood.TyId, mode: InlineMode, snapshot: bool, ambient: BodyAmbient, want_fwd: bool, handled: bool = false) -> u32 fails { blood.Rejected, blood.Unsupported } {
-    let inline = !(mode is InlineMode.None); let forward_fx = mode is InlineMode.Once || mode is InlineMode.Loop; let is_loop = mode is InlineMode.Loop
+    let inline = mode is .Once | .Loop
+    let is_loop = mode is .Loop
     let kind = if inline { BodyKind.Inline { stubs: [], rerun: is_loop } } else { BodyKind.Lifted }
     let allow_slots = !inline && want_fwd && !snapshot && !(ambient is BodyAmbient.PlainFn || ambient is BodyAmbient.Isolated || ambient is BodyAmbient.Parallel)
     let unit_ty = if allow_slots { ty(mut s, blood.TyNode.Unit, site(r.expr))? } else { blood.TY_ZERO }
@@ -402,7 +403,7 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     // No loop of the caller's or the callee's is in reach: a block's `break`/`continue` names
     // only a loop written inside the block, so a splice can never step a loop around its call.
     s.loops = []
-    if !forward_fx { s.tries.push(TryFrame { raised: [] }) }
+    if !inline { s.tries.push(TryFrame { raised: [] }) }
     // The closure's own call frame, whatever mode splices it: a return lands on the closure's
     // result and no loop of the caller's is in reach, so a spliced block can neither take the
     // caller's ret nor jump into a loop it does not contain (loop_lifted). A spliced block still
@@ -418,8 +419,11 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let re_forwards = false
     let has_opaque = false
     let slots: Vec<CallbackFailSlot> = []
-    if !forward_fx {
+    if !inline {
         let frame = s.tries.pop() ?? fail missing(site(r.expr), blood.Construct.Malformed)
+        // A handler runs its outlined body under its own prompt. An ordinary
+        // lifted callback has no control row and cannot forward a suspension.
+        if !handled && callback_body_suspends(env, s, id, s.b)? { fail callback_control_refusal(site(r.expr)) }
         if handled && frame.raised.len() != 0 { fail gap(site(r.expr), blood.Feature.Effects) }
         if frame.raised.len() != 0 {
             let (concrete, opaque) = callback_collect_concrete(env, frame.raised, site(r.expr))?

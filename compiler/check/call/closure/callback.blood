@@ -1,5 +1,46 @@
 namespace blood.check;
 
+priv fn callback_control_refusal(at: blood.Site) -> blood.Rejected {
+    reject(at, .BlockExpand, [.Word { text: "a callback that performs a control effect must be a closure literal called directly by an `@inline` helper" }])
+}
+
+/// A generic call may still be waiting for its type arguments when the
+/// enclosing helper call is emitted. Its declared needs and any callback
+/// arguments are known already, even though its abort edge is not.
+priv fn callback_body_suspends(env: Env, s: State, id: u32, b: CfgBuilder) -> bool fails { blood.Rejected, blood.Unsupported } {
+    for block in b.blocks {
+        if block.term.has_abort() { return true }
+    }
+    for call in s.elab.calls {
+        if call.body != id { continue }
+        if v_callee_suspends(env, s, call.target.callee, [], call.at)? || callback_suspends(env, s, id, call.checked)? { return true }
+    }
+    false
+}
+
+/// The literal's value is the temp its gap will define in `parent`. Temp ids
+/// are local to a graph, so sibling and nested calls must match both ids.
+priv fn callback_suspends(env: Env, s: State, parent: u32, args: Vec<CArg>) -> bool fails { blood.Rejected, blood.Unsupported } {
+    if s.bodies.len() <= 1 { return false }
+    let suspends = false
+    for arg in args {
+        let v: view Val = s.vals[arg.value.to_u64()]
+        if v.body != parent { continue }
+        let .Temp { temp } = v.shape else { continue }
+        if !(s.b.g.types.nodes[blood.Ordinal.index(v.ty)] is .Closure) { continue }
+        for i in (parent.to_u64() + 1)..s.bodies.len() {
+            let body: view OpenBody = s.bodies[i]
+            if body.parent != parent || !(body.gap is .Some(gap) && gap.dst_temp == temp) { continue }
+            if body.b is .Some(b) && callback_body_suspends(env, s, i.to_u32(), b)? {
+                if !(body.kind is .Inline) { fail callback_control_refusal(site(v_origin(s, arg.value))) }
+                suspends = true
+            }
+            break
+        }
+    }
+    suspends
+}
+
 pub fn callback_param_type(env: Env, mut s: State, p: blood.SigParam) -> blood.TyId fails { blood.Unsupported } {
     let at = blood.Site.Whole
     let own = blood.SlotPath { slots: [] }

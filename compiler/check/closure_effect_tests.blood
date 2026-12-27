@@ -1,0 +1,253 @@
+namespace blood.check
+
+priv const INLINE_ASK: str = """
+namespace ht
+effect Ask { fn ask() -> u64 }
+@inline fn once(f: () -> u64) -> u64 { f() }
+fn request<T>(value: T) -> u64 needs { Ask } { Ask.ask() }
+
+"""
+
+test "a pure inline helper reserves the caller's abort edge only for suspending callbacks" {
+    for expr in ["Ask.ask()", "request(1u64)", "once() { Ask.ask() }"] {
+        let source = "${INLINE_ASK}fn run() -> u64 needs { Ask } { once() { $expr } }"
+        let p = blood.own.compile_probe_expanded(source, ".run")?
+        assert p.verdict == "accepted"
+        p.cfg.validate()?
+        assert ht_abort_edge(p.cfg) is .Some
+        assert p.cfg.closures.rows.len() == 0
+    }
+    let pure = blood.own.compile_probe_expanded("${INLINE_ASK}fn run() -> u64 { once() { 42 } }", ".run")?
+    assert pure.verdict == "accepted"
+    assert !pure.cfg.has_control()
+}
+
+test "a helper perform and a callback call resume under the same enclosing prompt" {
+    let src = """
+${INLINE_ASK}
+@inline fn surround(f: () -> u64) -> u64 needs { Ask } { Ask.ask() + f() }
+pub fn entry() -> u64 {
+    handle {
+        let a = once() { Ask.ask() }
+        a + surround() { request(10u64) }
+    } with Ask {
+        ask(k) => resume(move k, 14)
+    }
+}
+"""
+    assert ht_bir_status(src)? == "ok push=1 resumes=1"
+    assert check_k2_run([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], src, "ht.entry", 200000)? == 42
+}
+
+test "an aborted iteration unwinds the callback then helper then caller before returning to the handler" {
+    let src = """
+namespace ht
+effect Yield { fn yield(x: u64) -> () }
+fn record(mut trace: u64, n: u64) { trace = trace * 10 + n }
+@inline fn for_each<T>(xs: [T], mut trace: u64, f: (T, mut u64) -> ()) {
+    defer record(mut trace, 4)
+    errdefer record(mut trace, 3)
+    for x in xs { f(x, mut trace) }
+}
+fn visit(xs: [u64], mut trace: u64, mut sum: u64) needs { Yield } {
+    defer record(mut trace, 6)
+    errdefer record(mut trace, 5)
+    for_each(xs, mut trace) { x, mut log =>
+        defer record(mut log, 2)
+        errdefer record(mut log, 1)
+        Yield.yield(x)
+        sum += x
+    }
+}
+pub fn entry() -> u64 {
+    let xs: [u64; 3] = [1, 2, 3]
+    let trace: u64 = 0
+    let sum: u64 = 0
+    handle { visit(xs, mut trace, mut sum) } with Yield {
+        yield(i, k) => if i == 2 { abort(move k) } else { resume(move k, ()) }
+    }
+    trace * 10 + sum
+}
+"""
+    assert ht_bir_status(src)? == "ok push=1 resumes=1"
+    assert check_k2_run([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], src, "ht.entry", 200000)? == 21234561
+}
+
+test "control effects require both direct inlining and ambient reach" {
+    for expr in ["Ask.ask()", "request(1u64)"] {
+        let source = """
+${INLINE_ASK}
+fn opaque(f: () -> u64) -> u64 { f() }
+fn run() -> u64 needs { Ask } { opaque() { $expr } }
+"""
+        assert blood.own.compile_probe_expanded(source, ".run")?.verdict == "check:block_expand"
+        let missing = "${INLINE_ASK}fn run() -> u64 { once() { $expr } }"
+        assert blood.own.compile_probe_expanded(missing, ".run")?.verdict == "check:service_wiring"
+    }
+    for body in ["forward() { Ask.ask() }", "opaque() { once() { Ask.ask() } }"] {
+        let src = """
+${INLINE_ASK}
+fn opaque(f: () -> u64) -> u64 { f() }
+@inline fn forward(f: () -> u64) -> u64 { opaque(f) }
+fn run() -> u64 needs { Ask } { $body }
+"""
+        assert blood.own.compile_probe_expanded(src, ".run")?.verdict == "check:block_expand"
+    }
+}
+
+test "an inline abort bypasses catches while a failure takes the same cleanup to its catch" {
+    let src = """
+namespace ht
+effect Ask { fn ask() -> u64 }
+struct Declined {}
+fn fall(flag: bool) -> u64 needs { Ask } fails { Declined } {
+    if flag { fail Declined {} }
+    Ask.ask()
+}
+fn record(mut t: u64, n: u64) { t = t * 10 + n }
+@inline fn with_fail(mut trace: u64, f: (mut u64) -> u64 fails E) -> u64 fails E {
+    defer record(mut trace, 4)
+    errdefer record(mut trace, 3)
+    f(mut trace)?
+}
+fn attempt(mut trace: u64, flag: bool) -> u64 needs { Ask } {
+    defer record(mut trace, 6)
+    errdefer record(mut trace, 5)
+    try {
+        with_fail(mut trace) { mut log =>
+            defer record(mut log, 2)
+            errdefer record(mut log, 1)
+            fall(flag)?
+        }
+    } catch { Declined {} => 77 }
+}
+fn handled(mut trace: u64, flag: bool) -> u64 {
+    handle { attempt(mut trace, flag) } with Ask {
+        ask(k) => { abort(move k); 88 }
+    }
+}
+pub fn entry() -> u64 {
+    let trace: u64 = 0
+    if handled(mut trace, false) != 88 || trace != 123456 { return 1 }
+    trace = 0
+    if handled(mut trace, true) != 77 || trace != 12346 { return 2 }
+    0
+}
+"""
+    assert ht_bir_status(src)? == "ok push=1 resumes=0"
+    assert check_k2_run([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], src, "ht.entry", 200000)? == 0
+}
+
+priv const INLINE_CHOICE: str = """
+namespace app
+multishot effect Choice { fn flip() -> bool }
+@inline fn once(f: () -> ()) { f() }
+
+"""
+
+test "the expanded multishot loop can clone its Vec accumulator and borrow its input" {
+    let p = blood.own.compile_probe_expanded("""
+${INLINE_CHOICE}
+@inline fn map_each<T, U>(xs: [T], f: T -> U) -> std.Vec<U> {
+    let out = std.Vec.new<U>()
+    for x in xs { out.push(f(x)) }
+    out
+}
+fn run(xs: [u64]) -> std.Vec<u64> needs { Choice } {
+    map_each(xs) { x => if Choice.flip() { x * 10 } else { x } }
+}
+""", ".run")?
+    assert p.verdict == "accepted"
+    p.cfg.validate()?
+    assert ht_op_counts(p.cfg) == (1u64, 0u64)
+    assert ht_abort_edge(p.cfg) is .Some
+}
+
+priv const INLINE_MAP: str = """
+namespace ht
+multishot effect Choice { fn flip() -> bool }
+@inline fn map_each<T, U>(xs: [T], f: T -> U) -> Vec<U> {
+    let out: Vec<U> = []
+    for x in xs { out.push(f(x)) }
+    out
+}
+fn mapped(xs: [u64]) -> Vec<u64> needs { Choice } {
+    map_each(xs) { x => if Choice.flip() { x * 10 } else { x } }
+}
+fn choices(xs: [u64]) -> Vec<Vec<u64>> {
+    handle { mapped(xs) } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            let right = resume(move k, true)
+            for row in move right { left.push(move row) }
+            move left
+        }
+        return(row) => {
+            let rows: Vec<Vec<u64>> = []
+            rows.push(move row)
+            move rows
+        }
+    }
+}
+pub fn entry() -> u64 {
+    let xs: [u64; 3] = [1, 2, 3]
+    let rows = choices(xs)
+    if rows.len() != 8 { return 0 }
+    for i in 0..8u64 {
+        if rows[i].len() != 3 { return 1 }
+        if rows[i][0] != (if i >= 4 { 10 } else { 1 }) { return 2 }
+        if rows[i][1] != (if i % 4 >= 2 { 20 } else { 2 }) { return 3 }
+        if rows[i][2] != (if i % 2 == 1 { 30 } else { 3 }) { return 4 }
+        rows[i].push(99)
+    }
+    rows.len()
+}
+"""
+
+test "each branch of the inlined multishot loop owns its entire Vec prefix" {
+    let cont = "${HT_RT}\npub fn cont_clone(src: u64) -> u64 { 0 }"
+    let files: Vec<(str, str)> = [("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", cont), ("vec.blood", FSP_STD)]
+    assert check_k2_run(files, INLINE_MAP, "ht.entry", 400000)? == 8
+}
+
+test "a linear capture consumed in a spliced multishot suffix is rejected" {
+    let p = blood.own.compile_probe_expanded("""
+${INLINE_CHOICE}
+linear struct File { raw: u64 }
+fn close(move file: File) { let File { .. } = move file }
+fn run(move file: File) needs { Choice } {
+    once() { let _ = Choice.flip(); close(move file) }
+}
+""", ".run")?
+    assert p.verdict == "multishot_linear_consumed"
+}
+
+test "a loan from one shot of an inline callback cannot overlap the next shot" {
+    let p = blood.own.compile_probe_expanded("""
+${HT_STD}
+${INLINE_CHOICE}
+fn observe(v: view u64) -> u64 { v }
+fn run(mut x: u64) -> view u64 {
+    handle { once() { x = if Choice.flip() { 1 } else { 2 } }; x } with Choice {
+        flip(k) => {
+            let a = resume(mut k, true)
+            let b = resume(move k, false)
+            let _ = observe(a)
+            b
+        }
+    }
+}
+""", ".run")?
+    assert p.verdict == "live_view"
+}
+
+test "multishot cloning checks caller locals live across an inline callback" {
+    let p = blood.own.compile_probe_expanded("""
+${INLINE_CHOICE}
+fn run<T>(move value: T) -> T needs { Choice } {
+    once() { let _ = Choice.flip() }
+    move value
+}
+""", ".run")?
+    assert p.verdict == "multishot_non_cloneable_capture"
+}

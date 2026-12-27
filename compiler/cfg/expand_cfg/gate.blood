@@ -300,7 +300,7 @@ priv fn x_body_mutates(x: XOut, body: Cfg, target: blood.LocalId, mode: XMutQuer
                     }
                 }
             }
-            Op.Call { args, conventions, .. } => if check_move {
+            Op.Call { args, conventions, .. } | Op.EffectPerform { args, conventions, .. } => if check_move {
                 for i in 0..args.len() {
                     if i < conventions.len() && conventions[i] is blood.Binder.Move
                         && x_arg_target_ty(body, args[i], target) is Option.Some { value: ty }
@@ -335,8 +335,7 @@ priv fn x_body_mutates(x: XOut, body: Cfg, target: blood.LocalId, mode: XMutQuer
                 }
             }
             Op.Read | Op.Bind | Op.Make | Op.Pure | Op.Assert | Op.Enter | Op.Leave | Op.ScopeEnd | Op.SpliceMut => ()
-            // Expansion refuses any graph holding a control op (`x_gate_body`).
-            Op.EffectPerform | Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return true
+            Op.PromptPush | Op.PromptPop | Op.HandlerEvent | Op.ContResume | Op.ContAbort => return true
         }
     }
     for ui in 0..body.uses.rows.len() {
@@ -401,7 +400,9 @@ priv fn x_closure_liftable(x: XOut, cl: CfgClosure, depth: u64) -> bool {
     if (try cl.body.refuse_nonlocal()).ok() is Option.None { return false }
     if cl.inline is Option.Some && x_inline_changes_outer(x, cl) { return false }
     for blk in cl.body.blocks.rows {
-        if blk.term is Term.Raise { return false }
+        // This is the fallback when the promised splice did not happen.
+        // A suspending call needs the caller's unwind chain just like a perform.
+        if blk.term is Term.Raise || blk.term.has_abort() { return false }
     }
     for op in cl.body.ops.rows {
         // A lifted closure is a body of its own — no `provide { Arena }` block, no `needs` slot —
@@ -429,7 +430,7 @@ priv fn x_closure_liftable(x: XOut, cl: CfgClosure, depth: u64) -> bool {
     true
 }
 
-priv const X_CONTROL_MSG: str = "a block that performs a control effect cannot be called inside a closure or forked task"
+priv const X_CONTROL_MSG: str = "a callback that performs a control effect must expand directly into its caller, with an abort path through the caller's cleanup"
 
 priv const X_BLOCK_DEPTH_MSG: str = "a block nested too deeply cannot be called inside a closure or forked task"
 
@@ -440,6 +441,7 @@ priv const X_BLOCK_DEPTH_MSG: str = "a block nested too deeply cannot be called 
 /// allowed so `blood.own` and `crossing` check and instantiate them on the enclosing caller.
 priv fn x_block_ok_in_lifted(x: XOut, body: Cfg, depth: u64) -> Option<str> {
     if depth >= 16 { return Option.Some { value: X_BLOCK_DEPTH_MSG } }
+    if body.blocks.rows.any({ b => b.term.has_abort() }) { return .Some(X_CONTROL_MSG) }
     let self_msg = "a block that calls its enclosing recursive function cannot be called inside a closure or forked task"
     let arena_msg = "a block that uses the caller's arena region cannot be called inside a closure or forked task"
     let has_region = false
@@ -788,8 +790,11 @@ priv enum XKept { Unavailable, CallbackCeiling, Cold, InlineNever, TargetFeature
 
 priv fn x_gate_body(caller_overflow: std.meta.OverflowMode, b: ExpandCfgBody, g: Cfg) -> XExpandable {
     if g.header.group is Option.Some { XExpandable.Unavailable }
-    // A handle body's prompt, its performs and its continuation ops stay in their own function.
-    else if g.has_control() { XExpandable.Unavailable }
+    // Performs and abort edges splice into the calling frame. A helper
+    // installing its own prompt or moving control into a separate closure
+    // cannot supply that frame's delimiter for an arbitrary callback.
+    else if g.ops.rows.any({ op => op.is_control() && !(op is .EffectPerform) })
+        || g.closures.rows.any({ cl => cl.body.has_control() }) { XExpandable.Unavailable }
     else if g.header.cold { XExpandable.Cold }
     else if g.header.inline_never { XExpandable.InlineNever }
     else if g.header.target_features != 0u16 { XExpandable.TargetFeature }

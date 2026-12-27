@@ -64,8 +64,11 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
     let operands = v_pass(mut s, pending)
     let conventions = [a.access for a in args]
     v_at(mut s, origin.id.to_u32())
-    let suspends = v_callee_suspends(env, s, callee, evidence, site(origin))?
-    if suspends && (s.b.template is Option.Some || s.b.nested) { fail gap(site(origin), blood.Feature.Effects) }
+    // A block literal has its own graph until expansion. Reserve the caller's abort
+    // chain here, while its scopes are still open, even for a pure helper.
+    let forwards = callback_suspends(env, s, s.cur, args)?
+    let suspends = forwards || v_callee_suspends(env, s, callee, evidence, site(origin))?
+    if suspends { check_suspend_context(s, site(origin))? }
     let dst = s.b.call(ty, callee, operands, conventions, type_args.clone(), evidence.clone())?
     let op: blood.cfg.OpId = blood.Ordinal.of(s.b.g.ops.rows.len() - 1)
     if suspends && errors.len() == 0 { s.b.suspend()? }
@@ -90,11 +93,21 @@ pub fn v_call(env: Env, mut s: State, callee: blood.Callee, args: Vec<CArg>, err
     v_new_info(mut s, shape, ty, origin, VInfo.Call { fails: errors.clone(), op })
 }
 
-/// `Eff.op(args)` for a control effect: its operands formed like a call's, then the perform and
-/// its suspend edge. Performing inside a `defer` action or a closure body waits for the
-/// handle-body lowering, as does a perform whose result owns resources.
+/// Reach is checked by `provide_require` / `call_require`. Only an inline block can
+/// carry a detached graph's abort exit back to its caller. Defer templates and
+/// independently scheduled bodies cannot suspend on the caller's prompt.
+priv fn check_suspend_context(s: State, at: blood.Site) fails { blood.Rejected, blood.Unsupported } {
+    if s.b.template is .Some { fail gap(at, .Effects) }
+    if s.cur == 0 { return }
+    let body: view OpenBody = s.bodies[s.cur.to_u64()]
+    if body.snapshot_bits || body.conc_arm || body.ambient is .Parallel | .Isolated | .PlainFn {
+        fail callback_control_refusal(at)
+    }
+}
+
+/// `Eff.op(args)` forms its operands like a call, then ends the block with a suspend edge.
 pub fn v_perform(env: Env, mut s: State, move effect: blood.SlotPath, op: u32, args: Vec<CArg>, ty: blood.TyId, origin: std.meta.Expr) -> u32 fails { blood.Rejected, blood.Unsupported } {
-    if s.b.template is Option.Some || s.b.nested { fail gap(site(origin), blood.Feature.Effects) }
+    check_suspend_context(s, site(origin))?
     let first = v_first(s, args)
     let passed: Vec<CArg> = [CArg { access: if a.access is blood.Binder.View && v_small(s, a.value) { blood.Binder.Move } else { a.access }, ..a } for a in args]
     let Option.Some(pending) = v_operands(env, mut s, passed, VForming.Read, first)? else { return v_dead(mut s, ty, origin) }

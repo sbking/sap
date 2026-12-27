@@ -712,6 +712,10 @@ priv fn x_op(mut x: XOut, mut d: XG, ctx: XCopyCtx, mut uses: Vec<Option<UseId>>
     }
     let mapped = try { MapIds.map_ids(op, x_renames(ctx.m, ctx.c, ctx.places, uses, ctx.locals))? } catch { blood.Unsupported { .. } => fail x_bad() }
     match mapped {
+        Op.EffectPerform { dst, target, args, conventions } => {
+            let effect = x_path(ctx.m, target.effect, ctx.site)?
+            Op.EffectPerform { dst, target: EffectOp { effect, op: target.op }, args: args.clone(), conventions: conventions.clone() }
+        }
         Op.Call { dst, callee, args, type_args, evidence, conventions } => {
             let final_args = args.clone()
             let final_conv = conventions.clone()

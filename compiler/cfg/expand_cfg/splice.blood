@@ -6,16 +6,14 @@ namespace blood.cfg;
 
 /// Drop the call at k. The graph scan holds its unread suffix separately;
 /// a copied formal is split immediately, with its suffix still in the block.
-/// Only the very last operation can own a Fallible terminator. Fails closed with `x_bad()`
-/// before mutating `d` when the final `Term.Fallible` carries an `interrupt` or `abort` edge.
-priv fn x_split(mut d: XG, bi: u64, k: u64, remaining: u64) -> (BlockId, Vec<XCatch>) fails { ExpandCfgStop } {
+/// Only the last operation owns a Fallible terminator. Require the splice to
+/// retain its abort destination before removing that edge. A formal's own
+/// call has no control row, so it cannot supply an abort destination.
+priv fn x_split(mut d: XG, bi: u64, k: u64, remaining: u64, abort: Option<BlockId> = .None) -> (BlockId, Vec<XCatch>) fails { ExpandCfgStop } {
     let n = d.blocks[bi].ops.len()
     if k >= n { fail x_bad() }
-    if remaining == 0 && k + 1 == n && d.blocks[bi].term is Term.Fallible { interrupt: Option.Some { .. }, .. } {
-        fail x_bad()
-    }
-    if remaining == 0 && k + 1 == n && d.blocks[bi].term is Term.Fallible { abort: Option.Some { .. }, .. } {
-        fail x_bad()
+    if remaining == 0 && k + 1 == n && d.blocks[bi].term is .Fallible { interrupt, abort: edge } {
+        if interrupt is .Some || edge != abort { fail x_bad() }
     }
     // Swap in a new head, moving the old terminator (including a possibly
     // large catch/switch table) and its outgoing arguments to the tail.
@@ -620,6 +618,10 @@ priv fn x_splice_map_locals(mut x: XOut, mut d: XG, mut m: XMap, bi: u64, src: C
         let param = li < pc
         if param && formals.contains(blood.Ordinal.of(li)) {
             let lit = x_closure_arg(d, args[li]) ?? fail x_needs_callee(callee_def, "${label} takes a callback here that is not a block literal", site)
+            let cl = x.closures.rows[blood.Ordinal.index(lit.1)]
+            if cl.body.has_control() && (cl.inline is .None || !x_formal_direct_splice_ok(src, li)) {
+                fail x_needs_callee(callee_def, X_CONTROL_MSG, site)
+            }
             let top_calls: Vec<OpId> = []
             for oi: u64 in 0..src.ops.rows.len() {
                 if src.ops.rows[oi] is Op.Call { callee: blood.Callee.Local { local } } {
@@ -732,7 +734,8 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body: 
             }
         }
     }
-    let (cont, catches) = x_split(mut d, bi, k, remaining)?
+    let abort = if remaining == 0 && d.blocks[bi].term is .Fallible { abort: edge } { edge } else { Option<BlockId>.None }
+    let (cont, catches) = x_split(mut d, bi, k, remaining, abort)?
     let (binds, blocks) = x_splice_map_locals(mut x, mut d, mut m, bi, src, body.name, body.def, args, conventions, span)?
     m.blocks = blocks.clone()
     let slot = d.slot(d.g.temp_ty(dst))
@@ -744,8 +747,8 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body: 
     d.blocks[bi].term = Term.Goto { to: entry }
     d.blocks[bi].term_span = span
     let w = XWire { slot, cont, catches, blocks, m, c: c.clone(), span, suppressed: suppress_all }
-    x_wire(mut x, mut d, mut w, src, Vec.filled(src.blocks.rows.len(), true), c)?
-    for j: u64 in 0..w.c.block_calls.len() { x_block_formal(mut x, mut d, mut w, src, j)? }
+    x_wire(mut x, mut d, mut w, src, abort, Vec.filled(src.blocks.rows.len(), true), c)?
+    for j: u64 in 0..w.c.block_calls.len() { x_block_formal(mut x, mut d, mut w, src, abort, j)? }
     x.spliced.push(if gen.len() == 0 && evs.len() == 0 { src.header.hash } else { x_arg_fold(src.header.hash, targs, evs) })
     cont
 }
@@ -753,8 +756,9 @@ priv fn x_splice(mut x: XOut, mut d: XG, bi: u64, k: u64, remaining: u64, body: 
 /// What the callee's exits in the copy `c` (its blocks in `keep`) mean at the call: a Return fills
 /// the call's value slot and goes on after the call; a Raise lands on the call's catch for its
 /// error (a forwarded one, a block's failure the callee passes on, on the Fail stub of the block
-/// literal that names it when the call does not catch it).
-priv fn x_wire(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, keep: Vec<bool>, c: XCopied) fails { ExpandCfgStop } {
+/// literal that names it when the call does not catch it). Abort has already
+/// left the helper's scopes and continues at the caller's original abort edge.
+priv fn x_wire(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Option<BlockId>, keep: Vec<bool>, c: XCopied) fails { ExpandCfgStop } {
     for i: u64 in 0..src.blocks.rows.len() {
         if !keep[i] { continue }
         let bb = c.blocks[i]
@@ -782,8 +786,11 @@ priv fn x_wire(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, keep: Vec<bool>, 
                 }
                 d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to }
             }
-            Term.Nonlocal => fail x_bad()
-            Term.Interrupt | Term.Abort => fail x_bad()
+            Term.Abort => {
+                let to = abort ?? fail x_needs(X_CONTROL_MSG, x_site(w.span))
+                d.blocks[blood.Ordinal.index(bb)].term = .Goto { to }
+            }
+            Term.Nonlocal | Term.Interrupt => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => ()
         }
     }
@@ -904,7 +911,7 @@ priv fn x_same_defer_call_copies(src: Cfg, calls: Vec<OpId>) -> bool {
 }
 
 /// Splices the block literal of block formal call `j` of the callee copy.
-priv fn x_block_formal(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, j: u64) fails { ExpandCfgStop } {
+priv fn x_block_formal(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Option<BlockId>, j: u64) fails { ExpandCfgStop } {
     let op = w.c.block_calls[j].0
     let src_op = w.c.block_calls[j].1
     let Op.Call { callee: blood.Callee.Local { local } } = src.op(src_op) else { fail x_bad() }
@@ -914,7 +921,7 @@ priv fn x_block_formal(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, j: u64) f
     let step: Option<LoopStep> = match bc.step { Option.Some { value: s } => Option.Some { value: LoopStep { brk: x_obl(w.c, s.brk), cont: x_obl(w.c, s.cont) } }, Option.None => Option.None }
     let chain = XChain { leave: bc.leave, fail_leave: bc.fail_leave }
     let src_suppressed = src.suppressed_calls.contains(src_op)
-    x_splice_block(mut x, mut d, mut w, src, op, closure, step, mut chain, src_suppressed)?
+    x_splice_block(mut x, mut d, mut w, src, abort, op, closure, step, mut chain, src_suppressed)?
 }
 
 priv fn x_copy_body_splice_one(mut x: XOut, mut d: XG, src: Cfg, m: XMap, c: XCopied, in_lifted: bool, op: OpId, src_op: OpId, mut extra: Vec<(blood.LocalId, blood.Binder)>) fails { ExpandCfgStop } {
@@ -1023,7 +1030,8 @@ priv fn x_splice_block_closure(mut x: XOut, mut d: XG, call: OpId, closure: bloo
                 Option.Some { value: x_fill_landing(mut d, mut s.inner_catches, ci, trace, bb, bs, x_temp(s.c, value)) }
             }
             Term.Nonlocal { kind, .. } => Option.Some { value: x_loop_step_target(step, kind, bs)? ?? fail x_needs("a block that exits to its caller cannot be called inside a closure or forked task", x_site(bs)) }
-            Term.Interrupt | Term.Abort => fail x_bad()
+            Term.Abort => fail x_needs(X_CONTROL_MSG, x_site(bs))
+            Term.Interrupt => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => Option.None
         }
         if to is Option.Some { value } { d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to: value } }
@@ -1082,7 +1090,7 @@ priv fn x_suppress_publish_local(x: XOut, mut d: XG, blocks: Vec<BlockId>, pl: u
 /// (the callee's own `try` around the block), else, through the callee's unwind chain, on the
 /// spliced call's catch or the literal's Fail stub. A Nonlocal break or continue steps the callee
 /// loop the call runs in; any other Nonlocal leaves for the caller's stub through the chain.
-priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, call: OpId, closure: blood.ClosureId, step: Option<LoopStep>, mut chain: XChain, src_suppressed: bool) fails { ExpandCfgStop } {
+priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Option<BlockId>, call: OpId, closure: blood.ClosureId, step: Option<LoopStep>, mut chain: XChain, src_suppressed: bool) fails { ExpandCfgStop } {
     let s = x_splice_block_copy(mut x, mut d, call, closure, w.suppressed, XSpliceCap.TrackInline)?
     let is_slot_adapter = x_is_slot_adapter(s.cl)
     if src_suppressed && is_slot_adapter && s.cl.body.header.publish_local is Option.Some(pl) {
@@ -1163,12 +1171,12 @@ priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, call: OpI
                     Option.None => match x_find_catch(x, w.catches, def) {
                         Option.Some { value: ci } => {
                             let to = x_fill_landing(mut d, mut w.catches, ci, trace, bb, bs, x_temp(s.c, value))
-                            Option.Some { value: x_leave(mut x, mut d, mut w, src, mut chain, to, XLeaveExit.Failing)? }
+                            Option.Some { value: x_leave(mut x, mut d, mut w, src, abort, mut chain, to, XLeaveExit.Failing)? }
                         }
                         Option.None => {
                             let stub = x_fail_stub(x, [(0u64, closure)], def) ?? fail x_needs("a block forwards a failure nothing where it was written catches", x_site(bs))
                             let to = x_stub_entry(mut d, stub, Option.Some { value: x_temp(s.c, value) }, bb, bs)?
-                            Option.Some { value: x_leave(mut x, mut d, mut w, src, mut chain, to, XLeaveExit.Failing)? }
+                            Option.Some { value: x_leave(mut x, mut d, mut w, src, abort, mut chain, to, XLeaveExit.Failing)? }
                         }
                     }
                 }
@@ -1176,9 +1184,15 @@ priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, call: OpI
             Term.Nonlocal { kind, value } => {
                 let v: Option<TempId> = match value { Option.Some { value: t } => Option.Some { value: x_temp(s.c, t) }, Option.None => Option.None }
                 let spec = XNonlocalSpec { meta: s.cl.inline, step, kind, value: v, bb, span: bs }
-                Option.Some { value: x_nonlocal(mut x, mut d, mut w, src, spec, mut chain)? }
+                Option.Some { value: x_nonlocal(mut x, mut d, mut w, src, abort, spec, mut chain)? }
             }
-            Term.Interrupt | Term.Abort => fail x_bad()
+            Term.Abort => {
+                // The literal's own unwind is complete. Bypass all catches,
+                // but take the helper's Unwinding chain before leaving it.
+                let target = abort ?? fail x_needs(X_CONTROL_MSG, x_site(bs))
+                .Some(x_leave(mut x, mut d, mut w, src, abort, mut chain, target, .Failing)?)
+            }
+            Term.Interrupt => fail x_bad()
             Term.Goto | Term.Branch | Term.Switch | Term.Fallible | Term.Unreachable | Term.Trap | Term.Open => Option.None
         }
         if to is Option.Some { value } { d.blocks[blood.Ordinal.index(bb)].term = Term.Goto { to: value } }
@@ -1198,13 +1212,13 @@ priv struct XNonlocalSpec {
 /// Where a block's Nonlocal exit at `spec.bb` goes: a break or continue in a callee loop steps it;
 /// otherwise the value fills the stub's slot and the exit enters the callee's unwind chain for
 /// the caller's stub of its kind.
-priv fn x_nonlocal(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, spec: XNonlocalSpec, mut chain: XChain) -> BlockId fails { ExpandCfgStop } {
+priv fn x_nonlocal(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Option<BlockId>, spec: XNonlocalSpec, mut chain: XChain) -> BlockId fails { ExpandCfgStop } {
     if x_loop_step_target(spec.step, spec.kind, spec.span)? is Option.Some { value: to } { return to }
     let Option.Some { value: m } = spec.meta else { fail x_bad() }
     let found: Option<NonlocalStub> = for s in m.stubs { if s.kind == spec.kind { break Option.Some { value: s.clone() } } } else { Option.None }
     let stub = found ?? fail x_needs("a block's break or continue has no loop to leave", x_site(spec.span))
     let to = x_stub_entry(mut d, stub, spec.value, spec.bb, spec.span)?
-    x_leave(mut x, mut d, mut w, src, mut chain, to, XLeaveExit.Normal)?
+    x_leave(mut x, mut d, mut w, src, abort, mut chain, to, XLeaveExit.Normal)?
 }
 
 /// The blocks block `b` of `src` (closures in `table`) goes on to: its terminator's targets, the
@@ -1234,7 +1248,7 @@ priv fn x_src_successors(src: Cfg, table: blood.Column<blood.ClosureId, CfgClosu
 /// `exit` is `Failing` and the callee has one): the chain itself for its first target, a fresh
 /// copy of the chain's blocks for each other one, its own exits wired as the callee's are and the
 /// values it reads from before the chain the first copy's.
-priv fn x_leave(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, mut chain: XChain, target: BlockId, exit: XLeaveExit) -> BlockId fails { ExpandCfgStop } {
+priv fn x_leave(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Option<BlockId>, mut chain: XChain, target: BlockId, exit: XLeaveExit) -> BlockId fails { ExpandCfgStop } {
     let on_fail = exit is XLeaveExit.Failing && chain.fail_leave is Option.Some
     let Option.Some { value: leave } = (if on_fail { chain.fail_leave } else { chain.leave }) else { return target }
     let done = if on_fail { chain.fail_done.view_of() } else { chain.done.view_of() }
@@ -1260,9 +1274,9 @@ priv fn x_leave(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, mut chain: XChai
     let c = x_copy(mut x, mut d, src, w.m, keep, Option.Some { value: first }, w.suppressed)?
     // The copy's own block formal calls are spliced as the first copy's were, through it.
     let saved_c = std.mem.replace<XCopied>(mut w.c, move c)
-    for j: u64 in 0..w.c.block_calls.len() { x_block_formal(mut x, mut d, mut w, src, j)? }
+    for j: u64 in 0..w.c.block_calls.len() { x_block_formal(mut x, mut d, mut w, src, abort, j)? }
     let c = std.mem.replace<XCopied>(mut w.c, move saved_c)
-    x_wire(mut x, mut d, mut w, src, keep, c)?
+    x_wire(mut x, mut d, mut w, src, abort, keep, c)?
     let last = x_bl(c, leave.last)
     d.blocks[blood.Ordinal.index(last)].term = Term.Goto { to: target }
     let entry = x_bl(c, leave.entry)
