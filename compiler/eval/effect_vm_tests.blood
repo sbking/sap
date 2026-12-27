@@ -861,3 +861,48 @@ test "immutable slots share guest allocations at the saved PC in both suspended 
     assert heap_id(shot.frames[0].caller.slots[0])?.raw != heap_id(a)?.raw
     assert heap_id(shot.frames[0].caller.slots[1])?.raw == heap_id(b)?.raw
 }
+
+test "collection during a shot rewrites queued Vec and VecDeque handles and their detached frames" {
+    let m = effvm_module([effvm_fn(0, [interp_block(0, [], interp_ret(0))], 1, [], 1, [], [])])
+    m.types = [.Scalar(.U8), .Buf(0)]
+    m.functions[0].function.slots[0].ty = 1
+    let h = heap_new()
+    let clk = compact_clock(65_536)
+    let guard = heap_gc_enter(mut h, clk, heap_mark(h))
+    defer heap_gc_leave(mut h, guard)
+    let f = t_frame()
+    let fib = Fibers {}
+    let stack: Vec<EvalResume> = []
+    let bc = bc_new(m)
+    // Place garbage below both trees so retaining a stale cell id is observable.
+    let _dead = heap_own(mut h, .Bytes(Vec.filled(4096, 7u8)), mut clk, f)?
+    let handles: Vec<Val> = []
+    for i in 1..=3u64 {
+        let payload = heap_own(mut h, .Bytes([i.to_u8()]), mut clk, f)?
+        let cont = effvm_detached(eval_frame_with([], [payload], 0, 0))
+        cont.prompt_handler = .Fn(0)
+        let token = eff_cont_put(mut fib.eff, move cont)
+        handles.push(heap_own(mut h, .Buf([.Bits(token)]), mut clk, f)?)
+    }
+    // Guest Vec has one buffer. VecDeque has front and back buffers.
+    let vector = heap_own(mut h, .Record([handles[0].clone()]), mut clk, f)?
+    let deque = heap_own(mut h, .Record([handles[1].clone(), handles[2].clone(), .Bits(8), .Bits(0)]), mut clk, f)?
+    f.slots = [vector, deque]
+    let value = heap_own(mut h, .Record([.Bits(4), .Bits(5), .Bits(6)]), mut clk, f)?
+    let before = heap_id(value)?.raw
+    // The clone cannot allocate until eff_cont_shot has compacted and retried.
+    clk.bytes_max = clk.bytes
+    let shot = eff_cont_shot(m, mut bc, 0, mut value, mut f, mut stack, mut fib, mut h, mut clk)?
+    assert heap_id(value)?.raw < before
+    assert effvm_digits(h, value)? == 456
+    assert heap_try_get(h, heap_id(shot.active.slots[0])?)? is .Bytes(data) && data == [1]
+    for i in 0..3u64 {
+        let buffer = if i == 0 { heap_field(h, f.slots[0], 1, 0)? } else { heap_field(h, f.slots[1], 4, i - 1)? }
+        let .Buf(items) = heap_get(h, heap_id(buffer)?)? else { fail Gap { what: "missing queue" } }
+        let token = eff_cont_handle(items[0], h)?
+        let saved = eff_cont_take(mut fib.eff, token, 0)?
+        assert saved.base_env.is_none() && saved.prompt_handler is .Fn(0)
+        assert heap_try_get(h, heap_id(saved.active.slots[0])?)? is .Bytes(data) && data == [(i + 1).to_u8()]
+        if i == 0 { assert heap_id(saved.active.slots[0])?.raw != heap_id(shot.active.slots[0])?.raw }
+    }
+}

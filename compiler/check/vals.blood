@@ -448,6 +448,20 @@ pub fn v_local_place(mut s: State, local: u32) -> blood.cfg.PlaceId fails { bloo
 priv fn v_import_alias(mut s: State, local: u32) fails { blood.Unsupported } {
     let at: blood.LocalId = blood.Ordinal.of(local.to_u64())
     if s.b.alias_of(at) is Option.Some { return }
+    // A read-only row (including a let binding) would become an address
+    // parameter in the lifted body. Give it a by-value row there and keep
+    // it an outer use until handle_body validates the copy or move.
+    let bi = s.cur.to_u64()
+    if bi != 0 && s.bodies[bi].closed && local.to_u64() < s.bodies[bi].boundary && local_row(s, local).binder is .View {
+        let row = local_row(s, local)
+        let id = new_user_local(mut s, row.ty, .Move, row.pres_local)
+        let input: blood.LocalId = blood.Ordinal.of(id.to_u64())
+        s.bodies[bi].outer.push(input)
+        s.bodies[bi].root_inputs.push((input, local))
+        let place = s.b.local(input)?
+        s.b.alias_local(at, place)
+        return
+    }
     let Option.Some((origin, place)) = s.b.pending_alias(at) else { return }
     if origin.to_u64() >= s.bodies.len() { fail missing(blood.Site.Whole, blood.Construct.Malformed) }
     let Option.Some(body) = s.bodies[origin.to_u64()].b else { fail missing(blood.Site.Whole, blood.Construct.Malformed) }

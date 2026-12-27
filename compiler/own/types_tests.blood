@@ -189,6 +189,8 @@ test "own types: STD_OS_BORROWED_FD_ORIGIN matches blood.origin.v1 derivation, h
 
 test "own types: STD_PINNED_ORIGIN and thread-pinned origins are !Portable and !Shareable while unpinned linear handles are Portable and !Shareable" {
     assert tt_derived_origin("std", "Pinned") == STD_PINNED_ORIGIN
+    assert tt_derived_origin("std.effect", "OwnedCont") == OWNED_CONT_ORIGIN
+    assert tt_derived_origin("std.effect", "OwnedMultiCont") == OWNED_MULTI_CONT_ORIGIN
     assert tt_derived_origin("objc", "RawException") == OBJC_RAW_EXCEPTION_ORIGIN
     assert tt_derived_origin("std.perf", "HwCounters") == STD_PERF_HW_COUNTERS_ORIGIN
     assert tt_derived_origin("std.perf", "Span") == STD_PERF_SPAN_ORIGIN

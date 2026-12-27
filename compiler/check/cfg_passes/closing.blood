@@ -143,8 +143,8 @@ priv fn rewrite_closing_cfg_in(base: u64, remap: Vec<u32>, mut g: blood.cfg.Cfg,
     }
     for i in 0..g.ops.rows.len() {
         let changed: Option<blood.cfg.Op> = match g.ops.rows[i] {
-            blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail } => match compact_slot_path_head(base, remap, effect)? {
-                .Some(path) => .Some(.PromptPush { dst, effect: path, handler, multi, tail })
+            blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail, closed } => match compact_slot_path_head(base, remap, effect)? {
+                .Some(path) => .Some(.PromptPush { dst, effect: path, handler, multi, tail, closed })
                 .None => .None
             }
             blood.cfg.Op.EffectPerform { dst, target, args, conventions } => match compact_slot_path_head(base, remap, target.effect)? {

@@ -72,6 +72,15 @@ pub const STD_PINNED_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x69
 priv const RESUME_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x0dcd78300dc6c0f9, b: 0x34e51c9f3fe1af1c }
 priv const MULTI_RESUME_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x69f6f7280845b56e, b: 0x156beb5c1d031044 }
 
+priv const OWNED_CONT_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0xdc07b74128d7f94d, b: 0xd923f2026da5162d }
+priv const OWNED_MULTI_CONT_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x732c186d0f52a0f2, b: 0xc471bf4bb160f7cd }
+
+/// Owned handles carry no loans, but still name code and a fiber in this image.
+pub fn is_owned_continuation(origin: blood.NominalOrigin) -> bool {
+    origin == OWNED_CONT_ORIGIN || origin == OWNED_MULTI_CONT_ORIGIN
+}
+
+/// Only scoped tokens follow the event-to-binder escape rules.
 priv fn continuation_mode(origin: blood.NominalOrigin) -> Option<blood.ServiceMode> {
     if origin == RESUME_ORIGIN { .Some(.OneShot) }
     else if origin == MULTI_RESUME_ORIGIN { .Some(.MultiShot) }
@@ -101,7 +110,7 @@ pub fn nominal_crossing(origin: blood.NominalOrigin) -> NominalCrossing {
         || origin == blood.OBJC_BLOCK_ORIGIN || origin == blood.OBJC_ONCE_BLOCK_ORIGIN
         || origin == blood.OBJC_ARC_RAW_ORIGIN || origin == blood.OBJC_ID_ORIGIN || origin == blood.OBJC_RETAINED_ORIGIN
         || origin == OBJC_RAW_EXCEPTION_ORIGIN
-        || origin == STD_PINNED_ORIGIN || continuation_mode(origin).is_some() || origin == STD_PERF_HW_COUNTERS_ORIGIN
+        || origin == STD_PINNED_ORIGIN || continuation_mode(origin).is_some() || is_owned_continuation(origin) || origin == STD_PERF_HW_COUNTERS_ORIGIN
         || origin == STD_PERF_SPAN_ORIGIN || origin == STD_PERF_SAMPLER_ORIGIN { NominalCrossing.Pinned }
     else { NominalCrossing.Structural }
 }
@@ -342,6 +351,7 @@ pub struct TypeOwn {
     is_cancel_token: bool = false
     is_borrowed_fd: bool = false
     priv continuation: Option<blood.ServiceMode> = .None
+    priv owned_continuation: bool = false
     is_linear_nominal: bool
     is_linear_enum: bool = false
     /// An enum's variant count (0 for every other type): a switch's default arm is the one left.

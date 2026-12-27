@@ -524,7 +524,12 @@ pub fn cont_frame_init(hdr: u64, init: ContFrameInit, payload_bytes: u64, payloa
     rt_store_u64(hdr, CONT_ROOT_CODE, init.root_code)
     rt_store_u64(hdr, CONT_ROOT_ENV, init.root_env)
     if init.prompt != 0 {
-        rt_memcpy(hdr, expected_off - CONT_PROMPT_BYTES, init.prompt, 0, CONT_PROMPT_BYTES)
+        let saved = expected_off - CONT_PROMPT_BYTES
+        rt_memcpy(hdr, saved, init.prompt, 0, CONT_PROMPT_BYTES)
+        // The next shot supplies its own scratch and result cell. Never
+        // retain the previous activation's stack addresses in a snapshot.
+        rt_store_u64(hdr, saved + CONT_PROMPT_SCRATCH, 0)
+        rt_store_u64(hdr, saved + CONT_PROMPT_RESUME, 0)
     }
     atomic_store_at<u64>(hdr + CONT_QUEUE_NEXT, 0u64, std.sync.Ordering.Relaxed)
     rt_store_u64(hdr, CONT_MASK_DEPTH, init.mask_depth)

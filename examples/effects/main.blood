@@ -242,5 +242,11 @@ pub fn main() -> u8 {
     if forward_captures(6) != 4212 { return 47 }
     if repeated_calls() != 66 { return 48 }
     if borrowed_table(6) != 128 { return 49 }
+    if escaped() != 4344 { return 50 }
+    if !escaped_once() { return 51 }
+    if fork_check() != [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15] { return 52 }
+    if effects.particles.filter() != 35 { return 53 }
+    if fork_game() != [0, 1, 12, 123, 13, 121] { return 54 }
+    if scalar_result() != 42 { return 55 }
     0
 }

@@ -230,7 +230,7 @@ priv fn eff_aborting(fib: Fibers, f: EvalFrame) -> bool {
     n > 0 && fib.eff.cur.aborting[n - 1] == f.id
 }
 
-/// The continuation token a `Resume` value holds: its one `handle` field.
+/// Both scoped and owned continuations hold one opaque handle word.
 priv fn eff_cont_handle(v: Val, h: Heap) -> u64 fails { Gap } {
     match v {
         .Bits(bits) => bits

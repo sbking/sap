@@ -1131,12 +1131,16 @@ priv fn parse_conc_with_timeout(mut c: ParseCursor, mut tree: Surface, lo: u32) 
     let body = parse_braces(mut c, mut tree)?
     emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.WithTimeout { duration, body })
 }
-/// Whether `handle` at the cursor opens `handle { .. } with`: a same-line brace block that closes
+/// Whether `handle` opens `handle [closed] { .. } with`: a same-line brace block that closes
 /// right before a same-line `with`. Anything else keeps `handle` a name, so `fn handle`,
 /// `handle(x)`, `x == handle { .. }` and a local named `handle` read as they always have.
 priv fn handle_with_follows(c: ParseCursor) -> bool {
     let .Some(open) = next_token_index(c) else { return false }
     if c.tokens[open].newline { return false }
+    if c.tokens[open].text == "closed" {
+        open += 1
+        if open >= c.tokens.len() || c.tokens[open].newline { return false }
+    }
     let .Some(after) = skip_balanced_braces(c, open) else { return false }
     after < c.tokens.len() && c.tokens[after].kind is Tok.Context { k: ContextWord.With } && !c.tokens[after].newline
 }
@@ -1147,6 +1151,8 @@ priv fn handle_with_follows(c: ParseCursor) -> bool {
 /// exactly one value and is written at most once.
 priv fn parse_handle(mut c: ParseCursor, mut tree: Surface, lo: u32) -> SurfaceExprId fails { Rejected } {
     skip_token(mut c)
+    let closed = c.tokens[c.pos].text == "closed"
+    if closed { skip_token(mut c) }
     let body = parse_braces(mut c, mut tree)?
     if !eat_ctx(mut c, ContextWord.With) { fail parse_gap(peek_lo(c), "expected `with Effect { .. }` after the `handle` block") }
     let effect = parse_type(mut c, mut tree)?
@@ -1177,7 +1183,7 @@ priv fn parse_handle(mut c: ParseCursor, mut tree: Surface, lo: u32) -> SurfaceE
         }
         parse_arm_sep(mut c, tree, arm_body)?
     }
-    emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.Handle { body, effect, arms, ret })
+    emit_expr(mut tree, parsed_span(c, lo), move SurfaceExprKind.Handle { closed, body, effect, arms, ret })
 }
 
 @derive(Copy)

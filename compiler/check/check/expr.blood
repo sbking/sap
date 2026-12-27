@@ -208,7 +208,7 @@ priv fn expr_step(env: Env, mut s: State, r: Request) -> u32 fails { blood.Rejec
         std.meta.ExprNode.Quote { quote: q } => r#quote(env, mut s, r, q)?
         std.meta.ExprNode.Errdefer { action, body } => flow_defer(env, mut s, r, blood.DeferKind.OnFail, action, body)?
         std.meta.ExprNode.Move { value } => move_expr(env, mut s, r, value)?
-        std.meta.ExprNode.Handle { effect, type_args, continuations, body, arms, ret } => handle_expr(env, mut s, r, effect, type_args, continuations, body, arms, ret)?
+        std.meta.ExprNode.Handle { closed, effect, type_args, continuations, body, arms, ret } => handle_expr(env, mut s, r, closed, effect, type_args, continuations, body, arms, ret)?
         _ => fail missing(site(r.expr), blood.Construct.Malformed)
     }
 }
@@ -493,4 +493,3 @@ priv fn recover_after_reject(mut s: State, cp: RejectCheckpoint) fails { blood.U
         s.b.at = Option.Some(bb)
     }
 }
-

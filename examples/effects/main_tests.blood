@@ -97,3 +97,16 @@ test "pruning a capturing callback unwinds both frames in order" { assert prune_
 test "a forwarding call pins a capturing literal until its last shot" { assert forward_captures(6) == 4212 }
 test "a second invocation reads the same mutable callback after a resume" { assert repeated_calls() == 66 }
 test "a handled body keeps the owned locals it reads until its handler returns" { assert borrowed_table(6) == 128 }
+
+test "an escaped continuation keeps moved and copied inputs" { assert escaped() == 4344 }
+test "one-shot steps run cleanups in order after their creator returns" { assert escaped_once() }
+test "a closed dispatcher can resume to a scalar result" { assert scalar_result() == 42 }
+test "ForkCheck visits both children in level order and prunes node five" {
+    assert fork_check() == [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15]
+}
+test "ForkProb resamples typed observations and retires zero-weight particles" {
+    assert effects.particles.filter() == 35
+}
+test "ForkGame branches from an older turn while preserving both futures" {
+    assert fork_game() == [0, 1, 12, 123, 13, 121]
+}

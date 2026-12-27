@@ -4,6 +4,7 @@ namespace blood.own
 
 priv struct PromptCaptures {
     priv push: blood.cfg.OpId
+    priv call: blood.cfg.OpId
     priv resumes_multishot: bool
     priv token: blood.cfg.TempId
     priv handler: Option<blood.ClosureId>
@@ -44,7 +45,7 @@ priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>
             let body = if call < ctx.oracle.call_captures.len() { ctx.oracle.call_captures[call].clone() } else { Vec.new<blood.cfg.UseId>() }
             let resumes_multishot = ctx.oracle.replaying_bodies.contains(ops[pos + 1])
             let dispatch = flow_prompt_dispatch(ctx.g, ctx.m, dst)
-            prompts.push(PromptCaptures { push, resumes_multishot, token: dst, handler: cl, dispatch, state, body })
+            prompts.push(PromptCaptures { push, call: ops[pos + 1], resumes_multishot, token: dst, handler: cl, dispatch, state, body })
         }
     }
     prompts

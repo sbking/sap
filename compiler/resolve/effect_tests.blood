@@ -76,3 +76,15 @@ test "applied effect declarations, needs, performs and prompts survive the defin
     assert decoded.exprs.any({ e => e is .Call { type_args } && type_args.len() == 1 })
     assert blood.codec.encode(decoded)? == bytes
 }
+
+test "closed prompts retain both owned binder identities through the definition codec" {
+    let names = spec_names(["t.Choice", "std.effect.OwnedCont", "std.effect.OwnedMultiCont", "std.effect.Resume", "std.effect.MultiResume"])
+    let src = "namespace t; fn start() { handle closed { Choice<u64>.flip() } with Choice<u64> { flip(k) => move k } }"
+    let wire = blood.codec.encode(spec_resolve(src, names)?.def)?
+    let d = blood.codec.decode(wire.view_of())?
+    assert d.exprs.any({ e => e is .Handle { closed: true, continuations: .Some(types), type_args }
+        && type_args.len() == 1
+        && d.refs[types.one.id] is .External { slot: a } && d.slots[a.to_u64()].target == spec_hash(2)
+        && d.refs[types.many.id] is .External { slot: b } && d.slots[b.to_u64()].target == spec_hash(3) })
+    assert blood.codec.encode(d)? == wire
+}

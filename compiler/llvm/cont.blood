@@ -740,6 +740,22 @@ priv fn cont_resume_borrow(
     fail BodyGap { reason: "reference argument has no matching external borrow in the frame" }
 }
 
+/// Re-entry restores owned parameters from the frame before any user code.
+/// Supply ABI-valid placeholders, including distinct writable storage for
+/// aggregate moves. No argument here refers to the original caller.
+priv fn cont_reentry_value(mut out: str, mut fe: FnEmitter, pa: ParamAbi) -> str fails { BodyGap } {
+    match pa {
+        .Scalar { value } => "${llvm_value_ty(value)} ${llvm_zero_value(value)}"
+        .Coerced => "{ i64, i64 } zeroinitializer"
+        .AggregateByMovePtr { size, align, alias } => {
+            let name = "%reentry_arg_${fresh_tmp(mut fe)}"
+            inst_push(mut out, fe, "  $name = alloca [$size x i8], align $align")
+            "${render_call_param(pa, alias)} $name"
+        }
+        .UnpackedSlice | .RefPtr => fail BodyGap { reason: "a prompt root cannot borrow an input" }
+    }
+}
+
 priv fn cont_render_resume_args(
     mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout, sf: SiteFrameLayout, slot_cells: [ContCell],
     abi: FnAbi,
@@ -759,12 +775,8 @@ priv fn cont_render_resume_args(
     for i in 0..abi.params.len() {
         let pa = abi.params[i]
         match pa {
-            ParamAbi.Scalar { value: av } => args.push("${llvm_value_ty(av)} ${llvm_zero_value(av)}"),
-            ParamAbi.Coerced => args.push("{ i64, i64 } zeroinitializer"),
-            .UnpackedSlice | .RefPtr => args.push(cont_resume_borrow(mut out, mut fe, c, layout, sf, slot_cells, i, pa, form)?),
-            ParamAbi.AggregateByMovePtr => {
-                fail BodyGap { reason: "pointer-backed parameter cannot cross a stackless suspend point" }
-            },
+            .UnpackedSlice | .RefPtr => args.push(cont_resume_borrow(mut out, mut fe, c, layout, sf, slot_cells, i, pa, form)?)
+            _ => args.push(cont_reentry_value(mut out, mut fe, pa)?)
         }
     }
     if abi.caller_site {
@@ -1153,8 +1165,11 @@ priv fn cont_prompt_thunk(
             fail BodyGap { reason: "handler closure must take one u64 event" }
         }
         args.push("i64 $token, ")
-    } else if !abi.params.is_empty() {
-        fail BodyGap { reason: "handled body must be a nullary closure" }
+    } else {
+        for i in 0..abi.params.len() {
+            args.push(cont_reentry_value(mut body, mut h, abi.params[i])?)
+            args.push(", ")
+        }
     }
     args.push("ptr $env")
     cont_emit_resume_call_instr(mut body, h, 0, abi, code, args, dest)?

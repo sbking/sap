@@ -608,7 +608,7 @@ priv fn seal_op(h: u64, g: Cfg, op: Op) -> u64 {
         Op.Assert { cond } => x = seal_temp(x, cond)
         Op.Enter | Op.Leave | Op.ScopeEnd => ()
         Op.EffectPerform { target, args } => { x = seal_mix(seal_mix(x, 0xeff1u64), target.op.to_u64()); for a in args { x = seal_arg(x, g, a) } }
-        Op.PromptPush { handler, multi, tail } => { x = seal_arg(seal_mix(x, 0xeff2u64 + (if multi { 1u64 } else { 0u64 }) + (if tail { 2u64 } else { 0u64 })), g, handler) }
+        Op.PromptPush { handler, multi, tail, closed } => { x = seal_arg(seal_mix(x, 0xeff2u64 + (if multi { 1u64 } else { 0u64 }) + (if tail { 2u64 } else { 0u64 }) + (if closed { 4u64 } else { 0u64 })), g, handler) }
         Op.PromptPop { prompt, value } => { x = seal_temp(seal_mix(x, 0xeff3u64), prompt); if value is Option.Some(v) { x = seal_temp(x, v) } }
         Op.HandlerEvent { event } => x = seal_temp(seal_mix(x, 0xeff4u64), event)
         Op.ContResume { k, value, by_move } => x = seal_arg(seal_arg(seal_mix(x, if by_move { 0xeff5u64 } else { 0xeff6u64 }), g, k), g, value)

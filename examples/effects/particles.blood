@@ -1,0 +1,66 @@
+namespace effects.particles
+
+pub multishot effect Choice<T: std.Copy> {
+    fn observe(weight: u64) -> T
+}
+
+priv linear enum Observation {
+    Done(u64)
+    Waiting(u64, OwnedMultiCont<u64, Observation>)
+}
+
+priv linear struct Particle {
+    priv weight: u64
+    priv cont: OwnedMultiCont<u64, Observation>
+}
+
+priv fn simulate(start: u64) -> u64 needs { Choice<u64> } {
+    let increment = Choice<u64>.observe(start)
+    let position = start * 10 + increment
+    let drift = Choice<u64>.observe(if position == 21 { 0 } else { 1 })
+    position + drift
+}
+
+priv fn observe(start: u64) -> Observation {
+    handle closed { simulate(start) } with Choice<u64> {
+        return(n) => Observation.Done(n)
+        observe(w, k) => Observation.Waiting(w, move k)
+    }
+}
+
+priv fn collect(move point: Observation, mut live: Vec<Particle>, mut total: u64) {
+    match move point {
+        .Waiting(weight, k) => live.push_linear(Particle { weight, cont: k })
+        .Done(n) => total += n
+    }
+}
+
+priv fn retire(move p: Particle) {
+    let Particle { cont, .. } = move p
+    std.effect.abort(move cont)
+}
+
+// ForkProb. The integral observation weights sum to the target population
+// size at the first observation. Deterministic resampling makes the two
+// surviving trajectories and the pruned branch easy to inspect.
+pub fn filter() -> u64 {
+    let live = Vec.new_linear<Particle>()
+    let total: u64 = 0
+    for start in 0..3u64 { collect(observe(start), mut live, mut total) }
+    for _ in 0..2u64 {
+        let next = Vec.new_linear<Particle>()
+        while !live.is_empty_linear() {
+            let .Ok(p) = try live.pop_linear() else { break }
+            let Particle { weight, cont } = move p
+            if weight == 0 { std.effect.abort(move cont); continue }
+            for child in 1..weight {
+                collect(std.effect.resume(mut cont, child), mut next, mut total)
+            }
+            collect(std.effect.resume(move cont, weight), mut next, mut total)
+        }
+        live.drain_with { move p => retire(move p) }
+        live = move next
+    }
+    live.drain_with { move p => retire(move p) }
+    total
+}

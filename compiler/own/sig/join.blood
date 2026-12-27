@@ -431,6 +431,8 @@ priv fn sg_join_in(g: blood.cfg.Cfg, env: blood.Sigs, prev: blood.FactsSig, next
     s.unshared_extern = unshared_join(prev.unshared_extern, next.unshared_extern)
     s.host_reach = prev.host_reach | next.host_reach
     s.may_interrupt = prev.may_interrupt || next.may_interrupt
+    s.requires_scope = prev.requires_scope || next.requires_scope
+    s.control_effects = next.control_effects.clone()
     if descend {
         s.total = prev.total && next.total
         s.deterministic = prev.deterministic && next.deterministic

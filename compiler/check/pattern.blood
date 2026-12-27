@@ -453,6 +453,8 @@ priv fn pat_nominal_resolved(env: Env, mut s: State, dest: Target, variant: Opti
             let index: u64 = for k in 0..variants.len() { if variants[k].name == vname { break k } } else { fail agg_variant_miss(env, dest.path, vname, variants, at)? }
             pat_fields(env, mut s, dest, sub, Ctor.Variant { id, index }, variants[index].fields, fields, place, at, trail)?
         }
+        (.Struct { origin }, .None) if blood.own.is_owned_continuation(origin) =>
+            fail reject(at, .UnsupportedPattern, [.Word("consume an owned continuation with resume or abort")])
         (blood.SigNode.Struct { repr: blood.StructRepr.Union, .. }, .None) => fail reject(at, blood.Code.UnsupportedPattern, [blood.DiagArg.Word { text: "a @repr(C, union) is read one member at a time (`u.i`), never destructured: its members share one set of bytes" }])
         (blood.SigNode.Struct { fields: decl, .. }, .None) => {
             pat_fields(env, mut s, dest, sub, Ctor.Struct { id }, decl, fields, place, at, trail)?

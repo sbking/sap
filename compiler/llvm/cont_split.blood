@@ -114,9 +114,6 @@ pub fn cont_bind_emit_plan(
         }
     }
 
-    for pa in c.abi.params {
-        if pa is .AggregateByMovePtr { fail BodyGap { reason: "split entry cannot retain a moved caller allocation" } }
-    }
     fe.cont_occupancy = Vec.filled(ns, false)
     fe.cont_prefixes = Vec.filled(ns, .None)
     for flag in lay.drop_flags {

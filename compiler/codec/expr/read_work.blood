@@ -521,12 +521,12 @@ priv fn run_handle_next(move frame: HandleReadFrame, bs: [u8], mut r: Reader, mu
         let has_ret = nominal_flag(bs, mut r)?
         let body = std.meta.Expr { id: frame.body_id }
         if !has_ret {
-            d.exprs[frame.target] = std.meta.ExprNode.Handle { effect: frame.effect, type_args: frame.type_args, continuations: frame.continuations, body, arms: frame.arms, ret: .None }
+            d.exprs[frame.target] = std.meta.ExprNode.Handle { closed: frame.closed, effect: frame.effect, type_args: frame.type_args, continuations: frame.continuations, body, arms: frame.arms, ret: .None }
             return false
         }
         if base >= std.u32.MAX.to_u64() { fail Malformed { at: r.at - 1 } }
         let ret = std.meta.HandleReturn { binder: expr_local_name(base), body: std.meta.Expr { id: d.exprs.len() } }
-        d.exprs[frame.target] = std.meta.ExprNode.Handle { effect: frame.effect, type_args: frame.type_args, continuations: frame.continuations, body, arms: frame.arms, ret: .Some(ret) }
+        d.exprs[frame.target] = std.meta.ExprNode.Handle { closed: frame.closed, effect: frame.effect, type_args: frame.type_args, continuations: frame.continuations, body, arms: frame.arms, ret: .Some(ret) }
         r.locals = base + 1
         push_restore_locals(mut work, base)
         return true

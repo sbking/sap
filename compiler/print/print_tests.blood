@@ -2234,4 +2234,6 @@ test "printer round-trips effect items and a handle expression" {
     assert six == five
     assert five.contains("handle {") && five.contains("} with ") && five.contains("next(v, k) => ")
     assert five.contains("stop(_) => 0") && five.contains("return(x) => x")
+    let (closed, back) = reprint_with(src.replace("handle {", "handle closed {"), ["t.Gen", "std.effect.resume", "std.effect.OwnedCont", "std.effect.OwnedMultiCont"])?
+    assert closed == back && closed.contains("handle closed {")
 }

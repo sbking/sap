@@ -1,6 +1,13 @@
 namespace blood.own
 
 test "effect handles use the canonical standard library origins" {
+    for name in ["OwnedCont", "OwnedMultiCont"] {
+        let origin = tt_derived_origin("std.effect", name)
+        assert is_owned_continuation(origin)
+        assert continuation_mode(origin).is_none()
+        assert nominal_crossing(origin) is .Pinned
+        assert !is_owned_continuation(tt_derived_origin("app", name))
+    }
     for name in ["Resume", "MultiResume"] {
         let origin = tt_derived_origin("std.effect", name)
         assert continuation_mode(origin).is_some()
@@ -479,6 +486,8 @@ priv fn handled_probe(source: str) -> ProbeBody fails { std.Malformed, NotFound,
 namespace std
 pub linear struct std.effect.Resume<T, R> { priv handle: u64 }
 pub linear struct std.effect.MultiResume<T, R> { priv handle: u64 }
+pub linear struct std.effect.OwnedCont<T, R> { priv handle: u64 }
+pub linear struct std.effect.OwnedMultiCont<T, R> { priv handle: u64 }
 pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
     std.effect.resume(move k, move value)
 }
@@ -741,4 +750,85 @@ fn run() -> u64 {
         }
         assert drops != 0
     }
+}
+
+test "closed boundary checks the suspension summary of a separately checked helper" {
+    let helper = """
+fn borrowed(s: str) -> u64 needs { Ask } { let n = Ask.ask(); let _ = s; n }
+fn delegate() -> u64 needs { Ask } { borrowed("static") }
+"""
+    let p = handled_probe("$helper\nfn run() -> u64 { handle closed { delegate() } with Ask { ask(k) => resume(move k, 1) } }")?
+    assert p.callees.any({ s => s is .Some(f) && f.requires_scope })
+    for summary in p.callees {
+        if summary is .Some(f) && f.requires_scope {
+            let altered = f.clone()
+            altered.requires_scope = false
+            assert !sig_hash(f).eq(sig_hash(altered))
+        }
+    }
+    assert probe_actual(p) == "borrow_across_suspend"
+    let ok = handled_probe("fn run() -> u64 { handle closed { choose() } with Pick { pick(k) => resume(move k, 1) } }")?
+    assert probe_actual(ok) == "accepted"
+}
+
+test "a closed multi-shot body cannot replay a linear cleanup" {
+    let p = handled_probe("""
+linear enum Step { Done(u64), More(std.effect.OwnedMultiCont<u64, Step>) }
+fn run() -> Step {
+    handle closed { let f = File { raw: 0 }; defer close(move f); choose() } with Pick {
+        return(v) => Step.Done(v)
+        pick(k) => Step.More(move k)
+    }
+}
+""")?
+    assert probe_actual(p) == "multishot_linear_consumed"
+}
+
+test "owned continuations must be consumed on every path" {
+    for name in ["OwnedCont", "OwnedMultiCont"] {
+        let p = handled_probe("fn run(move k: std.effect.${name}<u64, u64>, keep: bool) { if keep { std.effect.abort(move k) } }")?
+        assert probe_actual(p) == "linear_not_consumed"
+        let ok = handled_probe("fn run(move k: std.effect.${name}<u64, u64>) -> std.effect.${name}<u64, u64> { move k }")?
+        assert probe_actual(ok) == "accepted"
+    }
+}
+
+test "owned continuations are opaque and excluded from structural marker traits" {
+    let head = """
+namespace std
+trait Discard {}
+trait Copy {}
+trait Portable {}
+trait Shareable {}
+trait Storable {}
+pub linear struct std.effect.OwnedCont<T, R> { priv handle: u64 }
+pub linear struct std.effect.OwnedMultiCont<T, R> { priv handle: u64 }
+namespace app
+"""
+    for name in ["OwnedCont", "OwnedMultiCont"] {
+        let ty = "std.effect.${name}<u64, u64>"
+        for marker in ["Copy", "Storable", "Portable", "Shareable"] {
+            let bounds = if marker == "Copy" { "std.Copy" } else { "?std.Discard + std.$marker" }
+            let generic = "fn require_marker<T: $bounds>(x: T) -> u64 { 1 }"
+            let probe = compile_probe_closed_home("$head\n$generic\nfn run(k: $ty) -> u64 { require_marker<$ty>(k) }", ".run")?
+            let verdict = probe_actual(probe)
+            assert verdict == "check:type_argument" || verdict == "trait_impl" || verdict == "check:trait_impl"
+        }
+        let read = compile_probe_closed_home("$head\nfn run(k: $ty) -> u64 { k.handle }", ".run")?
+        assert probe_actual(read) == "continuation_escapes" || read.verdict == "check:sealed_field_read"
+        let unpack = compile_probe_closed_home("$head\nfn run(move k: $ty) { let std.effect.${name} { .. } = move k }", ".run")?
+        assert unpack.verdict == "check:unsupported_pattern" || unpack.verdict == "check:privacy_violation"
+    }
+}
+
+test "an owned continuation returned by a fallible call is owed on success only" {
+    let p = handled_probe("""
+struct Empty {}
+fn pop(move k: std.effect.OwnedCont<u64, u64>) -> std.effect.OwnedCont<u64, u64> fails { Empty } { move k }
+fn run(move k: std.effect.OwnedCont<u64, u64>) {
+    let shot = pop(move k) ?? return
+    std.effect.abort(move shot)
+}
+""")?
+    assert probe_actual(p) == "accepted"
 }

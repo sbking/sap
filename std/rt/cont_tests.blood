@@ -610,11 +610,17 @@ test "cont: independent shots preserve leading and inner padding and unwind each
     let prompt = cell_alloc_aligned(CONT_PROMPT_BYTES, 8)
     defer cell_free_aligned(prompt, 8)
     rt_store_u64(prompt, CONT_PROMPT_ID, 42)
+    rt_store_u64(prompt, CONT_PROMPT_SCRATCH, prompt)
+    rt_store_u64(prompt, CONT_PROMPT_RESUME, log)
     let hdr = cont_scratch_materialize(mut s, ContFrameInit { arm_count: 0, prompt })
     cont_scratch_drop(move s)
     let first = cont_clone(hdr)
     assert first != hdr && wait_round_target(cont_frame_round(first)) == first
     assert rt_load_u64(first, CONT_PROMPT_SAVED + CONT_PROMPT_ID) == 42
+    for snapshot in [hdr, first] {
+        assert rt_load_u64(snapshot, CONT_PROMPT_SAVED + CONT_PROMPT_SCRATCH) == 0
+        assert rt_load_u64(snapshot, CONT_PROMPT_SAVED + CONT_PROMPT_RESUME) == 0
+    }
     assert cont_frame_payload_bytes(first) == 88
     assert cont_frame_payload_ptr(first) - first == CONT_PROMPT_SAVED + CONT_PROMPT_BYTES + 8
     let copy = rt_load_u64(cont_frame_payload_ptr(first), 48)

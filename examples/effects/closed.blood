@@ -1,0 +1,269 @@
+namespace effects
+
+priv linear enum Step {
+    Done(u64)
+    Flip(OwnedMultiCont<bool, Step>)
+}
+
+priv fn search_cost(move xs: Vec<u64>, move text: str, base: u64) -> u64 needs { Choice } {
+    let bit = Choice.flip()
+    base + xs[0] + text.len() + if bit { 1 } else { 0 }
+}
+
+@inline(never)
+priv fn start_search(move seed: Vec<u64>, move name: str, base: u64) -> Step {
+    handle closed {
+        search_cost(move seed, move name, base)
+    } with Choice {
+        return(ans) => Step.Done(ans)
+        flip(k) => Step.Flip(move k)
+    }
+}
+
+priv fn finish_step(move step: Step) -> u64 {
+    match move step {
+        .Done(v) => v
+        .Flip(k) => { std.effect.abort(move k); 0 }
+    }
+}
+
+priv fn escaped() -> u64 {
+    let discard_seed: Vec<u64> = [7]
+    let discard_name = "a second heap-backed string for cancellation"
+    match start_search(move discard_seed, move discard_name, 0) {
+        .Done(_) => return 0
+        .Flip(k) => {
+            let check = clobber(31)
+            std.effect.abort(move k)
+            if check != 113 { return 0 }
+        }
+    }
+    let name = "a heap-backed string in the closed root"
+    name.push("!")
+    let seed: Vec<u64> = [1]
+    match start_search(move seed, move name, 2) {
+        .Done(v) => v
+        .Flip(k) => {
+            if clobber(31) != 113 { std.effect.abort(move k); return 0 }
+            let first = finish_step(std.effect.resume(mut k, false))
+            let second = finish_step(std.effect.resume(move k, true))
+            first * 100 + second
+        }
+    }
+}
+
+@inline(never)
+priv fn clobber(n: u64) -> u64 {
+    let words = [0u64; 128]
+    for i in 0..128u64 { words[i] = n + i }
+    if n == 0 { return words[1] }
+    let j = clobber(n - 1)
+    words[j % 128]
+}
+
+priv linear enum Request {
+    Answer(u64)
+    Waiting(OwnedCont<u64, Request>)
+}
+
+priv fn verify_unwind(log: u64, completed: bool)
+    requires log == (if completed { 31 } else { 4321 }) {}
+
+priv fn paused(move xs: Vec<u64>, move text: str, keep: bool) -> u64 needs { Ask } {
+    let log: u64 = 0
+    let completed = false
+    defer verify_unwind(log, completed)
+    defer record(mut log, 1)
+    errdefer record(mut log, 2)
+    let f = File { raw: 17 }
+    defer close(move f)
+    let candidate = Candidate { path: xs, score: 0 }
+    if !keep { discard(move candidate.path) }
+    defer record(mut log, 3)
+    errdefer record(mut log, 4)
+    candidate.score = Ask.ask()
+    completed = true
+    candidate.score + text.len()
+}
+
+@inline(never)
+priv fn start_request(move xs: Vec<u64>, move text: str, keep: bool) -> Request {
+    handle closed { paused(move xs, move text, keep) } with Ask {
+        return(v) => Request.Answer(v)
+        ask(k) => Request.Waiting(move k)
+    }
+}
+
+@inline(never)
+priv fn simple_request() -> Request {
+    handle closed { Ask.ask() + 1 } with Ask {
+        return(v) => Request.Answer(v)
+        ask(k) => Request.Waiting(move k)
+    }
+}
+
+@derive(Copy)
+priv struct Input {
+    priv x: u64
+    priv y: u64
+    priv z: u64
+}
+
+// A read-only record can arrive by address. Its copy must outlive the caller.
+@inline(never)
+priv fn copied_request(input: Input) -> Request {
+    handle closed {
+        let n = Ask.ask()
+        n + input.x + input.y + input.z
+    } with Ask {
+        return(v) => Request.Answer(v)
+        ask(k) => Request.Waiting(move k)
+    }
+}
+
+priv fn sum_after_asking(move xs: Vec<u64>) -> u64 needs { Ask } {
+    Ask.ask() + xs[0]
+}
+
+priv fn scalar_result() -> u64 {
+    let xs: Vec<u64> = [1]
+    handle closed { sum_after_asking(move xs) } with Ask {
+        ask(k) => std.effect.resume(move k, 41)
+    }
+}
+
+priv fn answer_request(move step: Request, cancel: bool) -> u64 {
+    let check = clobber(31)
+    match move step {
+        .Answer(v) => v
+        .Waiting(k) => {
+            if cancel || check != 113 { std.effect.abort(move k); return check }
+            match std.effect.resume(move k, 41) {
+                .Answer(v) => v
+                .Waiting(next) => { std.effect.abort(move next); 0 }
+            }
+        }
+    }
+}
+
+priv fn escaped_once() -> bool {
+    if answer_request(simple_request(), false) != 42 { return false }
+    let request = copied_request(Input { x: 1, y: 2, z: 3 })
+    if answer_request(move request, false) != 47 { return false }
+    for keep in [true, false] {
+        for cancel in [true, false] {
+            let text = "a heap string retained by a detached one-shot caller"
+            text.push("!")
+            let want = if cancel { 113u64 } else { 41 + text.len() }
+            let xs: Vec<u64> = [2, 3, 5]
+            let request = start_request(move xs, move text, keep)
+            if answer_request(move request, cancel) != want { return false }
+        }
+    }
+    true
+}
+
+// ForkCheck. Each node describes its two children with a single suspended
+// choice. Replaying one branch appends its continuation behind its siblings.
+priv multishot effect Branch {
+    fn fork_at(node: u64) -> bool
+}
+
+priv linear enum Visit {
+    Leaf(u64)
+    Fork(u64, OwnedMultiCont<bool, Visit>)
+}
+
+priv fn tree() -> Visit {
+    handle closed {
+        let node: u64 = 1
+        while node < 8 {
+            let right = Branch.fork_at(node)
+            node = node * 2 + if right { 1 } else { 0 }
+        }
+        node
+    } with Branch {
+        return(node) => Visit.Leaf(node)
+        fork_at(node, k) => Visit.Fork(node, move k)
+    }
+}
+
+priv fn enqueue(move visit: Visit, mut queue: std.VecDeque<OwnedMultiCont<bool, Visit>>, mut order: Vec<u64>) {
+    match move visit {
+        .Leaf(node) => order.push(node)
+        .Fork(node, k) => {
+            order.push(node)
+            if node == 5 { std.effect.abort(move k) }
+            else { queue.push_back(move k) }
+        }
+    }
+}
+
+priv fn fork_check() -> Vec<u64> {
+    let queue = std.VecDeque.new<OwnedMultiCont<bool, Visit>>()
+    let order: Vec<u64> = []
+    enqueue(tree(), mut queue, mut order)
+    while !queue.is_empty() {
+        let .Some(k) = queue.pop_front() else { break }
+        enqueue(std.effect.resume(mut k, false), mut queue, mut order)
+        enqueue(std.effect.resume(move k, true), mut queue, mut order)
+    }
+    queue.drain_with { move k => std.effect.abort(move k) }
+    order
+}
+
+// ForkGame. The history owns each turn until the player retires it.
+// A branch makes a new snapshot without mutating its ancestor.
+priv multishot effect Turn {
+    fn play(position: u64) -> u64
+}
+
+priv linear enum Timeline {
+    Finished(u64)
+    At(u64, OwnedMultiCont<u64, Timeline>)
+}
+
+priv fn new_game() -> Timeline {
+    handle closed {
+        let moves: Vec<u64> = [0, 1, 2, 3]
+        let first = Turn.play(0)
+        let second = Turn.play(moves[first])
+        let score = moves[first] * 10 + moves[second]
+        let third = Turn.play(score)
+        score * 10 + moves[third]
+    } with Turn {
+        return(n) => Timeline.Finished(n)
+        play(pos, k) => Timeline.At(pos, move k)
+    }
+}
+
+priv fn remember(move state: Timeline, mut history: Vec<OwnedMultiCont<u64, Timeline>>) -> u64 {
+    match move state {
+        .Finished(n) => n
+        .At(pos, k) => { history.push_linear(move k); pos }
+    }
+}
+
+priv fn fork_game() -> Vec<u64> {
+    let history = Vec.new_linear<OwnedMultiCont<u64, Timeline>>()
+    let positions: Vec<u64> = []
+    positions.push(remember(new_game(), mut history))
+    for turn in [1u64, 2, 3] {
+        let .Ok(k) = try history.pop_linear() else { break }
+        let state = std.effect.resume(mut k, turn)
+        history.push_linear(move k)
+        positions.push(remember(move state, mut history))
+    }
+    // Keep turn 12 and move back to turn 1. Both futures remain playable.
+    if (try history.pop_linear()) is .Ok(recent) {
+        if (try history.pop_linear()) is .Ok(older) {
+            let branch = std.effect.resume(mut older, 3)
+            history.push_linear(move older)
+            positions.push(remember(move branch, mut history))
+        }
+        positions.push(remember(std.effect.resume(mut recent, 1), mut history))
+        history.push_linear(move recent)
+    }
+    history.drain_with { move k => std.effect.abort(move k) }
+    positions
+}

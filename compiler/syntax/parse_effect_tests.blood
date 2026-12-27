@@ -79,3 +79,10 @@ test "the lexer reads handle, effect, multishot and with as their token kinds" {
     let plain = parse_lex_for_parse("handler handles h")?
     assert plain[0].kind is Tok.Word && plain[1].kind is Tok.Word && plain[2].kind is Tok.Word
 }
+
+test "closed is contextual between handle and the body" {
+    let t = item_fixture("fn closed(closed: u64) -> u64 { handle closed { closed } with Ask { ask(k) => closed } }")?
+    assert t.exprs.any({ e => e.kind is .Handle { closed: true } })
+    let ordinary = item_fixture("fn f(closed: u64) -> u64 { handle { closed } with Ask {} }")?
+    assert ordinary.exprs.any({ e => e.kind is .Handle { closed: false } })
+}

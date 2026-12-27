@@ -35,6 +35,10 @@ pub struct OpenBody {
     kind: BodyKind = BodyKind.Lifted
     /// A callback passed as a plain `fn` value captures nothing.
     plain: bool = false
+    /// Both halves of a closed handler must finish with no environment.
+    priv closed: bool = false
+    /// Fresh move parameters for inputs whose enclosing binding is read-only.
+    priv root_inputs: Vec<(blood.LocalId, u32)> = []
     /// True when this body runs outside the caller's ambient `needs`/`provided`/`region`.
     no_ambient: bool = false
     /// How this body relates to ambient services (`Inherit`, `Scoped`, `Parallel`, `Isolated`, `PlainFn`).
@@ -390,6 +394,9 @@ pub fn v_close_bodies(env: Env, mut s: State) fails { blood.Rejected, blood.Unsu
         let parent = s.bodies[bi_id].parent
         let (frame, moved): (ClosureFrame, Vec<MovedCapture>) = v_captures(s.b, s.bodies[bi_id])?
         let at: blood.Site = blood.Site.Expr { id: origin }
+        if s.bodies[bi_id].closed && !frame.captures.is_empty() {
+            fail reject(at, .BorrowAcrossSuspend, [.Word("a closed handler cannot retain outer locals")])
+        }
         if plain && frame.captures.len() != 0 { fail gap(at, blood.Feature.Closure) }
         if s.bodies[bi_id].isolated_boundary is Option.Some(iso_b) {
             for cap in frame.captures {

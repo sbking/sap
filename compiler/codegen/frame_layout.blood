@@ -2342,7 +2342,7 @@ priv fn fl_layout_run_with(
                                             formal_bad[ai] = true
                                         } else {
                                             let fpabi = param_abi(m, mut memo, fty, fconv)
-                                            if !(fpabi is ParamAbi.Scalar || fpabi is ParamAbi.Coerced) || ((fconv is ParamConvention.Read) && !reads_by_value_in(m, mut memo, fty)) {
+                                            if (fpabi is .RefPtr | .UnpackedSlice) || ((fconv is ParamConvention.Read) && !reads_by_value_in(m, mut memo, fty)) {
                                                 formal_bad[ai] = true
                                             }
                                         }
@@ -2368,7 +2368,7 @@ priv fn fl_layout_run_with(
                                         formal_bad[ai] = true
                                     } else {
                                         let fpabi = param_abi(m, mut memo, fty, fconv)
-                                        if !(fpabi is ParamAbi.Scalar || fpabi is ParamAbi.Coerced) || ((fconv is ParamConvention.Read) && !reads_by_value_in(m, mut memo, fty)) {
+                                        if (fpabi is .RefPtr | .UnpackedSlice) || ((fconv is ParamConvention.Read) && !reads_by_value_in(m, mut memo, fty)) {
                                             formal_bad[ai] = true
                                         }
                                     }
@@ -2394,7 +2394,7 @@ priv fn fl_layout_run_with(
                         BirCallArg.ByPlace { place, convention } => {
                             let su: u64 = place.root.to_u64()
                             let pabi = param_abi(m, mut memo, f.slots[su].ty, convention)
-                            let abi_ptr: bool = !(pabi is ParamAbi.Scalar || pabi is ParamAbi.Coerced)
+                            let abi_ptr: bool = pabi is .RefPtr | .UnpackedSlice
                             if !formal_bad[ai] && fl_forwards_external(f, external.view_of(), args[ai], f.slots[su].ty, convention) {
                                 // Re-entry must pass the original pointer, even on last use.
                                 fl_bit_set(mut site_live_s, k * sw, su)
@@ -2413,7 +2413,7 @@ priv fn fl_layout_run_with(
                                 Option.None => false,
                             }
                             let pabi = param_abi(m, mut memo, rty, convention)
-                            let abi_ptr: bool = !(pabi is ParamAbi.Scalar || pabi is ParamAbi.Coerced)
+                            let abi_ptr: bool = pabi is .RefPtr | .UnpackedSlice
                             let read_by_ref: bool = (convention is ParamConvention.Read) && !reads_by_value_in(m, mut memo, rty)
                             let read_noncopy: bool = !(convention is ParamConvention.Move) && !r_stat && (reg_needs_drop[ru] || reg_is_linear[ru] || inline_interior_mut_in(m, mut memo, rty))
                             if reg_taint[ru] == 2u8 {

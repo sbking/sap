@@ -173,10 +173,10 @@ priv struct SgMemberBase {
     priv gens: Vec<u64>
 }
 
-/// True when `a` and `b` agree on the four `FactsSig` fields read by `seed_sig_paths`
-/// (`compiler/own/types/materialize.blood:100-137`).
+/// Reuse a member's seed only when both the path facts read by
+/// `seed_sig_paths` and its suspension requirements are unchanged.
 priv fn sg_sig_seed_same(a: blood.FactsSig, b: blood.FactsSig) -> bool {
-    a.reads == b.reads && a.changes == b.changes && a.escapes == b.escapes && a.result_origins == b.result_origins
+    a.requires_scope == b.requires_scope && a.reads == b.reads && a.changes == b.changes && a.escapes == b.escapes && a.result_origins == b.result_origins
 }
 
 priv fn sg_base_matches(base: SgMemberBase, seed_members: [u64], seed_gen: [u64]) -> bool {
@@ -390,7 +390,8 @@ priv fn sg_solve_prepared_core(input: SccMemberInput, move g: blood.cfg.Cfg, cur
     sg_solve_with_sigs(input, move g, move slot_sigs, move self_sig, move group_sigs, known, prep.calls_group)?
 }
 
-/// A member's pipeline from fresh summary inputs to its summary, without running `solve_live`.
+/// A member's pipeline from fresh summary inputs to its summary. Only
+/// functions with suspension edges need loan liveness during this solve.
 priv fn sg_solve_with_sigs(input: SccMemberInput, move g: blood.cfg.Cfg, move slot_sigs: Vec<Option<blood.FactsSig>>, move self_sig: Option<blood.FactsSig>, move group_sigs: Vec<Option<blood.FactsSig>>, known: Vec<TypeOwn>, calls_group: bool) -> SgSolvedCore fails { blood.Unsupported } {
     let memo = type_memo_new()
     let domains = sg_solve_domains(input, mut g, slot_sigs, known, mut memo)?

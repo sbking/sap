@@ -139,14 +139,15 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
             fill_expr(mut c, id, std.meta.ExprNode.WithTimeout { duration_ty, timeout_ty, wait_fn, duration: dur, body: bd })
             id
         }
-        blood.SurfaceExprKind.Handle { effect, body, arms, ret } => {
+        blood.SurfaceExprKind.Handle { closed, effect, body, arms, ret } => {
             let n = arms.len()
             let has_ret = ret is .Some
             let id = reserve_expr(mut c)
             let handled = item_bound(mut c, effect)?
             // The effect's mode is known only at check time. Both binder types must be
             // reachable even when no clause explicitly names its continuation type.
-            let continuations: Option<std.meta.HandleTypes> = if std_binding(c, "effect.Resume") is .Some(one) && std_binding(c, "effect.MultiResume") is .Some(many) {
+            let (single, multiple) = if closed { ("effect.OwnedCont", "effect.OwnedMultiCont") } else { ("effect.Resume", "effect.MultiResume") }
+            let continuations: Option<std.meta.HandleTypes> = if std_binding(c, single) is .Some(one) && std_binding(c, multiple) is .Some(many) {
                 .Some(std.meta.HandleTypes { one: def_ref(mut c, one), many: def_ref(mut c, many) })
             } else { .None }
             let bd = expr(mut c, scope, body)?
@@ -163,7 +164,7 @@ pub fn control(mut c: Ctx, scope: Scope, e: blood.SurfaceExprId) -> std.meta.Exp
                 let (binders, inner) = control_handle_binders(mut c, scope, arm.binders)?
                 .Some(std.meta.HandleReturn { binder: binders[0].clone(), body: expr(mut c, inner, arm.body)? })
             } else { .None }
-            fill_expr(mut c, id, std.meta.ExprNode.Handle { effect: handled.target, type_args: handled.args, continuations, body: bd, arms: out, ret: handled_ret })
+            fill_expr(mut c, id, std.meta.ExprNode.Handle { closed, effect: handled.target, type_args: handled.args, continuations, body: bd, arms: out, ret: handled_ret })
             id
         }
         blood.SurfaceExprKind.List { items } => {

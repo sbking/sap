@@ -599,7 +599,7 @@ pub fn fn_allocas(mut out: str, fe: FnEmitter, m: BirModule, mut memo: EmitMemo,
                 fn_frame_charge(mut frame_bytes, mut frame_align, 16u64, 8u64, "param $p")?
                 out.push("  %pbuf_"); out.push_u64(p); out.push(" = alloca { i64, i64 }, align 8"); push_inst_end(mut out, fe)
             }
-            if own && abi.params[p] is ParamAbi.AggregateByMovePtr { .. } {
+            if !fe.cont_split && own && abi.params[p] is ParamAbi.AggregateByMovePtr { .. } {
                 // A moved aggregate is bound to the caller's own place: no entry cell and no copy, so
                 // a write or a volatile wipe through this slot reaches the caller's bytes.
                 slots[idu] = SlotStorage.Ptr { name: static_arg_name(p) }
@@ -849,6 +849,9 @@ pub fn fn_bind_params(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMe
             }
             .SsaView | .Dead => ()
             SlotStorage.Ptr { name } => match abi.params[i] {
+                // A split entry can outlive its caller. Transfer the bytes
+                // once on initial entry, before the first suspension.
+                .AggregateByMovePtr { size, align } if fe.cont_split => push_memcpy(mut out, fe, name, sa.align, static_arg_name(i), align, size)
                 .RefPtr { via: .ThinView, .. } if fe.cont_split => push_ir_store(mut out, fe, "ptr", static_arg_name(i), name, ptr_bytes(memo.ptr))
                 .UnpackedSlice if fe.cont_split => {
                     inst_push(mut out, fe, "  %slice_ptr_$i = insertvalue { ptr, i64 } poison, ptr %arg_${i}_ptr, 0")

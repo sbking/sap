@@ -827,9 +827,9 @@ priv fn emit_retype_graph_in(mut g: blood.cfg.Cfg, map: Vec<blood.TyId>) {
                         for arg in mut target.effect.effect_args { arg = emit_ty_at(map, arg) }
                         blood.cfg.Op.EffectPerform { dst, target, args, conventions }
                     }
-                    .PromptPush { dst, effect, handler, multi, tail } => {
+                    .PromptPush { dst, effect, handler, multi, tail, closed } => {
                         for arg in mut effect.effect_args { arg = emit_ty_at(map, arg) }
-                        blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail }
+                        blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail, closed }
                     }
                     blood.cfg.Op.Call { dst, callee, args, type_args, evidence, conventions } => {
                         for type_arg in mut type_args { type_arg = emit_ty_at(map, type_arg) }

@@ -7,7 +7,9 @@
 /// the bare names `resume` and `abort` mean `std.effect.resume` and `std.effect.abort` unless a
 /// local or a definition in scope already takes the name.
 ///
-/// The checker lowers calls to the one-shot operations directly to continuation instructions.
+/// `handle closed` binds an owned continuation instead. Call `std.effect.resume` or
+/// `std.effect.abort` on it even after the handler returns, on the same fiber.
+/// The checker lowers these calls directly to continuation instructions.
 /// The function bodies only supply type-correct definitions for bootstrapping.
 namespace std;
 
@@ -19,11 +21,25 @@ pub linear struct std.effect.Resume<T, R> {
     priv handle: u64
 }
 
-/// A multi-shot continuation, the clause binder of a `multishot effect` operation: like `Resume`,
-/// but meant to run the captured rest more than once. Nothing makes one yet; its resume and abort
-/// calls arrive with the continuation runtime.
+/// A scoped multi-shot continuation. `resume(mut k, value)` runs a copy of the
+/// suspended computation. Consume the last shot with `resume(move k, value)` or
+/// `abort(move k)` before the clause exits.
 @prelude
 pub linear struct std.effect.MultiResume<T, R> {
+    priv handle: u64
+}
+
+/// A one-shot continuation from `handle closed`. It may be returned or stored in
+/// a linear container. Resume it once by move or abort it to run its cleanups.
+@prelude
+pub linear struct std.effect.OwnedCont<T, R> {
+    priv handle: u64
+}
+
+/// A multi-shot continuation from `handle closed`. Each `resume(mut k, value)`
+/// leaves the original snapshot intact. Consume it by move to resume or abort.
+@prelude
+pub linear struct std.effect.OwnedMultiCont<T, R> {
     priv handle: u64
 }
 

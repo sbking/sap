@@ -124,8 +124,9 @@ pub enum Op {
     /// Installs a prompt for `effect` around the `handle` body the next op calls: `handler` (a
     /// `(u64) -> R` closure) is what a resumed continuation hands its next event to. `dst` is the
     /// prompt's token. `multi` marks a `multishot effect`; `tail` a handler whose every clause ends
-    /// in a tail `resume(move k, ..)`.
-    PromptPush { dst: TempId, effect: blood.SlotPath, handler: Arg, multi: bool, tail: bool }
+    /// in a tail `resume(move k, ..)`. A `closed` prompt instead owns its
+    /// suspended frames and must pass the detachment proof before lifting.
+    PromptPush { dst: TempId, effect: blood.SlotPath, handler: Arg, multi: bool, tail: bool, closed: bool = false }
     /// Unlinks prompt `prompt`. `dst` is the token of its first event: the body returning `value`,
     /// or an operation it performed. `value` is None where the body failed instead.
     PromptPop { dst: TempId, prompt: TempId, value: Option<TempId> = Option<TempId>.None }
@@ -134,7 +135,7 @@ pub enum Op {
     HandlerEvent { dst: TempId, event: TempId, part: EventPart }
     /// `resume(k, value)`: runs the continuation `k` captured with `value` as its operation's
     /// result, under the same handler, and `dst` is the handler's result. `multi` when `k` is a
-    /// `std.effect.MultiResume`; `by_move` when `k` is consumed (`move k`) rather than cloned (`mut k`).
+    /// `std.effect.MultiResume` or `std.effect.OwnedMultiCont`; `by_move` when `k` is consumed (`move k`) rather than cloned (`mut k`).
     ContResume { dst: TempId, k: Arg, value: Arg, multi: bool, by_move: bool }
     /// `abort(move k)`: drops continuation `k`, running its frames' unwinds innermost first. `dst` is unit.
     ContAbort { dst: TempId, k: Arg }
@@ -153,7 +154,7 @@ pub enum EventPart {
     Value
     /// Argument `index` of operation `op`.
     Arg { op: u32, index: u32 }
-    /// The continuation of operation `op` (`std.effect.Resume` or `std.effect.MultiResume`).
+    /// The scoped or owned continuation of operation `op`.
     Cont { op: u32 }
 }
 
@@ -650,7 +651,7 @@ pub fn Cfg.compute_hash(g: Cfg) -> blood.Hash {
     // the zero encoding at the end of that prefix so the body never moves.
     if g.header.hash == blood.zero_hash() {
         bind.Pack.pack(g, mut bytes)
-        return blood.digest("b2.cfg.v9", bytes.view_of())
+        return blood.digest("b2.cfg.v10", bytes.view_of())
     }
     bind.Pack.pack(g.header.hash, mut bytes)
     let width = bytes.len()
@@ -660,5 +661,5 @@ pub fn Cfg.compute_hash(g: Cfg) -> blood.Hash {
     bind.Pack.pack(blood.zero_hash(), mut zero)
     let skip = width - zero.len()
     for i in 0..zero.len() { bytes[skip + i] = zero[i] }
-    blood.digest("b2.cfg.v9", bytes.slice(skip, bytes.len()))
+    blood.digest("b2.cfg.v10", bytes.slice(skip, bytes.len()))
 }

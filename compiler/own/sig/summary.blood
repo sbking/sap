@@ -964,9 +964,63 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
     let control_effects = sg_control_effects(env, g.types, g.header.needs, .Open)
     // A handler decides what each perform returns.
     if control_effects.len() != 0 { deterministic = false }
-    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects }
+    let requires_scope = sg_requires_scope(g, env, domains, mode, flow, oracle)
+    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects, requires_scope }
     out.hash = sig_hash(out)
     out
+}
+
+/// A frame can be detached only when every live value is independent of
+/// its caller. This is stronger than the ordinary suspension rule, which
+/// also permits external loans while their lender stays on the stack.
+priv fn sg_scoped_value(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, ty: blood.TyId) -> bool {
+    if sg_ty_may_borrow(g, env, d, ty) { return true }
+    let own = d.type_own[blood.Ordinal.index(ty)]
+    own.has_closure || own.continuation.is_some() || own.is_scope_frame
+}
+
+priv fn sg_requires_scope(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mode: ModeResult, flow: FlowResult, oracle: CalleeOracle) -> bool {
+    if !g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return false }
+    let live = solve_live(g, d, mode, flow, oracle)
+    let nl = g.locals.rows.len()
+    for bid in mode.rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        let block = g.blocks.rows[bi]
+        if !(block.term is .Fallible { abort: .Some }) { continue }
+        if block.ops.is_empty() || !g.header.fails.is_empty() { return true }
+        let id = block.ops[block.ops.len() - 1]
+        let oi = blood.Ordinal.index(id)
+        match g.op_view(id) {
+            .Call { callee, args } => {
+                // Dynamic and borrowed callbacks cannot prove a closed
+                // environment. Named calls propagate the proof by summary.
+                if callee is .Op || (callee is .Local { local } && (local < g.header.param_count || sg_local_is_fn(g, local))) { return true }
+                let si = oracle_sig_idx(oracle, oi)
+                if si == std.u32.MAX || oracle.summaries[si.to_u64()].requires_scope { return true }
+                if oi < oracle.call_captures.len() && !oracle.call_captures[oi].is_empty() { return true }
+                for ai in 0..args.len() {
+                    let ty = sg_arg_ty(g, args[ai])
+                    let binder = check_arg_binder(g, oracle, id, ai, args.len())
+                    if binder is .Mut || (binder is .View && !flow_by_value(g, d, ty)) || sg_scoped_value(g, env, d, ty) { return true }
+                }
+            }
+            .EffectPerform => ()
+            _ => return true
+        }
+        if suspension_loan(live, flow.loans, oi, .Closed).is_some() { return true }
+        let base = bi * mode.live_val.word_stride.to_u64()
+        for li in 0..nl {
+            if !own_bit(mode.live_val.exit_words, base, li) { continue }
+            let local = g.locals.rows[li]
+            if li < g.header.param_count.to_u64() && (local.binder is .Mut || (local.binder is .View && !flow_by_value(g, d, local.ty))) { return true }
+            if sg_scoped_value(g, env, d, local.ty) { return true }
+        }
+        for ti in 0..g.temps.rows.len() {
+            if ti != d.op_def_temp[oi].to_u64() && own_bit(mode.live_val.exit_words, base, nl + ti)
+                && sg_scoped_value(g, env, d, g.temps.rows[ti]) { return true }
+        }
+    }
+    false
 }
 
 /// Distinct applications in row order, with type parameters interpreted in the caller's scope.

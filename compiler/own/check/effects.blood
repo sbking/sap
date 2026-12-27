@@ -6,24 +6,33 @@ priv fn moves_with_frame(source: LoanSource) -> bool {
     source is .FrameLocal | .MoveParamStorage
 }
 
+@derive(Copy)
+priv enum SuspensionBoundary { Scoped, Closed }
+
+/// A loan born on return or dead before the call does not cross it. A
+/// scoped prompt can still reach its caller, a closed prompt cannot.
+priv fn suspension_loan(live: LiveResult, loans: LoanTable, oi: u64, boundary: SuspensionBoundary) -> Option<u64> {
+    let stride = live.loan_stride.to_u64()
+    let base = check_live_row_base(live.before_op_active, oi, stride) ?? return .None
+    if check_live_row_base(live.after_op_active, oi, stride).is_none() { return .None }
+    for li in 0..loans.metas.len() {
+        if !own_bit(live.before_op_active, base, li) || !own_bit(live.after_op_active, base, li) { continue }
+        let source = loans.metas[li].source
+        if moves_with_frame(source) || (boundary is .Closed && !(source is .Static)) { return .Some(li) }
+    }
+    .None
+}
+
 priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, mut out: CheckResult) {
     let oi = blood.Ordinal.index(id)
-    let stride = ctx.live.loan_stride.to_u64()
     let loans = ctx.flow.loans
-    // A loan born on normal return or dead before the call never crosses it.
-    if check_live_row_base(ctx.live.before_op_active, oi, stride) is .Some(base)
-        && check_live_row_base(ctx.live.after_op_active, oi, stride).is_some() {
-        for li in 0..loans.metas.len() {
-            if own_bit(ctx.live.before_op_active, base, li) && own_bit(ctx.live.after_op_active, base, li)
-                && moves_with_frame(loans.metas[li].source) {
-                let lender = check_loan_lender(ctx.domains, loans, li)
-                let why = Why.Loan {
-                    local: lender, lender: .None, view_holder: .None, borrow_op: .Some(loans.metas[li].site),
-                }
-                out.diags.push(CheckDiag { code: .BorrowAcrossSuspend, site: ctx.g.op_site(id), why })
-                return
-            }
+    if suspension_loan(ctx.live, loans, oi, .Scoped) is .Some(li) {
+        let lender = check_loan_lender(ctx.domains, loans, li)
+        let why = Why.Loan {
+            local: lender, lender: .None, view_holder: .None, borrow_op: .Some(loans.metas[li].site),
         }
+        out.diags.push(CheckDiag { code: .BorrowAcrossSuspend, site: ctx.g.op_site(id), why })
+        return
     }
     // Even a last use can lend a stack address to the suspended callee.
     match ctx.g.ops.rows[oi] {
@@ -154,9 +163,40 @@ priv fn continuation_allowed(ctx: CheckBodyCtx, defs: Vec<Option<blood.cfg.OpId>
     }
 }
 
-/// Reject every user of a handle outside the event-to-binder-to-eliminator
+/// An owned continuation is an opaque linear value, even inside std. Whole
+/// handles move freely, but only the dispatcher may construct one and no
+/// projection may reach its token, even through a containing aggregate.
+priv fn check_owned_handles(ctx: CheckBodyCtx, mut out: CheckResult) {
+    for bid in ctx.mode.rpo.order {
+        for id in ctx.g.blocks.rows[blood.Ordinal.index(bid)].ops {
+            let oi = blood.Ordinal.index(id)
+            if ctx.g.op_view(id) is .Make { dst } && ctx.domains.type_own[blood.Ordinal.index(ctx.g.temp_ty(dst))].owned_continuation {
+                check_note(ctx.g, mut out, id, .ContinuationEscapes, .None, ctx.domains)
+            }
+            for i in ctx.domains.op_touch_off[oi].to_u64()..ctx.domains.op_touch_off[oi + 1].to_u64() {
+                let p = match ctx.domains.op_touches[i].operand {
+                    .Site { site } => ctx.g.use_site(site).place
+                    .Place { place } => place
+                    _ => continue
+                }
+                let up = ctx.g.place_view(p).up
+                while up is .Some(parent) {
+                    let place = ctx.g.place_view(parent)
+                    if ctx.domains.type_own[blood.Ordinal.index(place.ty)].owned_continuation {
+                        check_note(ctx.g, mut out, id, .ContinuationEscapes, .None, ctx.domains)
+                        break
+                    }
+                    up = place.up
+                }
+            }
+        }
+    }
+}
+
+/// Reject every user of a scoped handle outside the event-to-binder-to-eliminator
 /// chain, including calls regardless of how a generic formal is instantiated.
 priv fn check_continuations(ctx: CheckBodyCtx, mut out: CheckResult) {
+    if ctx.domains.type_own.any({ own => own.owned_continuation }) { check_owned_handles(ctx, mut out) }
     if !ctx.domains.type_own.any({ own => own.continuation.is_some() }) { return }
     let defs = own_temp_defs(ctx.g, .Unique)
     let w = ctx.mode.live_val.word_stride.to_u64()
@@ -373,7 +413,7 @@ priv fn check_multishot(ctx: CheckBodyCtx, bid: blood.cfg.BlockId, dst: u32, tak
 /// cross a branch on each edge, including the pre-suspension temporaries on
 /// unwind. A result born only on success cannot discharge an older obligation.
 priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cur: StateCursor, mut out: CheckResult) {
-    let has_k = ctx.domains.type_own.any({ own => own.continuation.is_some() })
+    let has_k = ctx.domains.type_own.any({ own => own.continuation.is_some() || own.owned_continuation })
     if !has_k && !ctx.g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return }
     let live = ctx.mode.live_val
     let w = live.word_stride.to_u64()
@@ -386,7 +426,7 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cu
         let blk = ctx.g.blocks.rows[bi]
         let suspend = blk.term is .Fallible { abort: .Some }
         if !suspend && (!has_k || ctx.mode.rpo.succs[bi].len() < 2) { continue }
-        let dst = if suspend && blk.ops.len() > 0 {
+        let dst = if blk.term is .Fallible && blk.ops.len() > 0 {
             ctx.domains.op_def_temp[blood.Ordinal.index(blk.ops[blk.ops.len() - 1])]
         } else { std.u32.MAX }
         if suspend && multishot_site(ctx, blk) {
@@ -402,7 +442,7 @@ priv fn check_effect_edges(ctx: CheckBodyCtx, in_place_borrow: Vec<bool>, mut cu
         for ti in 0..ctx.g.temps.rows.len() {
             if !own_bit(live.exit_words, bi * w, nl + ti) { continue }
             let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.temps.rows[ti])]
-            let obligation = ctx.mode.temp_mode[ti] == .Own && ty.linear && (suspend || ty.continuation.is_some())
+            let obligation = ctx.mode.temp_mode[ti] == .Own && ty.linear && (suspend || ty.continuation.is_some() || ty.owned_continuation)
             if !obligation && ti != dst.to_u64() { continue }
             for succ in ctx.mode.rpo.succs[bi] {
                 let si = blood.Ordinal.index(succ)
@@ -439,9 +479,28 @@ priv fn handler_check_order(g: blood.cfg.Cfg) -> Vec<u64> {
     order
 }
 
+/// A detached prompt cannot rely on state from its creator. The oracle's
+/// body summary includes every suspending callee, including imported ones.
+priv fn closed_prompt(ctx: CheckBodyCtx, id: blood.cfg.OpId, effect: blood.SlotPath) -> bool {
+    let handled = blood.effect_identity(ctx.env, ctx.g.types, effect, .Open) ?? return false
+    for frame in ctx.flow.loans.prompts {
+        if frame.push != id { continue }
+        if !frame.body.is_empty() || !frame.state.is_empty() || frame.handler.is_none() { return false }
+        let si = oracle_sig_idx(ctx.oracle, blood.Ordinal.index(frame.call))
+        if si == std.u32.MAX { return false }
+        let root = ctx.oracle.summaries[si.to_u64()]
+        return !root.requires_scope && !root.control_effects.any({ e => e != handled })
+    }
+    false
+}
+
 /// Handler state is exclusively borrowed for the entire dynamic extent
 /// of handle, including the body's execution before its first perform.
 priv fn check_prompt(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, mut out: CheckResult) {
+    if ctx.g.op_view(id) is .PromptPush { closed: true, effect, tail } {
+        if tail || !closed_prompt(ctx, id, effect) { check_note(ctx.g, mut out, id, .BorrowAcrossSuspend, .None, ctx.domains) }
+        return
+    }
     for frame in ctx.flow.loans.prompts {
         if frame.push != id { continue }
         for site in frame.state {

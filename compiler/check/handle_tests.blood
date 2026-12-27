@@ -112,6 +112,8 @@ pub linear struct std.effect.Resume<T, R> {
 pub linear struct std.effect.MultiResume<T, R> {
     priv handle: u64
 }
+pub linear struct std.effect.OwnedCont<T, R> { priv handle: u64 }
+pub linear struct std.effect.OwnedMultiCont<T, R> { priv handle: u64 }
 pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -> R {
     std.effect.resume(move k, move value)
 }
@@ -559,4 +561,51 @@ test "applied control effects enforce their bounds on both sides of a prompt" {
     let decl = "namespace t;\ntrait Allowed { fn allowed(x: Self) -> bool }\neffect Read<T: Allowed> { fn read() -> T }\n"
     assert ht_refusal("${decl}fn f() { let _ = Read<u64>.read() }") is .Some(.TraitImpl)
     assert ht_std_refusal("${decl}fn f() -> u64 { handle { 0u64 } with Read<u64> { read() => 1u64 } }") is .Some(.TraitImpl)
+}
+
+test "closed body copies scalar inputs and cannot use the tail fast path" {
+    let g = ht_source("${HT_ASK}fn run(n: u64) -> u64 { handle closed { Ask.ask() + n } with Ask { ask(k) => resume(move k, 7) } }")?.cfg
+    assert g.ops.rows.any({ op => op is .PromptPush { closed: true, tail: false } })
+    assert !g.ops.rows.any({ op => op is .Closure { captures } && !captures.is_empty() })
+}
+
+test "closed body rejects outer views and mutations" {
+    for (input, use) in [("s: str", "let _ = s"), ("mut s: u64", "s += 1")] {
+        let src = "${HT_ASK}fn run($input) -> u64 { handle closed { $use; Ask.ask() } with Ask { ask(k) => resume(move k, 1) } }"
+        assert ht_std_refusal(src) is .Some(.BorrowAcrossSuspend)
+    }
+}
+
+test "closed dispatcher cannot capture a scalar or return through a captured local" {
+    for arm in ["ask(k) => resume(move k, n)", "ask(k) => resume(move k, 1), return(x) => x + n"] {
+        assert ht_std_refusal("${HT_ASK}fn run(n: u64) -> u64 { handle closed { Ask.ask() } with Ask { $arm } }") is .Some(.BorrowAcrossSuspend)
+    }
+}
+
+test "closed handler rejects another control effect and borrowed operation arguments" {
+    assert ht_std_refusal("${HT_ASK}effect Other { fn get() -> u64 }\nfn run() -> u64 needs { Other } { handle closed { Other.get() } with Ask { ask(k) => resume(move k, 1) } }") is .Some(.UnsupportedType)
+    for ty in ["[u64]", "view u64", "str"] {
+        assert ht_std_refusal("namespace ht\neffect Read { fn get(value: $ty) -> u64 }\nfn run() -> u64 { handle closed { 1u64 } with Read { get(x, k) => resume(move k, 1) } }") is .Some(.UnsupportedType)
+    }
+}
+
+test "closed clauses cannot suspend even under another prompt for the same effect" {
+    let src = "${HT_ASK}fn run() -> u64 needs { Ask } { handle closed { Ask.ask() } with Ask { ask(k) => { abort(move k); Ask.ask() } } }"
+    assert ht_std_refusal(src) is .Some(.UnsupportedType)
+}
+
+test "owned continuation operations work outside any handler and reject a borrowed one-shot resume" {
+    let g = ht_source("namespace ht\nfn run(move k: std.effect.OwnedMultiCont<u64, u64>) -> u64 { let n = std.effect.resume(mut k, 1); std.effect.resume(move k, n) }")?.cfg
+    assert ht_counts(g).multi_resumes == 2
+    assert ht_abort_edge(g).is_none()
+    assert ht_std_refusal("namespace ht\nfn run(move k: std.effect.OwnedCont<u64, u64>) -> u64 { std.effect.resume(mut k, 1) }") is .Some(.ConventionMismatch)
+}
+
+test "closed handlers reject escaping failures and a scoped token in an owned slot" {
+    let row = "${HT_ASK}struct Oops {}\nfn raise() -> u64 fails { Oops } { fail Oops {} }\n"
+    for expr in ["handle closed { raise()? } with Ask { ask(k) => resume(move k, 1) }", "handle closed { Ask.ask() } with Ask { ask(k) => { abort(move k); raise()? } }"] {
+        assert ht_std_refusal("${row}fn run() -> u64 fails { Oops } { $expr }") is .Some(.UndeclaredFailure)
+    }
+    let bad = "${HT_ASK}fn run(move k: std.effect.Resume<u64, u64>) -> std.effect.OwnedCont<u64, u64> { move k }"
+    assert ht_std_refusal(bad) is .Some(.TypeMismatch)
 }

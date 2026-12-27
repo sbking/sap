@@ -304,7 +304,7 @@ pub enum SurfaceExprKind {
     /// `handle { body } with Effect { op(a, k) => .., return(x) => .. }`: `effect` is the handled
     /// effect's written path (a type-arena id), `arms` the operation clauses in written order and
     /// `ret` the optional `return(x) => ..` clause.
-    Handle { body: SurfaceExprId, effect: SurfaceTyId, arms: Vec<SurfaceHandleArm>, ret: Option<SurfaceHandleArm> }
+    Handle { closed: bool, body: SurfaceExprId, effect: SurfaceTyId, arms: Vec<SurfaceHandleArm>, ret: Option<SurfaceHandleArm> }
 }
 /// One clause of a `handle`: `op(a, b, k) => body` names the operation and binds its parameters
 /// then the continuation; `return(x) => body` binds the body's value. `name_span` is the

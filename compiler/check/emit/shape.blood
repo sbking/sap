@@ -224,10 +224,10 @@ pub fn CfgBuilder.perform(mut b: CfgBuilder, ty: blood.TyId, move target: blood.
 
 /// Installs a prompt for control effect `effect` around the `handle` body the next op calls:
 /// `handler`, the handler closure, answers each event the prompt hands it. `dst` is the token.
-pub fn CfgBuilder.prompt_push(mut b: CfgBuilder, ty: blood.TyId, move effect: blood.SlotPath, handler: blood.cfg.Arg, multi: bool, tail: bool) -> blood.cfg.TempId fails { blood.Unsupported } {
+pub fn CfgBuilder.prompt_push(mut b: CfgBuilder, ty: blood.TyId, move effect: blood.SlotPath, handler: blood.cfg.Arg, multi: bool, tail: bool, closed: bool) -> blood.cfg.TempId fails { blood.Unsupported } {
     let sites: Vec<blood.cfg.UseId> = if handler is blood.cfg.Arg.Site { site } { [site] } else { [] }
     let dst = b.temp(ty)
-    let _ = b.activate(blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail }, sites)?
+    let _ = b.activate(blood.cfg.Op.PromptPush { dst, effect, handler, multi, tail, closed }, sites)?
     dst
 }
 

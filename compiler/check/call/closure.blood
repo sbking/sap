@@ -394,9 +394,12 @@ priv fn call_closure_run_ambient(env: Env, mut s: State, r: Request, ret: blood.
     call_closure_run_in(env, mut s, r, ret, unit_default, first, params, callable, mode, snapshot, ambient, false)?
 }
 
-/// `handled` marks a `handle` body (`handle_body`): a failure leaving it waits on the fallible
-/// handle-body lowering, so it is that gap rather than an undeclared failure.
-priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId, unit_default: Option<blood.UVarId>, first: u64, params: Vec<u32>, callable: blood.TyId, mode: InlineMode, snapshot: bool, ambient: BodyAmbient, want_fwd: bool, handled: bool = false) -> u32 fails { blood.Rejected, blood.Unsupported } {
+@derive(Copy)
+priv enum ClosureBoundary { Callback, Scoped, Closed }
+
+/// A scoped handler awaits fallible body lowering. A detached computation
+/// must catch every failure before returning to its dispatcher.
+priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId, unit_default: Option<blood.UVarId>, first: u64, params: Vec<u32>, callable: blood.TyId, mode: InlineMode, snapshot: bool, ambient: BodyAmbient, want_fwd: bool, boundary: ClosureBoundary = .Callback) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let inline = mode is .Once | .Loop
     let is_loop = mode is .Loop
     let kind = if inline { BodyKind.Inline { stubs: [], rerun: is_loop } } else { BodyKind.Lifted }
@@ -405,6 +408,7 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let pre_slots: Option<PendingGap> = if allow_slots && !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
     let id = v_open_body(mut s, ret, first, params, callable, kind, ambient, r.expr)?
     s.bodies[id.to_u64()].snapshot_bits = snapshot
+    s.bodies[id.to_u64()].closed = boundary is .Closed
     let explicit = s.b.g.types.nodes[blood.Ordinal.index(callable)] is .Closure { needs } && !needs.is_empty()
     if explicit && s.b.g.types.nodes[blood.Ordinal.index(callable)] is .Closure { needs } {
         // The helper supplies exactly these prompts. Its caller still supplies
@@ -444,8 +448,11 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let slots: Vec<CallbackFailSlot> = []
     if !inline {
         let frame = s.tries.pop() ?? fail missing(site(r.expr), blood.Construct.Malformed)
-        if !handled && !explicit && callback_body_suspends(env, s, id, s.b)? { fail callback_control_refusal(site(r.expr)) }
-        if handled && frame.raised.len() != 0 { fail gap(site(r.expr), blood.Feature.Effects) }
+        if boundary is .Callback && !explicit && callback_body_suspends(env, s, id, s.b)? { fail callback_control_refusal(site(r.expr)) }
+        if !frame.raised.is_empty() {
+            if boundary is .Closed { fail reject(site(r.expr), .UndeclaredFailure, []) }
+            if boundary is .Scoped { fail gap(site(r.expr), blood.Feature.Effects) }
+        }
         if frame.raised.len() != 0 {
             let (concrete, opaque) = callback_collect_concrete(env, frame.raised, site(r.expr))?
             has_opaque = opaque

@@ -1,5 +1,6 @@
 /// `handle { body } with E { clauses }`: a control effect's handler. The body runs outlined as a
-/// lifted closure of no parameters under a prompt for `E`, with `E` discharged from its `needs`.
+/// lifted closure under a prompt for `E`, with `E` discharged from its `needs`. A closed body
+/// takes its inputs by value so neither the body nor the dispatcher needs a captured environment.
 /// The clauses run as one handler closure, `(u64) -> R`, in the outer effect environment, so a
 /// clause that performs `E` reaches an outer handler: each event the prompt hands it is the body's
 /// value (tag 0, for `return(x)`) or operation `op` it performed (tag `1 + op`), with that
@@ -53,7 +54,7 @@ priv fn check_effect_args(env: Env, mut s: State, sig: blood.Sig, path: blood.Sl
     }
 }
 
-pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, written: Vec<std.meta.Ty>, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
+pub fn handle_expr(env: Env, mut s: State, r: Request, closed: bool, effect: std.meta.Def, written: Vec<std.meta.Ty>, continuations: Option<std.meta.HandleTypes>, body: std.meta.Expr, arms: Vec<std.meta.HandleArm>, ret: Option<std.meta.HandleReturn>) -> u32 fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     let t = target(env, effect, at)?
     let name = sig_name(env, t.path)
@@ -102,7 +103,7 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, wri
     if ret is .Some(rc) { handle_exits(env, rc.body, .None)? }
     for ai in 0..arms.len() {
         let arm = arms[ai]
-        let k: Option<str> = if shorthand[ai] { .None } else { .Some(arm.binders[arm.binders.len() - 1].clone()) }
+        let k: Option<str> = if closed || shorthand[ai] { .None } else { .Some(arm.binders[arm.binders.len() - 1].clone()) }
         handle_exits(env, arm.body, k)?
     }
     let multi = mode is blood.ServiceMode.MultiShot
@@ -110,37 +111,71 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, wri
         fail reject(at, blood.Code.LinearNotConsumed, [blood.DiagArg.Word { text: "no clause of this `handle` resumes or aborts its continuation: end each clause with `resume(move k, v)` or `abort(move k)`" }])
     }
     let cont = target_path_only(env, if multi { many } else { one }, at)?
-    let want = if multi { "std.effect.MultiResume" } else { "std.effect.Resume" }
+    let want = if closed {
+        if multi { "std.effect.OwnedMultiCont" } else { "std.effect.OwnedCont" }
+    } else if multi { "std.effect.MultiResume" } else { "std.effect.Resume" }
     if !vouched_std_row(env, cont, want, false, false) { fail gap(at, blood.Feature.Effects) }
     let u64_ty = ty(mut s, blood.TyNode.Int { signed: false, bits: 64 }, at)?
     // What the frame may still perform once `E` is handled here: the body suspends for an outer
     // handler only through an effect other than `E`, a clause through any of them.
     let ambient = handle_ambient(env, s, r, at)?
     let residual = for e in ambient { if !same_path(env, e, t.path, at)? { break true } } else { false }
+    if closed && residual {
+        fail reject(at, .UnsupportedType, [.Word("a closed body cannot forward another control effect")])
+    }
+    if closed {
+        let sub = args_subst(t.path.effect_args)
+        for op in ops {
+            for p in op.params {
+                let pt = import_inst(env, mut s, t.sig.types, t.path, p.ty, sub, at)?
+                if p.binder is .Mut || !call_type_ok(env, mut s, pt, .NoReferences, at)?
+                    || (p.binder is .View && !call_type_ok(env, mut s, pt, .PlainBits, at)?) {
+                    fail reject(at, .UnsupportedType, [.Word("a closed operation must take owned values or plain copies")])
+                }
+            }
+            let result = import_inst(env, mut s, t.sig.types, t.path, op.ret, sub, at)?
+            if !call_type_ok(env, mut s, result, .NoReferences, at)? {
+                fail reject(at, .UnsupportedType, [.Word("a closed operation must resume with an owned value")])
+            }
+        }
+    }
     let expected = Mode.closed(mut s, r.ctx.elab)?
-    let (body_l, a_ty) = handle_body(env, mut s, r, t.path, body, if ret is Option.None { expected } else { Option.None })?
-    let (handler_l, r_ty, clause_suspends) = handle_handler(env, mut s, r, t, arms, arm_of, ret, a_ty, expected, cont, residual, u64_ty)?
+    let (body_l, a_ty, inputs) = handle_body(env, mut s, r, closed, t.path, body, if ret is Option.None { expected } else { Option.None })?
+    let (handler_l, r_ty, clause_suspends) = handle_handler(env, mut s, r, t, arms, arm_of, ret, a_ty, expected, cont, residual, closed, u64_ty)?
     // A tail handler runs its clause on the performer's stack, which cannot be captured: a clause
     // that may itself suspend for an outer handler has to run on a captured continuation.
-    let tail = !clause_suspends && handle_is_tail(env, arms, shorthand)?
+    let tail = !closed && !clause_suspends && handle_is_tail(env, arms, shorthand)?
     if s.b.is_dead() { return v_dead(mut s, r_ty, r.expr) }
     // The prompt, the body under it, and its first event handed to the handler.
     let h_ty = s.b.g.locals.rows[handler_l.to_u64()].ty
     let hn = v_local_use(mut s, handler_l, [], h_ty, r.expr)
     let m = v_mark(s)
     let .Some(pending) = v_operands(env, mut s, [v_carg_at(m, hn, blood.Binder.View)], VForming.Read, m)? else { return v_dead(mut s, r_ty, r.expr) }
+    let args: Vec<CArg> = []
+    for (local, copy) in inputs {
+        let t = local_row(s, local).ty
+        if copy {
+            let value = v_local_use(mut s, local, [], t, body)
+            args.push(v_carg(s, value, .Move))
+        } else { args.push(handle_move(mut s, local, t, body)) }
+    }
+    // Stage every input before installing the prompt. The immediately
+    // following call identifies its root to ownership and lowering.
+    for arg in args {
+        if v_value(env, mut s, arg.value)?.is_none() { return v_dead(mut s, r_ty, r.expr) }
+    }
     let held = v_pass(mut s, pending)
     if held.len() != 1 { fail missing(at, blood.Construct.Malformed) }
     v_at(mut s, r.expr.id.to_u32())
-    let prompt = s.b.prompt_push(u64_ty, t.path.clone(), held[0], multi, tail)?
-    let bn = v_call(env, mut s, blood.Callee.Local { local: body_l }, [], [], [], [], a_ty, r.expr)?
+    let prompt = s.b.prompt_push(u64_ty, t.path.clone(), held[0], multi, tail, closed)?
+    let bn = v_call(env, mut s, .Local { local: body_l }, args, [], [], [], a_ty, r.expr)?
     if residual && !s.b.is_dead() { s.b.suspend_popping(Option.Some((prompt, u64_ty)))? }
     let .Some(bt) = v_value(env, mut s, bn)? else { return v_dead(mut s, r_ty, r.expr) }
     v_at(mut s, r.expr.id.to_u32())
     let ev = s.b.prompt_pop(u64_ty, prompt, Option.Some(bt))?
     let evn = v_temp(mut s, ev, u64_ty, r.expr)
     let out = v_call(env, mut s, blood.Callee.Local { local: handler_l }, [v_carg(s, evn, blood.Binder.View)], [], [], [], r_ty, r.expr)?
-    if ambient.len() != 0 && !s.b.is_dead() { s.b.suspend()? }
+    if !closed && ambient.len() != 0 && !s.b.is_dead() { s.b.suspend()? }
     out
 }
 
@@ -165,9 +200,9 @@ pub fn handle_is_control(env: Env, path: blood.SlotPath, at: blood.Site) -> bool
     nominal_sig_view(env, path, at)?.node is blood.SigNode.Service { mode, .. } && mode.is_control()
 }
 
-/// The handled body as a lifted closure of no parameters, its own `needs` the frame's plus `E`
+/// The handled body as a lifted closure, its own `needs` the frame's plus `E`
 /// (performs of `E` inside it reach this `handle`'s prompt), in a fresh local; and its type `A`.
-priv fn handle_body(env: Env, mut s: State, r: Request, effect: blood.SlotPath, body: std.meta.Expr, want: Option<blood.TyId>) -> (u32, blood.TyId) fails { blood.Rejected, blood.Unsupported } {
+priv fn handle_body(env: Env, mut s: State, r: Request, closed: bool, effect: blood.SlotPath, body: std.meta.Expr, want: Option<blood.TyId>) -> (u32, blood.TyId, Vec<(u32, bool)>) fails { blood.Rejected, blood.Unsupported } {
     let at = site(body)
     let a_ty = match want {
         Option.Some(t) => t
@@ -179,17 +214,51 @@ priv fn handle_body(env: Env, mut s: State, r: Request, effect: blood.SlotPath, 
     inner.in_region = false
     let id = s.bodies.len()
     let first = s.b.g.locals.rows.len()
-    let closure = call_closure_run_in(env, mut s, inner, a_ty, Option.None, first, [], callable, InlineMode.None, false, BodyAmbient.Scoped, false, true)?
+    let closure = call_closure_run_in(env, mut s, inner, a_ty, Option.None, first, [], callable, InlineMode.None, false, BodyAmbient.Scoped, false, if closed { .Closed } else { .Scoped })?
     if id < s.bodies.len() {
         let parked = v_take_parked(mut s.bodies[id].b) ?? fail missing(at, blood.Construct.Malformed)
         if !effect_contains(env, parked.g.header.needs, effect, at)? { parked.g.header.needs.push(effect.clone()) }
         s.bodies[id].b = Option.Some(parked)
     }
     let settled = elab_zonk_or_reject(mut s, a_ty, at, blood.Code.UntypedLiteral)?
-    let closure_ty = ty(mut s, blood.TyNode.Closure { params: [], ret: settled, forwards_fails: false }, at)?
+    // Outer locals retain their canonical IDs until the lifted body is
+    // renumbered. Promoting these IDs to parameters removes every capture
+    // from the root, including references to the creator's own parameters.
+    let params: Vec<blood.SigParam> = []
+    let inputs: Vec<(u32, bool)> = []
+    if closed {
+        let parent = s.cur
+        v_switch(mut s, id.to_u32())?
+        let (frame, moved) = v_captures(s.b, s.bodies[id])?
+        for i in 0..frame.captures.len() {
+            let lid = frame.captures[i]
+            let local = for (formal, actual) in s.bodies[id].root_inputs {
+                if formal == lid { break actual }
+            } else { blood.Ordinal.index(lid).to_u32() }
+            let source = local_row(s, local)
+            let input = elab_zonk_or_reject(mut s, source.ty, at, .UntypedLiteral)?
+            let copy = call_type_ok(env, mut s, input, .PlainBits, at)?
+            if frame.modes[i] is .Mut || source.binder is .Mut
+                || (!copy && ((local < s.param_count && source.binder is .View) || !moved.any({ mv => mv.local == lid && mv.ty == input })
+                    || !call_type_ok(env, mut s, input, .NoReferences, at)?)) {
+                fail reject(at, .BorrowAcrossSuspend, [.Word("a closed body can only copy plain values or move whole owners")])
+            }
+            s.bodies[id].params.push(lid)
+            params.push(blood.SigParam { ty: input, binder: .Move })
+            inputs.push((local, copy))
+        }
+        s.b.g.header.param_count = params.len().to_u32()
+        s.b.g.header.fails = []
+        v_switch(mut s, parent)?
+    }
+    let closure_ty = ty(mut s, blood.TyNode.Closure { params, ret: settled, forwards_fails: false }, at)?
+    if !inputs.is_empty() {
+        s.bodies[id].ty = closure_ty
+        elab_set_node_ty(mut s, closure, closure_ty)?
+    }
     let local = new_local(mut s, closure_ty, blood.Binder.Move)
     let _ = v_bind(env, mut s, local, closure)?
-    (local, settled)
+    (local, settled, inputs)
 }
 
 /// The handler closure `(u64) -> R` in a fresh local, `R`, and whether an operation's clause may
@@ -197,7 +266,7 @@ priv fn handle_body(env: Env, mut s: State, r: Request, effect: blood.SlotPath, 
 /// the `return` clause (or `x` itself when it is omitted) first, which settles `R` when no
 /// expected type gave it, then each operation's clause, in declaration order, with its arguments
 /// and continuation bound to the clause's binders.
-priv fn handle_handler(env: Env, mut s: State, r: Request, t: Target, arms: Vec<std.meta.HandleArm>, arm_of: Vec<u64>, ret: Option<std.meta.HandleReturn>, a_ty: blood.TyId, expected: Option<blood.TyId>, cont: blood.SlotPath, residual: bool, u64_ty: blood.TyId) -> (u32, blood.TyId, bool) fails { blood.Rejected, blood.Unsupported } {
+priv fn handle_handler(env: Env, mut s: State, r: Request, t: Target, arms: Vec<std.meta.HandleArm>, arm_of: Vec<u64>, ret: Option<std.meta.HandleReturn>, a_ty: blood.TyId, expected: Option<blood.TyId>, cont: blood.SlotPath, residual: bool, closed: bool, u64_ty: blood.TyId) -> (u32, blood.TyId, bool) fails { blood.Rejected, blood.Unsupported } {
     let at = site(r.expr)
     let r_open = match expected {
         Option.Some(e) => e
@@ -227,6 +296,11 @@ priv fn handle_handler(env: Env, mut s: State, r: Request, t: Target, arms: Vec<
     let frame = s.tries.pop() ?? fail missing(at, blood.Construct.Malformed)
     flow_set(mut s, outer)
     s.loops = loops
+    s.bodies[id.to_u64()].closed = closed
+    if closed && !frame.raised.is_empty() { fail reject(at, .UndeclaredFailure, []) }
+    if closed && callback_body_suspends(env, s, id, s.b)? {
+        fail reject(at, .UnsupportedType, [.Word("a closed handler clause cannot suspend")])
+    }
     if frame.raised.len() != 0 { fail gap(at, blood.Feature.Effects) }
     closure_dots_settled(s, dots_before)?
     let settled_callable = ty(mut s, blood.TyNode.Closure { params: [blood.SigParam { binder: blood.Binder.View, ty: u64_ty }], ret: r_ty, forwards_fails: false }, at)?
@@ -348,7 +422,7 @@ priv fn handle_shorthand(env: Env, mut s: State, vr: Request, effect: blood.Slot
     let depth = s.b.unwinds.len()
     let save = defer_action_enter(mut s, blood.DeferKind.OnFail, DeferErrMode.MarkOnFail)
     let _ = try {
-        let ka = handle_take_k(mut s, kl, k_ty, body)
+        let ka = handle_move(mut s, kl, k_ty, body)
         let aborted = handle_cont_op(env, mut s, body, HandleCont.Abort, [ka], unit_ty, multi, true)?
         v_value(env, mut s, aborted)?
     } catch {
@@ -360,13 +434,13 @@ priv fn handle_shorthand(env: Env, mut s: State, vr: Request, effect: blood.Slot
     let (id, raised) = defer_action_finish(mut s, move save, blood.DeferKind.OnFail, at)?
     let (_, vn, vacc) = handle_resume_value(env, mut s, vr, effect, t_ty, blood.Binder.View, ExpectOrigin.Branch { site: at })?
     let v = flow_cleanup_leave(env, mut s, depth, id, raised, vn, body, at)?
-    let cargs: Vec<CArg> = [handle_take_k(mut s, kl, k_ty, body)]
+    let cargs: Vec<CArg> = [handle_move(mut s, kl, k_ty, body)]
     cargs.push(v_carg(s, v, vacc))
     handle_cont_op(env, mut s, body, HandleCont.Resume, cargs, r_ty, multi, true)?
 }
 
-/// A `move` of the continuation in local `kl`, as an operand made for `o`.
-priv fn handle_take_k(mut s: State, kl: u32, k_ty: blood.TyId, o: std.meta.Expr) -> CArg {
+/// A `move` of local `kl`, as an operand made for `o`.
+priv fn handle_move(mut s: State, kl: u32, k_ty: blood.TyId, o: std.meta.Expr) -> CArg {
     let p = v_new(mut s, VShape.Place { local: kl, path: [] }, k_ty, o)
     let n = v_new(mut s, VShape.Use { place: p, access: blood.Binder.Move, copy: false }, k_ty, o)
     v_carg(s, n, blood.Binder.Move)
@@ -499,9 +573,9 @@ pub fn handle_cont_call(env: Env, mut s: State, r: Request, t: Target, kind: Han
     let kr = child(r, ka.value, Option.None)
     let kn = if kacc is blood.Binder.Mut { call_arg_mut_expr(env, mut s, kr, 0)? } else { call_arg_expr(env, mut s, kr, 0)? }
     let kty = known_ty(mut s, kn, k_site)?
-    let (multi, t_ty, r_ty) = handle_cont_parts(env, s, kty) ?? fail reject(k_site, blood.Code.TypeMismatch, [blood.DiagArg.Word { text: "`$word` takes a `handle` clause's continuation `k` (a `Resume` or `MultiResume`)" }])
+    let (multi, owned, t_ty, r_ty) = handle_cont_parts(env, s, kty) ?? fail reject(k_site, blood.Code.TypeMismatch, [blood.DiagArg.Word { text: "`$word` takes a scoped or owned continuation" }])
     if kacc is blood.Binder.Mut && !multi {
-        fail reject(k_site, blood.Code.ConventionMismatch, [blood.DiagArg.Word { text: "`resume(mut k, v)` runs a continuation and keeps it for another shot, which only a `multishot effect`'s `MultiResume` allows: this `k` is a one-shot `Resume`, so write `resume(move k, v)`" }])
+        fail reject(k_site, blood.Code.ConventionMismatch, [blood.DiagArg.Word { text: "`resume(mut k, v)` runs a continuation and keeps it for another shot, which requires a multi-shot continuation. For this one-shot continuation write `resume(move k, v)`" }])
     }
     let kfinal = call_check_arg_conv(env, mut s, r, t.path, kn, ka.value, blood.SigParam { binder: kacc, ty: kty }, kacc, false, 0, false, kacc is blood.Binder.Mut)?
     let cargs: Vec<CArg> = [call_carg(mut s, m0, kn, kfinal, args.len() == 1)?]
@@ -512,7 +586,7 @@ pub fn handle_cont_call(env: Env, mut s: State, r: Request, t: Target, kind: Han
         cargs.push(call_carg(mut s, m1, vn, vacc, true)?)
     }
     let out_ty = if kind is HandleCont.Resume { r_ty } else { ty(mut s, blood.TyNode.Unit, at)? }
-    handle_cont_op(env, mut s, r.expr, kind, cargs, out_ty, multi, kacc is blood.Binder.Move)?
+    handle_cont_op(env, mut s, r.expr, kind, cargs, out_ty, multi, kacc is blood.Binder.Move, owned)?
 }
 
 /// `resume`'s value, checked from `vr` as the continuation's `T` and passed by `move`: written
@@ -530,7 +604,7 @@ priv fn handle_resume_value(env: Env, mut s: State, vr: Request, callee: blood.S
 
 /// The continuation op for operands `cargs`, its value made for `origin`: `ContAbort` (unit), or
 /// `ContResume` (`R`), a suspend site when the handled body still needs another control effect.
-priv fn handle_cont_op(env: Env, mut s: State, origin: std.meta.Expr, kind: HandleCont, cargs: Vec<CArg>, out_ty: blood.TyId, multi: bool, by_move: bool) -> u32 fails { blood.Unsupported } {
+priv fn handle_cont_op(env: Env, mut s: State, origin: std.meta.Expr, kind: HandleCont, cargs: Vec<CArg>, out_ty: blood.TyId, multi: bool, by_move: bool, owned: bool = false) -> u32 fails { blood.Unsupported } {
     let at = site(origin)
     let first = v_first(s, cargs)
     let .Some(pending) = v_operands(env, mut s, cargs, VForming.Read, first)? else { return v_dead(mut s, out_ty, origin) }
@@ -542,7 +616,7 @@ priv fn handle_cont_op(env: Env, mut s: State, origin: std.meta.Expr, kind: Hand
         return v_temp(mut s, dst, out_ty, origin)
     }
     if operands.len() != 2 { fail missing(at, blood.Construct.Malformed) }
-    let residual = s.handles.len() != 0 && s.handles[s.handles.len() - 1].residual
+    let residual = !owned && s.handles.len() != 0 && s.handles[s.handles.len() - 1].residual
     if residual && (s.b.template is Option.Some || s.b.nested) { fail gap(at, blood.Feature.Effects) }
     let dst = s.b.cont_resume(out_ty, operands[0], operands[1], multi, by_move)?
     if residual { s.b.suspend()? }
@@ -550,13 +624,15 @@ priv fn handle_cont_op(env: Env, mut s: State, origin: std.meta.Expr, kind: Hand
     v_new(mut s, shape, out_ty, origin)
 }
 
-/// A continuation type's parts: whether it is multi-shot, its `T` and its `R`.
-priv fn handle_cont_parts(env: Env, s: State, t: blood.TyId) -> Option<(bool, blood.TyId, blood.TyId)> {
+/// A continuation type's parts: whether it is multi-shot, whether it owns its frames, its `T` and its `R`.
+priv fn handle_cont_parts(env: Env, s: State, t: blood.TyId) -> Option<(bool, bool, blood.TyId, blood.TyId)> {
     let i = blood.Ordinal.index(t)
     if i >= s.b.g.types.nodes.len() { return Option.None }
     let blood.TyNode.Named { slot, args } = s.b.g.types.nodes[i] else { return Option.None }
     if args.len() != 2 { return Option.None }
-    if vouched_std_row(env, slot, "std.effect.Resume", false, false) { return Option.Some((false, args[0], args[1])) }
-    if vouched_std_row(env, slot, "std.effect.MultiResume", false, false) { return Option.Some((true, args[0], args[1])) }
+    if vouched_std_row(env, slot, "std.effect.Resume", false, false) { return Option.Some((false, false, args[0], args[1])) }
+    if vouched_std_row(env, slot, "std.effect.MultiResume", false, false) { return Option.Some((true, false, args[0], args[1])) }
+    if vouched_std_row(env, slot, "std.effect.OwnedCont", false, false) { return .Some((false, true, args[0], args[1])) }
+    if vouched_std_row(env, slot, "std.effect.OwnedMultiCont", false, false) { return .Some((true, true, args[0], args[1])) }
     Option.None
 }

@@ -122,6 +122,9 @@ priv fn shell_declaration(mut out: blood.NominalShellFacts, origin: blood.Nomina
     if !(ownership is .Copy) { out.flags = out.flags | blood.SHELL_NOT_IMPLICIT }
     if ownership.is_linear() { out.flags = out.flags | blood.SHELL_LINEAR | blood.SHELL_NOT_CLONE | blood.SHELL_NON_SHAREABLE }
     if is_scope_ref_origin(origin) { out.flags = out.flags | blood.SHELL_HOLDS_REF }
+    // Storable must visit even a nested continuation. Its private word is
+    // neither a reference nor a serializable representation of the frames.
+    if is_owned_continuation(origin) { out.flags = out.flags | blood.SHELL_NEEDS_FIELDS }
     if origin == blood.STD_TASKS_TASK_ORIGIN { out.flags = out.flags | blood.SHELL_IS_TASK }
     let rule = nominal_crossing(origin)
     if special || !(rule is .Structural) || origin == blood.STD_VEC_ORIGIN || origin == blood.STD_ARENA_ORIGIN ||

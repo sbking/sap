@@ -199,6 +199,9 @@ pub struct FactsSig {
     /// body may perform without handling them: its `needs` row's control part. Each call into
     /// such a body is a suspend site.
     control_effects: Vec<EffectIdentity> = []
+    /// Some suspend site here or in a suspending callee needs its caller's
+    /// dynamic extent. Only a scoped handler may delimit such a computation.
+    pub requires_scope: bool = false
 }
 
 /// One layer provider charged at a non-platform `provide` site for `Access`-time Law S1 verification.

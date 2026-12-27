@@ -132,6 +132,9 @@ priv fn blocker_decl(env: Env, bc: BlockerContext, ownership: blood.DeclOwnershi
 }
 
 priv fn blocker_sig(env: Env, mut s: State, mut bc: BlockerContext, fi: u64, sig: blood.Sig) -> Option<CopyBlocker> fails { blood.Unsupported } {
+    if bc.rule is .NoReferences && sig.node is .Struct { origin } && blood.own.is_owned_continuation(origin) {
+        return .Some(.Reference)
+    }
     // A negative field witness needs its path. Such rows (and any with a
     // reference, linear child or open argument) are never installed as shells.
     if bc.frames[fi].row is .Some(row) && env.sigs.shell(row.to_u64()) is .Some(facts) {
