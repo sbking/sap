@@ -125,19 +125,16 @@ priv fn deriver_link_stub(units: Vec<blood.link.LinkUnit>, all: blood.Sigs, cons
     l
 }
 
-priv fn deriver_keep_compiled_body(name: str) -> bool {
-    name == "std.meta.takes_part" || name == "std.meta.emit" || name == "std.meta.emit_one" || name == "std.meta.define"
-}
-
 /// Replace the BIR body of every callee the link named with a `std.meta.*` host name
 /// (`wire.module.names`) with `meta_host_stub_function` before anything persists or executes the
-/// module; fast host dispatch still runs when layouts match. The four drift-sensitive ops
-/// (`takes_part`, `emit`, `emit_one`, `define`) keep their compiled bodies so layout drift can
-/// fall back to the guest body. Non-stubbed functions keep their original raw frame bytes untouched,
+/// module; fast host dispatch still runs when layouts match. Ops that build into the
+/// `std.meta.Builder` arenas, plus `takes_part`, keep their compiled bodies
+/// (`blood.eval.meta_host_keeps_guest_body`) so layout drift can fall back to the guest body.
+/// Non-stubbed functions keep their original raw frame bytes untouched,
 /// preserving `Borrowed` (`LendingTemp`) slots and full solved ownership.
 pub fn deriver_stub_bir(mut l: blood.link.LinkedBir, item: str) fails { ExpandFault } {
     let stubbed: Set<u32> = Set.new<u32>()
-    for row in l.wire.module.names { if blood.eval.meta_host_is_stubbed(row.name) && !deriver_keep_compiled_body(row.name) { let _ = stubbed.insert(row.def) } }
+    for row in l.wire.module.names { if blood.eval.meta_host_is_stubbed(row.name) && !blood.eval.meta_host_keeps_guest_body(row.name) { let _ = stubbed.insert(row.def) } }
     let has_stubbed = stubbed.len() > 0 && for fe in l.wire.module.functions { if stubbed.contains(fe.def) { break true } } else { false }
     if has_stubbed {
         let idx = blood.link.string_index(l.wire.module.strings)

@@ -1,4 +1,5 @@
-/// Regression tests for `deriver_stub_bir`: drift-sensitive meta host bodies are kept and other host ops are stubbed.
+/// Regression tests for `deriver_stub_bir`: drift-sensitive meta host bodies (`takes_part` and the
+/// `std.meta.Builder` ops) are kept and other host ops are stubbed.
 namespace blood.query;
 
 priv fn ds_fn(def: u32) -> compiler.BirFunctionEntry {
@@ -23,9 +24,9 @@ test "deriver_stub_bir keeps drift-sensitive meta host bodies and stubs other ho
     let names: Vec<compiler.BirName> = [
         compiler.BirName { def: 0u32, name: "std.meta.takes_part" },
         compiler.BirName { def: 1u32, name: "std.meta.emit" },
-        compiler.BirName { def: 2u32, name: "std.meta.emit_one" },
-        compiler.BirName { def: 3u32, name: "std.meta.define" },
-        compiler.BirName { def: 4u32, name: "std.meta.builder" },
+        compiler.BirName { def: 2u32, name: "std.meta.builder" },
+        compiler.BirName { def: 3u32, name: "std.meta.local" },
+        compiler.BirName { def: 4u32, name: "std.meta.def_info" },
         compiler.BirName { def: 5u32, name: "demo.helper" },
     ]
     let sentinels: Vec<Vec<u8>> = [[1u8, 1u8], [2u8, 2u8], [3u8, 3u8], [4u8, 4u8], [5u8, 5u8], [6u8, 6u8]]
@@ -52,4 +53,13 @@ test "deriver_stub_bir keeps drift-sensitive meta host bodies and stubs other ho
     deriver_stub_bir(mut kept, "demo.Trait")?
     assert kept.frames == kept_frames_before
     assert kept.wire.module.strings == kept_strings_before
+}
+
+test "meta_host_keeps_guest_body covers every builder op and only takes_part among host queries" {
+    for name in ["std.meta.builder", "std.meta.push_ty", "std.meta.push_expr", "std.meta.unit", "std.meta.local", "std.meta.arm", "std.meta.match_expr", "std.meta.quote_record", "std.meta.fn_call", "std.meta.emit", "std.meta.emit_one", "std.meta.define", "std.meta.takes_part"] {
+        assert blood.eval.meta_host_keeps_guest_body(name)
+    }
+    for name in ["std.meta.def_info", "std.meta.Schema.fields", "std.meta.trait_fns", "std.meta.declared_use", "std.meta.has_impl", "std.meta.numbered", "std.meta.items", "demo.helper"] {
+        assert !blood.eval.meta_host_keeps_guest_body(name)
+    }
 }

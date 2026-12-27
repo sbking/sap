@@ -127,6 +127,19 @@ priv fn ma_host_op_aux(op: MetaHostOp) -> Option<MaAuxKind> {
     }
 }
 
+/// True when the `std.meta.*` host op `name` keeps its compiled body through deriver stubbing:
+/// `takes_part` and every op that builds into the `std.meta.Builder` arenas. When the guest's
+/// `std.meta` node layouts drift from the host catalog (a tree that adds an `ExprNode` variant),
+/// `ma_prepare_hosts` clears these ops and the VM runs their guest bodies against the guest's own
+/// layout instead of failing closed; with matching layouts the host op still serves the call.
+pub fn meta_host_keeps_guest_body(name: str) -> bool {
+    match meta_host_op_by_name(name) {
+        .Some(.TakesPart) => true,
+        .Some(op) => ma_host_op_aux(op) is .Some(.BuilderReturn | .BuilderParam0),
+        .None => false,
+    }
+}
+
 priv fn ma_named_matches_catalog(
     m: compiler.BirModule,
     s_map: MaDefIndex,
