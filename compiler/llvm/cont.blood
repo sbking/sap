@@ -14,7 +14,7 @@
 ///   `cleanup_slots`, and returns a zero value matching `c.abi.ret`),
 /// - Cold resume block (restores live fields, advances `TLS_CONT_END` by `size + zext(inner_pad)`,
 ///   and either restores `CONT_STATE_RUNNING` for `DirectPark` or re-enters the suspended callee
-///   with zero-valued ABI arguments before branching to the shared post-call park check).
+///   with its pinned borrows and otherwise zeroed ABI arguments before the post-call check).
 ///
 /// Callers that re-park during resume require the runtime leaf to replace `TLS_CONT_END` (read
 /// cursor) with `ContScratch*` before publishing `CONT_STATE_PARKING`. Functions with
@@ -27,7 +27,7 @@ namespace compiler;
 pub const CONT_TLS_STATE_OFF: u64 = std.rt.TLS_CONT_STATE
 /// Byte offset of `TLS_CONT_END` inside `RtTls` (word 42; mirrors `std.rt.TLS_CONT_END`).
 /// Holds `ContScratch*` while `CONT_STATE_PARKING` and the read cursor while `CONT_STATE_RESUMING`.
-pub const CONT_TLS_END_OFF: u64 = 336u64
+pub const CONT_TLS_END_OFF: u64 = std.rt.TLS_CONT_END
 
 /// Decimal IR spellings of continuation states on `TLS_CONT_STATE`.
 pub const CONT_STATE_RUNNING_IR: str = "${std.rt.CONT_STATE_RUNNING.to_i64()}"
@@ -67,13 +67,11 @@ pub enum ContResultDest {
 @derive(std.Eq, Copy)
 pub enum ContIndirectTarget {
     /// Captureless (or resume-aware) callee whose code pointer is stored in the site's dedicated
-    /// `FrameItemKind.ResumeTarget` field and mirrored through an entry-block `alloca ptr, align 8`
+    /// `FrameItemKind.ResumeTarget` field and mirrored through an entry-block pointer-aligned `alloca ptr`
     /// (`resume_code_slot`) written on both the normal path and `cont_resume_<id>` so re-parking
     /// preserves the target with dominating SSA. Passes `ptr null` as the closure env.
     ResumeTargetSlot,
-    /// Spilled 16-byte `{ ptr code, ptr env }` `BirTypeNode.Fn` register cell (`callee_reg` must
-    /// appear in the site's fields with `size == 16`, `align >= 8`, and `BirTypeNode.Fn` type).
-    /// Loads `code` at offset 0 and `env` at offset 8 after restoring the register cell.
+    /// Restored pair of target-width code and environment pointers.
     SpilledFnReg { callee_reg: u32 },
 }
 
@@ -103,15 +101,9 @@ pub enum ContReenter {
     },
 }
 
-/// Returns `true` iff `target` supports stackless continuation lowering (64-bit native targets).
-@inline
-priv fn cont_target_supported(target: LlvmTarget) -> bool {
-    target_ptr_width(target) is PtrWidth.B64
-}
-
 /// Returns `true` iff `f`, `fe`, and `layout` satisfy every precondition for continuation splitting.
 priv fn cont_fn_eligible(target: LlvmTarget, f: BirFunction, fe: FnEmitter, layout: FnFrameLayout) -> bool {
-    if !cont_target_supported(target) || f.signal_safe || !(f.export_name is Option.None) || !(f.budget is Option.None) {
+    if layout.ptr_bytes != ptr_bytes(target_ptr_width(target)) || f.signal_safe || !(f.export_name is Option.None) || !(f.budget is Option.None) {
         return false
     }
     if (fe.steps is StepCount.Own) || fe.saves_heap || fe.saves_copies {
@@ -123,10 +115,10 @@ priv fn cont_fn_eligible(target: LlvmTarget, f: BirFunction, fe: FnEmitter, layo
         && layout.sites.len() > 0u64
         && layout.sites.len() <= CONT_FRAME_MAX_STATES
         && layout.fits_scratch_align
-        && layout.max_align >= CONT_FRAME_HEADER_ALIGN
+        && layout.max_align >= layout.ptr_bytes
         && layout.max_align <= CONT_SCRATCH_ALIGN_MAX
         && cont_is_pow2(layout.max_align)
-        && layout.max_size >= CONT_FRAME_HEADER_BYTES
+        && layout.max_size >= cont_header_bytes(layout.ptr_bytes)
         && layout.max_size <= CONT_MATERIALIZE_PAYLOAD_MAX
 }
 
@@ -168,10 +160,10 @@ priv fn cont_validate_site(c: FnCtx, fe: FnEmitter, layout: FnFrameLayout, site_
     if sf.state_id == 0u16 || sf.state_id.to_u64() != site_idx + 1u64 {
         fail BodyGap { reason: "continuation state_id must be sequential 1-based without duplicates" }
     }
-    if !cont_is_pow2(sf.align) || sf.align < CONT_FRAME_HEADER_ALIGN || sf.align > CONT_SCRATCH_ALIGN_MAX {
+    if !cont_is_pow2(sf.align) || sf.align < layout.ptr_bytes || sf.align > CONT_SCRATCH_ALIGN_MAX {
         fail BodyGap { reason: "continuation site alignment out of bounds" }
     }
-    if sf.size < CONT_FRAME_HEADER_BYTES || sf.size > CONT_MATERIALIZE_PAYLOAD_MAX || (sf.size % sf.align) != 0u64 {
+    if sf.size < cont_header_bytes(layout.ptr_bytes) || sf.size > CONT_MATERIALIZE_PAYLOAD_MAX || (sf.size % sf.align) != 0u64 {
         fail BodyGap { reason: "continuation site size out of bounds or unaligned" }
     }
     let Option.Some(f_end) = checked_add(sf.field_start, sf.field_len) else {
@@ -184,8 +176,8 @@ priv fn cont_validate_site(c: FnCtx, fe: FnEmitter, layout: FnFrameLayout, site_
     for fi in sf.field_start..f_end {
         let fld = layout.fields[fi]
         if fld.kind is FrameItemKind.ResumeTarget {
-            if fld.size != 8u64 || fld.align != 8u64 {
-                fail BodyGap { reason: "ResumeTarget field must be 8-byte aligned and 8 bytes wide" }
+            if fld.size != layout.ptr_bytes || fld.align != layout.ptr_bytes {
+                fail BodyGap { reason: "ResumeTarget has the wrong pointer width or alignment" }
             }
             rt_count += 1u64
             if rt_count > 1u64 { fail BodyGap { reason: "duplicate ResumeTarget field in continuation site" } }
@@ -194,7 +186,7 @@ priv fn cont_validate_site(c: FnCtx, fe: FnEmitter, layout: FnFrameLayout, site_
         if !cont_is_pow2(fld.align) || fld.align > sf.align {
             fail BodyGap { reason: "continuation field alignment invalid or exceeds frame alignment" }
         }
-        if fld.offset < CONT_FRAME_HEADER_BYTES || (fld.offset % fld.align) != 0u64 {
+        if fld.offset < cont_header_bytes(layout.ptr_bytes) || (fld.offset % fld.align) != 0u64 {
             fail BodyGap { reason: "continuation field offset overlaps header or is misaligned" }
         }
         let Option.Some(end_off) = checked_add(fld.offset, fld.size) else {
@@ -211,7 +203,6 @@ priv fn cont_lookup_cell(
     fld: FrameField,
     reg_cells: [ContCell],
     slot_cells: [ContCell],
-    drop_flags_cell: ContCell,
 ) -> ContCell fails { BodyGap } {
     let cell = match fld.kind {
         FrameItemKind.Reg { id } => {
@@ -224,8 +215,7 @@ priv fn cont_lookup_cell(
             if su >= slot_cells.len() { fail BodyGap { reason: "missing LLVM cell for spilled slot $id" } }
             slot_cells[su]
         },
-        FrameItemKind.DropFlags => drop_flags_cell,
-        FrameItemKind.ResumeTarget | FrameItemKind.None => {
+        FrameItemKind.DropFlags | FrameItemKind.ResumeTarget | FrameItemKind.None => {
             fail BodyGap { reason: "unexpected non-cell FrameField kind in continuation transfer" }
         },
     }
@@ -242,7 +232,7 @@ priv fn cont_site_has_spilled_fn(m: BirModule, c: FnCtx, layout: FnFrameLayout, 
     if ty.to_u64() >= m.types.len() || !(m.types[ty.to_u64()] is BirTypeNode.Fn) { return false }
     for fi in sf.field_start..(sf.field_start + sf.field_len) {
         let fld = layout.fields[fi]
-        if fld.kind is FrameItemKind.Reg { id } && id == callee_reg && fld.size == 16u64 && fld.align >= 8u64 {
+        if fld.kind is FrameItemKind.Reg { id } && id == callee_reg && fld.size == 2 * layout.ptr_bytes && fld.align >= layout.ptr_bytes {
             return true
         }
     }
@@ -306,8 +296,7 @@ priv fn cont_emit_park_check(
     mut fe: FnEmitter,
     c: FnCtx,
     labels: ContSiteLabels,
-) fails { BodyGap } {
-    if !cont_target_supported(c.target) { fail BodyGap { reason: "stackless continuation lowering requires a 64-bit target" } }
+) {
     cont_register_decls(mut fe, c)
     let rc = rt_singleton(RtSingleton.Tls)
     let n: u64 = fresh_tmp(mut fe)
@@ -321,9 +310,131 @@ priv fn cont_emit_park_check(
     out.push("  br i1 %ctk_pk_"); out.push_u64(n); out.push(", label %"); out.push(labels.save); out.push(", label %"); out.push(labels.ok); out.push(", !prof !0\n")
 }
 
+priv fn cont_site_suffix(fe: FnEmitter, sid: u16) -> str {
+    "${symbol_hex(fe.key, FN_HEX_DIGITS)}_$sid"
+}
+
+priv fn cont_tracked(fe: FnEmitter, slot: u32) -> bool {
+    slot.to_u64() < fe.cont_occupancy.len() && fe.cont_occupancy[slot.to_u64()]
+}
+
+priv fn cont_set_occupied(mut out: str, fe: FnEmitter, slot: u32, state: SlotState) {
+    if cont_tracked(fe, slot) && !(state is .Maybe) {
+        push_ir_store(mut out, fe, "i8", if state is .Init { "1" } else { "0" }, "%occ_$slot", 1)
+    }
+}
+
+/// Only enter the copy or drop arm for initialized owners. Empty cells may be uninitialized.
+priv fn cont_guard(mut out: str, mut fe: FnEmitter, slot: u32) -> str {
+    let n = fresh_tmp(mut fe)
+    let done = "cont_empty_$n"
+    push_ir_load(mut out, fe, "%occ_val_$n", "i8", "%occ_$slot", 1)
+    inst_push(mut out, fe, "  %occ_full_$n = icmp ne i8 %occ_val_$n, 0")
+    push_ir_cond_br(mut out, fe, "%occ_full_$n", "cont_full_$n", done)
+    push_ir_label(mut out, "cont_full_$n")
+    done
+}
+
+priv fn cont_guard_end(mut out: str, fe: FnEmitter, done: str) {
+    if done.len() != 0 {
+        push_ir_br(mut out, fe, done)
+        push_ir_label(mut out, done)
+    }
+}
+
+@derive(Copy)
+priv enum ContTransfer { Save, Resume, Drop }
+
+/// The bitset is always transferred before the payload. A slot may have a bit at one
+/// site and be definitely occupied at another. Lexical drops consume the i1 mirror.
+priv fn cont_transfer_flags(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout,
+    sf: SiteFrameLayout, frame: str, direction: ContTransfer,
+) {
+    if direction is .Save {
+        for byte in 0..sf.drop_flags_bytes {
+            let addr = "%df_zero_${fresh_tmp(mut fe)}"
+            inst_push(mut out, fe, "  $addr = getelementptr inbounds i8, ptr $frame, i64 ${sf.drop_flags_offset + byte}")
+            push_ir_store(mut out, fe, "i8", "0", addr, 1)
+        }
+    }
+    for fi in sf.field_start..(sf.field_start + sf.field_len) {
+        let fld = layout.fields[fi]
+        let .Slot { id } = fld.kind else { continue }
+        let guarded = id.to_u64() < c.f.slots.len() && c.f.slots[id.to_u64()].guarded
+        if fld.drop_flag_bit is .Some(bit) {
+            let n = fresh_tmp(mut fe)
+            let offset = sf.drop_flags_offset + bit.to_u64() / 8
+            let shift = bit % 8
+            inst_push(mut out, fe, "  %df_addr_$n = getelementptr inbounds i8, ptr $frame, i64 $offset")
+            push_ir_load(mut out, fe, "%df_byte_$n", "i8", "%df_addr_$n", 1)
+            if direction is .Save {
+                push_ir_load(mut out, fe, "%df_val_$n", "i8", "%occ_$id", 1)
+                inst_push(mut out, fe, "  %df_bit_$n = shl i8 %df_val_$n, $shift")
+                inst_push(mut out, fe, "  %df_new_$n = or i8 %df_byte_$n, %df_bit_$n")
+                push_ir_store(mut out, fe, "i8", "%df_new_$n", "%df_addr_$n", 1)
+            } else {
+                inst_push(mut out, fe, "  %df_shift_$n = lshr i8 %df_byte_$n, $shift")
+                inst_push(mut out, fe, "  %df_val_$n = and i8 %df_shift_$n, 1")
+                push_ir_store(mut out, fe, "i8", "%df_val_$n", "%occ_$id", 1)
+                if guarded {
+                    inst_push(mut out, fe, "  %df_full_$n = trunc i8 %df_val_$n to i1")
+                    push_ir_store(mut out, fe, "i1", "%df_full_$n", "%full_$id", 1)
+                }
+            }
+        } else if !(direction is .Save) {
+            cont_set_occupied(mut out, fe, id, .Init)
+            if guarded { push_ir_store(mut out, fe, "i1", "true", "%full_$id", 1) }
+        }
+    }
+}
+
+priv fn cont_transfer_fields(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout, sf: SiteFrameLayout,
+    reg_cells: [ContCell], slot_cells: [ContCell], resume_code_slot: ContCell,
+    frame: str, direction: ContTransfer,
+) -> str fails { BodyGap } {
+    cont_transfer_flags(mut out, mut fe, c, layout, sf, frame, direction)
+    let target = ""
+    for fi in sf.field_start..(sf.field_start + sf.field_len) {
+        let fld = layout.fields[fi]
+        if fld.size == 0 || fld.kind is .DropFlags { continue }
+        let n = fresh_tmp(mut fe)
+        let field = "%cont_field_$n"
+        inst_push(mut out, fe, "  $field = getelementptr inbounds i8, ptr $frame, i64 ${fld.offset}")
+        if fld.kind is .ResumeTarget {
+            if direction is .Drop { continue }
+            let width = layout.ptr_bytes
+            if resume_code_slot.ptr.len() == 0 || !cont_is_pow2(resume_code_slot.align) || resume_code_slot.align < width {
+                fail BodyGap { reason: "missing or underaligned entry-block resume_code_slot for ResumeTarget" }
+            }
+            target = "%cont_code_$n"
+            if direction is .Save {
+                push_ir_load(mut out, fe, target, "ptr", resume_code_slot.ptr, width)
+                push_ir_store(mut out, fe, "ptr", target, field, width)
+            } else {
+                push_ir_load(mut out, fe, target, "ptr", field, width)
+                push_ir_store(mut out, fe, "ptr", target, resume_code_slot.ptr, width)
+            }
+            continue
+        }
+        let cell = cont_lookup_cell(fld, reg_cells, slot_cells)?
+        let done = if fld.drop_flag_bit is .Some && fld.kind is .Slot { id } {
+            cont_guard(mut out, mut fe, id)
+        } else { "" }
+        if direction is .Save {
+            push_memcpy(mut out, fe, field, fld.align, cell.ptr, cell.align, fld.size)
+        } else {
+            push_memcpy(mut out, fe, cell.ptr, cell.align, field, fld.align, fld.size)
+        }
+        cont_guard_end(mut out, fe, done)
+    }
+    target
+}
+
 /// Emits the cold save block `labels.save` for `layout.sites[site_idx]`.
 /// When the site carries a `FrameItemKind.ResumeTarget` field, `resume_code_slot` must name a
-/// dominating entry-block `alloca ptr` (`align >= 8`) stored by both the normal path (before the
+/// dominating entry-block `alloca ptr` (pointer aligned) stored by both the normal path (before the
 /// indirect call) and [[cont_emit_resume_block]] (so re-parking preserves the target).
 /// Does *not* invoke `cleanup_slots`, because ownership moves verbatim into the reserved frame.
 priv fn cont_emit_save_block(
@@ -337,7 +448,6 @@ priv fn cont_emit_save_block(
     reg_cells: [ContCell],
     slot_cells: [ContCell],
     resume_code_slot: ContCell,
-    drop_flags_cell: ContCell,
 ) fails { BodyGap } {
     let sf = cont_validate_site(c, fe, layout, site_idx)?
     cont_register_decls(mut fe, c)
@@ -363,28 +473,10 @@ priv fn cont_emit_save_block(
     out.push("  br i1 %cts_fr_ok_"); out.push_u64(n); out.push(", label %cts_cp_"); out.push_u64(n); out.push(", label %cts_bad_"); out.push_u64(n); out.push(", !prof !1\n")
 
     out.push("cts_cp_"); out.push_u64(n); out.push(":\n")
-    for fi in sf.field_start..(sf.field_start + sf.field_len) {
-        let fld = layout.fields[fi]
-        if fld.size == 0u64 { continue }
-        let fn_id: u64 = fi - sf.field_start
-        out.push("  %cts_dst_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-        out.push(" = getelementptr inbounds i8, ptr %cts_fr_"); out.push_u64(n); out.push(", i64 "); out.push_u64(fld.offset); out.push("\n")
-        if fld.kind is FrameItemKind.ResumeTarget {
-            if resume_code_slot.ptr.len() == 0u64 || !cont_is_pow2(resume_code_slot.align) || resume_code_slot.align < 8u64 {
-                fail BodyGap { reason: "missing or underaligned entry-block resume_code_slot for ResumeTarget" }
-            }
-            out.push("  %cts_rt_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-            out.push(" = load ptr, ptr "); out.push(resume_code_slot.ptr); out.push(", align 8\n")
-            out.push("  store ptr %cts_rt_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-            out.push(", ptr %cts_dst_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id); out.push(", align 8\n")
-        } else {
-            let src = cont_lookup_cell(fld, reg_cells, slot_cells, drop_flags_cell)?
-            out.push("  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align "); out.push_u64(fld.align)
-            out.push(" %cts_dst_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-            out.push(", ptr nonnull align "); out.push_u64(src.align); out.push(" "); out.push(src.ptr)
-            out.push(", i64 "); out.push_u64(fld.size); out.push(", i1 false)\n")
-        }
-    }
+    let desc = "@cont_desc_${cont_site_suffix(fe, sf.state_id)}"
+    inst_push(mut out, fe, "  %cts_desc_$n = getelementptr inbounds i8, ptr %cts_fr_$n, i64 ${layout.ptr_bytes}")
+    push_ir_store(mut out, fe, "ptr", desc, "%cts_desc_$n", layout.ptr_bytes)
+    let _ = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_code_slot, "%cts_fr_$n", .Save)?
 
     match c.abi.ret {
         RetAbi.Sret { size, .. } => {
@@ -402,14 +494,50 @@ priv fn cont_emit_save_block(
     out.push("  unreachable\n")
 }
 
-@derive(std.Eq, Copy)
-priv enum ContCallForm { Direct, Indirect }
+/// A resumed callee ignores entry arguments, but its reference attributes still
+/// require the original, valid pointer. Only a verified ExternalBorrow may supply it.
+priv fn cont_resume_borrow(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout,
+    sf: SiteFrameLayout, slot_cells: [ContCell], index: u64, pa: ParamAbi, form: CallSiteKind,
+) -> str fails { BodyGap } {
+    let .Some(bi) = tf_block_idx(c.f, sf.site.block_id) else { fail BodyGap { reason: "missing borrowed call" } }
+    let ii = sf.site.inst_idx.to_u64()
+    if ii >= c.f.blocks[bi].insts.len() { fail BodyGap { reason: "missing borrowed call instruction" } }
+    let root = match c.f.blocks[bi].insts[ii].op {
+        .Call { args, .. } | .CallFn { args, .. } => {
+            if index >= args.len() { fail BodyGap { reason: "missing reference argument" } }
+            let .ByPlace { place, .. } = args[index] else { fail BodyGap { reason: "expected a pinned place" } }
+            if !place.projections.is_empty() { fail BodyGap { reason: "cannot replay a projected borrow" } }
+            place.root
+        }
+        _ => fail BodyGap { reason: "expected a suspend call with a borrowed argument" }
+    }
+    for fi in sf.field_start..(sf.field_start + sf.field_len) {
+        let field = layout.fields[fi]
+        if !(field.ownership is .ExternalBorrow) { continue }
+        if field.kind is .Slot { id } && id == root {
+            let cell = cont_lookup_cell(field, [], slot_cells)?
+            let attr = call_ptr_param_attr(form, pa)
+            if pa is .UnpackedSlice && field.size == 16 {
+                let (ptr, len) = load_slice_pair(mut out, mut fe, cell.ptr)
+                return "$attr $ptr, i64 $len"
+            }
+            if pa is .RefPtr && field.size == layout.ptr_bytes {
+                let ptr = "%cont_borrow_${fresh_tmp(mut fe)}"
+                push_ir_load(mut out, fe, ptr, "ptr", cell.ptr, layout.ptr_bytes)
+                return "$attr $ptr"
+            }
+        }
+    }
+    fail BodyGap { reason: "reference argument has no matching external borrow in the frame" }
+}
 
-priv fn cont_render_zero_call_args(
+priv fn cont_render_resume_args(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout, sf: SiteFrameLayout, slot_cells: [ContCell],
     abi: FnAbi,
-    form: ContCallForm,
     sret_ty: str,
     sret_ptr: str,
+    form: CallSiteKind,
     blame_ptr: str,
     env_ir: str,
 ) -> str fails { BodyGap } {
@@ -420,11 +548,13 @@ priv fn cont_render_zero_call_args(
         }
         args.push(render_sret_sized(sret_ty, size, align, SretAccess.Blood, sret_ptr))
     }
-    for pa in abi.params {
+    for i in 0..abi.params.len() {
+        let pa = abi.params[i]
         match pa {
             ParamAbi.Scalar { value: av } => args.push("${llvm_value_ty(av)} ${llvm_zero_value(av)}"),
             ParamAbi.Coerced => args.push("{ i64, i64 } zeroinitializer"),
-            ParamAbi.AggregateByMovePtr | ParamAbi.UnpackedSlice | ParamAbi.RefPtr => {
+            .UnpackedSlice | .RefPtr => args.push(cont_resume_borrow(mut out, mut fe, c, layout, sf, slot_cells, i, pa, form)?),
+            ParamAbi.AggregateByMovePtr => {
                 fail BodyGap { reason: "pointer-backed parameter cannot cross a stackless suspend point" }
             },
         }
@@ -433,20 +563,15 @@ priv fn cont_render_zero_call_args(
         if blame_ptr.len() == 0u64 {
             fail BodyGap { reason: "missing blame_ptr for caller_site continuation resume call" }
         }
-        let pfx: str = match form { ContCallForm.Direct => "ptr ", ContCallForm.Indirect => "ptr nonnull " }
+        let pfx: str = match form { CallSiteKind.Direct => "ptr ", CallSiteKind.Indirect => "ptr nonnull " }
         args.push("$pfx$blame_ptr")
         args.push("i32 -1")
     }
-    if form is ContCallForm.Indirect {
+    if form is CallSiteKind.Indirect {
         if env_ir.len() == 0u64 { fail BodyGap { reason: "missing env pointer for IndirectCall resume" } }
         args.push("ptr $env_ir")
     }
-    let out: str = ""
-    for i in 0u64..args.len() {
-        if i > 0u64 { out.push(", ") }
-        out.push(args[i])
-    }
-    out
+    std.text.join(args, ", ")
 }
 
 priv fn cont_emit_resume_call_instr(
@@ -509,7 +634,6 @@ priv fn cont_emit_resume_block(
     reg_cells: [ContCell],
     slot_cells: [ContCell],
     resume_code_slot: ContCell,
-    drop_flags_cell: ContCell,
     reenter: ContReenter,
 ) fails { BodyGap } {
     let sf = cont_validate_site(c, fe, layout, site_idx)?
@@ -536,28 +660,7 @@ priv fn cont_emit_resume_block(
     out.push("  %ctr_step_"); out.push_u64(n); out.push(" = add nuw i64 "); out.push_u64(sf.size); out.push(", %ctr_pad_"); out.push_u64(n); out.push("\n")
     out.push("  %ctr_nxt_"); out.push_u64(n); out.push(" = getelementptr i8, ptr %ctr_cur_"); out.push_u64(n); out.push(", i64 %ctr_step_"); out.push_u64(n); out.push("\n")
 
-    let rt_ssa: str = ""
-    for fi in sf.field_start..(sf.field_start + sf.field_len) {
-        let fld = layout.fields[fi]
-        if fld.size == 0u64 { continue }
-        let fn_id: u64 = fi - sf.field_start
-        out.push("  %ctr_src_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-        out.push(" = getelementptr inbounds i8, ptr %ctr_cur_"); out.push_u64(n); out.push(", i64 "); out.push_u64(fld.offset); out.push("\n")
-        if fld.kind is FrameItemKind.ResumeTarget {
-            if resume_code_slot.ptr.len() == 0u64 || !cont_is_pow2(resume_code_slot.align) || resume_code_slot.align < 8u64 {
-                fail BodyGap { reason: "missing or underaligned entry-block resume_code_slot for ResumeTarget" }
-            }
-            rt_ssa = "%ctr_rt_${n}_${fn_id}"
-            out.push("  "); out.push(rt_ssa); out.push(" = load ptr, ptr %ctr_src_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id); out.push(", align 8\n")
-            out.push("  store ptr "); out.push(rt_ssa); out.push(", ptr "); out.push(resume_code_slot.ptr); out.push(", align 8\n")
-        } else {
-            let dst = cont_lookup_cell(fld, reg_cells, slot_cells, drop_flags_cell)?
-            out.push("  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align "); out.push_u64(dst.align)
-            out.push(" "); out.push(dst.ptr); out.push(", ptr nonnull align "); out.push_u64(fld.align)
-            out.push(" %ctr_src_"); out.push_u64(n); out.push("_"); out.push_u64(fn_id)
-            out.push(", i64 "); out.push_u64(fld.size); out.push(", i1 false)\n")
-        }
-    }
+    let rt_ssa = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_code_slot, "%ctr_cur_$n", .Resume)?
     out.push("  store ptr %ctr_nxt_"); out.push_u64(n); out.push(", ptr %ctr_ep_"); out.push_u64(n); out.push(", align 8\n")
 
     match reenter {
@@ -570,7 +673,7 @@ priv fn cont_emit_resume_block(
         ContReenter.DirectCall { callee_sym, abi, sret_ty, sret_ptr, dest, blame_ptr } => {
             if rt_ssa.len() != 0u64 { fail BodyGap { reason: "DirectCall site must not contain ResumeTarget" } }
             if callee_sym.len() == 0u64 { fail BodyGap { reason: "empty callee_sym in DirectCall resume" } }
-            let arg_list: str = cont_render_zero_call_args(abi, ContCallForm.Direct, sret_ty, sret_ptr, blame_ptr, "")?
+            let arg_list: str = cont_render_resume_args(mut out, mut fe, c, layout, sf, slot_cells, abi, sret_ty, sret_ptr, .Direct, blame_ptr, "")?
             cont_emit_resume_call_instr(mut out, fe, n, abi, callee_sym, arg_list, dest)?
             out.push("  br label %"); out.push(labels.check); out.push("\n")
         },
@@ -583,25 +686,26 @@ priv fn cont_emit_resume_block(
                 ContIndirectTarget.SpilledFnReg { callee_reg } => {
                     if rt_ssa.len() != 0u64 { fail BodyGap { reason: "SpilledFnReg site must not also carry ResumeTarget" } }
                     if !cont_site_has_spilled_fn(m, c, layout, sf, callee_reg) {
-                        fail BodyGap { reason: "SpilledFnReg callee_reg is not a restored 16-byte BirTypeNode.Fn field" }
+                        fail BodyGap { reason: "SpilledFnReg callee_reg is not a restored BirTypeNode.Fn pointer pair" }
                     }
                     let cu: u64 = callee_reg.to_u64()
-                    if cu >= reg_cells.len() || reg_cells[cu].ptr.len() == 0u64 || reg_cells[cu].align < 8u64 {
+                    if cu >= reg_cells.len() || reg_cells[cu].ptr.len() == 0u64 || reg_cells[cu].align < layout.ptr_bytes {
                         fail BodyGap { reason: "missing or underaligned callee_reg cell for SpilledFnReg" }
                     }
+                    let width = layout.ptr_bytes
                     let fn_nm: str = "%ctr_fn_$n"
                     let ep_nm: str = "%ctr_envp_$n"
                     let ev_nm: str = "%ctr_env_$n"
-                    out.push("  "); out.push(fn_nm); out.push(" = load ptr, ptr "); out.push(reg_cells[cu].ptr); out.push(", align 8\n")
-                    out.push("  "); out.push(ep_nm); out.push(" = getelementptr inbounds i8, ptr "); out.push(reg_cells[cu].ptr); out.push(", i64 8\n")
-                    out.push("  "); out.push(ev_nm); out.push(" = load ptr, ptr "); out.push(ep_nm); out.push(", align 8\n")
+                    out.push("  "); out.push(fn_nm); out.push(" = load ptr, ptr "); out.push(reg_cells[cu].ptr); out.push(", align $width\n")
+                    out.push("  "); out.push(ep_nm); out.push(" = getelementptr inbounds i8, ptr "); out.push(reg_cells[cu].ptr); out.push(", i64 $width\n")
+                    out.push("  "); out.push(ev_nm); out.push(" = load ptr, ptr "); out.push(ep_nm); out.push(", align $width\n")
                     (fn_nm, ev_nm)
                 },
             }
             out.push("  %ctr_fn_ok_"); out.push_u64(n); out.push(" = icmp ne ptr "); out.push(fn_ssa); out.push(", null\n")
             out.push("  br i1 %ctr_fn_ok_"); out.push_u64(n); out.push(", label %ctr_ic_"); out.push_u64(n); out.push(", label %ctr_bad_"); out.push_u64(n); out.push(", !prof !1\n")
             out.push("ctr_ic_"); out.push_u64(n); out.push(":\n")
-            let arg_list: str = cont_render_zero_call_args(abi, ContCallForm.Indirect, sret_ty, sret_ptr, blame_ptr, env_ir)?
+            let arg_list: str = cont_render_resume_args(mut out, mut fe, c, layout, sf, slot_cells, abi, sret_ty, sret_ptr, .Indirect, blame_ptr, env_ir)?
             cont_emit_resume_call_instr(mut out, fe, n, abi, fn_ssa, arg_list, dest)?
             out.push("  br label %"); out.push(labels.check); out.push("\n")
             out.push("ctr_bad_"); out.push_u64(n); out.push(":\n")

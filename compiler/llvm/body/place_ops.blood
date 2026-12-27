@@ -14,7 +14,7 @@ priv fn push_store_place(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut mem
     if staged_whole(ctx.c, place) { return }
     if place.projections.len() == 0 {
         match fe.frame.slots[place.root.to_u64()] {
-            SlotStorage.IndirectPtr => {
+            SlotStorage.IndirectPtr if !(fe.cont_split && ctx.c.f.slots[place.root.to_u64()].kind is .ParamInout) => {
                 if reg_borrow_place_slot(fe, src) is Option.Some(value) {
                     if value == place.root { return }
                 }
@@ -45,7 +45,7 @@ priv fn push_store_place(mut out: str, mut fe: FnEmitter, ctx: PlaceCtx, mut mem
             init_value(mut out, mut fe, ctx.c, ctx.m, mut memo, src, ptr, CopyMode.Move)?
         } else {
             let take = moving(fe, ctx.c, ctx.m, mut memo.abi, src)
-            replace_value(mut out, mut fe, ctx.c, ctx.m, mut memo, ty, src, ptr, ReplaceOld.Drop, if take { ReplaceSrc.Move } else { ReplaceSrc.Clone })?
+            replace_value(mut out, mut fe, ctx.c, ctx.m, mut memo, ty, src, ptr, ReplaceOld.Drop, if take { ReplaceSrc.Move } else { ReplaceSrc.Clone }, if place.projections.is_empty() { .Some(place.root) } else { .None })?
         }
     }
     if (place_has_union_field(place) || place_targets_union_slice(fe, place)) && ty_may_have_padding(ctx.m, mut memo.abi, ty, 0) {

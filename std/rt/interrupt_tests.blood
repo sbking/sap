@@ -41,7 +41,7 @@ test "interrupt_mask_enter/leave nest, ignore bare pending bit, and preserve pen
     interrupt_state_set(CONT_STATE_INTERRUPTED)
     assert interrupt_state_get() == CONT_STATE_INTERRUPTED
     let (sm, ss) = interrupt_save_clear()
-    assert sm == TLS_MASK_PENDING_BIT && ss == CONT_STATE_INTERRUPTED
+    assert sm == TLS_MASK_PENDING_BIT && ss.state == CONT_STATE_INTERRUPTED
     assert tls_get(TLS_MASK_DEPTH) == 0u64 && interrupt_state_get() == CONT_STATE_RUNNING
     interrupt_restore(sm, ss)
     assert tls_get(TLS_MASK_DEPTH) == TLS_MASK_PENDING_BIT && interrupt_state_get() == CONT_STATE_INTERRUPTED

@@ -1725,7 +1725,7 @@ priv fn det_fork_id(frame: ScopeFrame, job: || -> ()) -> u64 {
     // `JOB_INLINE_BIT`) is also saved and restored, on normal return and on that unwind.
     let fiber = if std.perf.steps() == 0 {
         let prev_mask = std.rt.tls_get(std.rt.TLS_MASK_DEPTH)
-        let prev_cont = std.rt.tls_get(std.rt.TLS_CONT_STATE)
+        let prev_cont = std.rt.continuation_state()
         let prev_job_id = std.rt.tls_get(std.rt.TLS_JOB_ID)
         let cleanup_node = par_cleanup_blank()
         let cleanup_at = par_cleanup_addr(cleanup_node)

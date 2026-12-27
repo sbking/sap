@@ -370,7 +370,7 @@ priv fn push_term_succs(term: BirTerminator, id_to_idx: Map<u32, u64>, mut out: 
     }
 }
 
-priv fn reachable_blocks(f: BirFunction) -> Vec<bool> {
+priv fn reachable_blocks(f: BirFunction, entry: u64 = 0) -> Vec<bool> {
     let nb: u64 = f.blocks.len()
     if nb == 0u64 { return [] }
     if nb == 1u64 { return [true] }
@@ -379,8 +379,8 @@ priv fn reachable_blocks(f: BirFunction) -> Vec<bool> {
     let seen: Vec<bool> = Vec.filled(nb, false)
     let work: Vec<u64> = Vec.with_capacity(nb)
     let succs: Vec<u64> = Vec.new()
-    seen[0u64] = true
-    work.push(0u64)
+    seen[entry] = true
+    work.push(entry)
     let head: u64 = 0u64
     while head < work.len() {
         let bi: u64 = work[head]

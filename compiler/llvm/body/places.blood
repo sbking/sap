@@ -788,7 +788,7 @@ priv fn walk_storage(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mu
         }
         .Dead => fail BodyGap { reason: "dead slot ${place.root} has no storage" }
         SlotStorage.IndirectPtr { cell } => {
-            if mutable { fail BodyGap { reason: "mutable walk of a borrowed pointer slot" } }
+            if mutable && !(fe.cont_split && c.f.slots[place.root.to_u64()].kind is .ParamInout) { fail BodyGap { reason: "mutable walk of a borrowed pointer slot" } }
             let ln = fresh_tmp(mut fe)
             emit_ir1(mut out, fe, "  %lp_~n = load ptr, ptr ~0, align ~p\n", ln, cell)
             ir_id("%lp_", ln)
@@ -1413,6 +1413,7 @@ pub fn push_take_slot(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut m
 pub fn consume_slot_place(mut out: str, fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, slot: u32, ty: u32, ptr: str) {
     let s = c.f.slots[slot.to_u64()]
     let flags = c.ownership.slots[slot.to_u64()]
+    cont_set_occupied(mut out, fe, slot, .Uninit)
     if s.guarded { emit_ir1(mut out, fe, "  store i1 false, ptr %full_~0, align 1\n", 0, ir_id("", slot.to_u64())) }
     else if !(s.ownership is BirSlotOwn.Lexical) && !flags.borrowed && flags.needs_zero { zero_value(mut out, fe, c, m, mut memo, ty, ptr, ValueStorage.Slot) }
 }

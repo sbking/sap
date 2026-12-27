@@ -84,16 +84,16 @@ priv fn fl_t_cu8(dst: u32, bits: u64) -> BirInst {
 priv fn fl_t_assert_packed(lay: FnFrameLayout) {
     for si in 0u64..lay.sites.len() {
         let sf = lay.sites[si]
-        assert sf.align >= CONT_FRAME_HEADER_ALIGN && (sf.align & (sf.align - 1u64)) == 0u64
+        assert sf.align >= lay.ptr_bytes && (sf.align & (sf.align - 1u64)) == 0u64
         if sf.size > 0u64 {
-            assert sf.size >= CONT_FRAME_HEADER_BYTES && sf.size % sf.align == 0u64
-            assert sf.payload_bytes == sf.size - CONT_FRAME_HEADER_BYTES
+            assert sf.size >= cont_header_bytes(lay.ptr_bytes) && sf.size % sf.align == 0u64
+            assert sf.payload_bytes == sf.size - cont_header_bytes(lay.ptr_bytes)
         }
         let lo: u64 = sf.field_start
         let hi: u64 = lo + sf.field_len
         for a in lo..hi {
             let fa = lay.fields[a]
-            assert fa.offset >= CONT_FRAME_HEADER_BYTES
+            assert fa.offset >= cont_header_bytes(lay.ptr_bytes)
             if fa.size > 0u64 {
                 assert fa.offset % fa.align == 0u64 && fa.offset + fa.size <= sf.size
             }
@@ -129,7 +129,7 @@ priv fn fl_t_find_slot(lay: FnFrameLayout, site_idx: u64, sid: u32) -> Option<Fr
     Option.None
 }
 
-test "frame_layout: backfill (16 B / 32 B with 16 B Fn), ZST omission, and CallFn non-owning callee" {
+test "frame_layout: pointer-aligned header and packed fields, ZST omission, and CallFn non-owning callee" {
     let w = empty_wire()
     let m = w.module
     let t_unit: u32 = 0u32; m.types.push(BirTypeNode.Unit)
@@ -141,7 +141,7 @@ test "frame_layout: backfill (16 B / 32 B with 16 B Fn), ZST omission, and CallF
     let d_f: u32 = fl_t_ref(mut m, "demo.pack")
     let d_compact: u32 = fl_t_ref(mut m, "demo.compact")
 
-    // Compact (u32, u64): header [0..4), r0 u32 [4..8), r1 u64 [8..16) => 16 B (align 8).
+    // The descriptor ends at +16. Pack u64 before u32, then align the frame to 8.
     let own_c = fl_t_plain_own(5u64, 0u64, [5u64])
     let f_c = fl_t_fn(d_compact, t_u32, [t_u32, t_u64, t_u32, t_u64, t_u32], [], [], [fl_t_ret(0u32, [
         fl_t_c32(0u32, 1u64),
@@ -154,16 +154,16 @@ test "frame_layout: backfill (16 B / 32 B with 16 B Fn), ZST omission, and CallF
     let lay_c = frame_layout_run(m, mut memo, f_c, [SuspendCallSite { fn_def: d_compact, block_id: 0u32, inst_idx: 2u32 }], FrameLayoutConfig {})
     assert !lay_c.has_errors && lay_c.emit_ready
     fl_t_assert_packed(lay_c)
-    assert lay_c.sites[0u64].size == 16u64 && lay_c.sites[0u64].align == 8u64
+    assert lay_c.sites[0u64].size == 32u64 && lay_c.sites[0u64].align == 8u64
     let f_r0 = fl_t_find_reg(lay_c, 0u64, 0u32)
     let f_r1 = fl_t_find_reg(lay_c, 0u64, 1u32)
-    assert f_r0 is Option.Some { value: FrameField { offset: 4u64, size: 4u64, .. } }
-    assert f_r1 is Option.Some { value: FrameField { offset: 8u64, size: 8u64, .. } }
+    assert f_r0 is Option.Some { value: FrameField { offset: 24u64, size: 4u64, .. } }
+    assert f_r1 is Option.Some { value: FrameField { offset: 16u64, size: 8u64, .. } }
 
     // With 16-byte non-owning BirTypeNode.Fn (r4) in CallFn's dead_uses and single_use_dead:
-    // Site 0: r0 (4 B @ 4), r4 Fn (16 B @ 8, Copy), r1 (8 B @ 24) => 32 B; r2 unit, r3 u8 omitted.
+    // Site 0 saves r4 Fn, r1 and r0. The unit r2 and unused r3 are omitted.
     // Site 1 (CallFn): r4 needs no drop, so it is not spilled and only an 8 B ResumeTarget
-    // (offset 8, total 16 B, Copy, drop_on_interrupt: false) is recorded.
+    // (offset 16, total 24 B, Copy, drop_on_interrupt: false) is recorded.
     let own_f = fl_t_plain_own(9u64, 0u64, [10u64])
     own_f.blocks[0u64].insts[9u64].dead_uses = [4u32]
     own_f.blocks[0u64].insts[9u64].single_use_dead = [4u32]
@@ -185,16 +185,25 @@ test "frame_layout: backfill (16 B / 32 B with 16 B Fn), ZST omission, and CallF
     assert !lay.has_errors && lay.emit_ready
     fl_t_assert_packed(lay)
     assert lay.sites[0u64].state_id == 1u16 && lay.sites[0u64].site == s0
-    assert lay.sites[0u64].size == 32u64 && lay.sites[0u64].align == 8u64 && lay.sites[0u64].field_len == 3u64
+    assert lay.sites[0u64].size == 48u64 && lay.sites[0u64].align == 8u64 && lay.sites[0u64].field_len == 3u64
     let r4_s0 = fl_t_find_reg(lay, 0u64, 4u32)
     assert r4_s0 is .Some(FrameField { size: 16u64, ownership: .Copy, drop_on_interrupt: false, .. })
     assert lay.sites[1u64].state_id == 2u16 && lay.sites[1u64].site == s1
     assert lay.sites[1u64].kind is FrameSiteKind.IndirectCall
-    assert lay.sites[1u64].size == 16u64 && lay.sites[1u64].align == 8u64 && lay.sites[1u64].field_len == 1u64
+    assert lay.sites[1u64].size == 24u64 && lay.sites[1u64].align == 8u64 && lay.sites[1u64].field_len == 1u64
     let r4_s1 = fl_t_find_reg(lay, 1u64, 4u32)
     assert r4_s1 is .None
     let f1 = lay.fields[lay.sites[1u64].field_start]
-    assert f1.kind is .ResumeTarget && f1.offset == 8u64 && f1.size == 8u64 && f1.align == 8u64 && f1.ownership is .Copy && !f1.drop_on_interrupt
+    assert f1.kind is .ResumeTarget && f1.offset == 16u64 && f1.size == 8u64 && f1.align == 8u64 && f1.ownership is .Copy && !f1.drop_on_interrupt
+
+    assert f1.suffix_access is .MutOrMove && lay.sites[1].abort_block is .None
+    let wasm = abi_memo_at(m, .B32)
+    let small = frame_layout_run(m, mut wasm, f, [s1, s0], FrameLayoutConfig {})
+    assert small.emit_ready && small.ptr_bytes == 4
+    fl_t_assert_packed(small)
+    assert small.sites[1].size == 12 && small.sites[1].align == 4
+    let target = small.fields[small.sites[1].field_start]
+    assert target.kind is .ResumeTarget && target.offset == 8 && target.size == 4
 
     assert cont_materialized_bytes(0u64, 0u16, 1u64) == Option.Some(96u64)
     assert cont_materialized_bytes(32u64, 2u16, 8u64) == Option.Some(96u64 + 64u64 + 32u64 + 7u64)
@@ -672,4 +681,32 @@ test "frame_layout: a volatile load carries an address a volatile store saved" {
         let l = frame_layout_run(m, mut memo, f, [SuspendCallSite { fn_def: d_fn, block_id: 0, inst_idx: 5 }], FrameLayoutConfig {})
         assert fl_t_has_issue(l, .TlsAddrAcrossSuspend) == (val == 2)
     }
+}
+
+test "frame_layout: only a pinned effect parameter may spill as an external borrow" {
+    let w = empty_wire()
+    let m = w.module
+    m.types = [.Scalar { scalar: .U64 }, .Unit, .Scalar { scalar: .U32 }]
+    let d = fl_t_ref(mut m, "demo.borrow")
+    let leaf = fl_t_ref(mut m, "demo.leaf")
+    let own = fl_t_plain_own(4, 1, [4])
+    own.slots[0].borrowed = true
+    own.blocks[0].entry = [.Init]
+    let f = fl_t_fn(d, 0, [0, 2, 1, 0],
+        [BirSlot { id: 0, name: "outer", ty: 0, kind: .ParamInout }],
+        [BirParam { name: "outer", slot: 0, ty: 0, convention: .Inout }],
+        [fl_t_ret(0, [
+            fl_t_c64(0, 0), fl_t_c32(1, 0),
+            fl_t_inst(.Call { dst: 2, callee: leaf, args: [] }),
+            fl_t_inst(.LoadPlace { dst: 3, place: BirPlace { root: 0, projections: [] } }),
+        ], 3)], .Some(own))
+    let site = SuspendCallSite { fn_def: d, block_id: 0, inst_idx: 2 }
+    let memo = abi_memo_at(m, .B32)
+    let effects = FrameLayoutConfig { allow_external_borrows: true }
+    assert fl_t_has_issue(frame_layout_run(m, mut memo, f, [site], FrameLayoutConfig {}), .BorrowedSlotAcrossSuspend)
+    let allowed = frame_layout_run(m, mut memo, f, [site], effects)
+    assert allowed.emit_ready
+    assert fl_t_find_slot(allowed, 0, 0) is .Some(FrameField { ownership: .ExternalBorrow, size: 4, drop_on_interrupt: false, .. })
+    f.blocks[0].insts[2] = fl_t_park(0, 1)
+    assert fl_t_has_issue(frame_layout_run(m, mut memo, f, [site], effects), .BorrowedSlotAcrossSuspend)
 }

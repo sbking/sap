@@ -209,7 +209,8 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
         source: run.source.clone(), signal_safe: f.signal_safe,
         clmul_override: run.clmul_override, clmul_twin_callees: run.clmul_twin_callees.clone(),
     }
-    if !target_is_wasm(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
+    fe.cont_split = has_cont_req
+    if !has_cont_req && !target_is_wasm(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
     run.state = fe
     let homes = home_function(m, mut e.memo, c, ops)
     if has_cont_req {
@@ -217,7 +218,7 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
             if !(homes.regs[ri] is RegHome.Dead) { homes.regs[ri] = RegHome.ScratchAlloca }
         }
         for si in 0u64..homes.slots.len() {
-            if homes.slots[si] is SlotHome.SretOut || homes.slots[si] is SlotHome.Join { homes.slots[si] = SlotHome.Own }
+            if homes.slots[si] is .SretOut | .Join | .BorrowPtr { homes.slots[si] = SlotHome.Own }
         }
         homes.lifetimes = []
         homes.buf_pushes = []
@@ -268,6 +269,11 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
     let cont_on: bool = false
     if std.mem.replace(mut run.cont_req, Option<ContSplitRequest>.None) is Option.Some(creq) {
         let cplan = cont_bind_emit_plan(m, mut e.memo, c, mut run.state, move creq)?
+        for si in 0..run.state.cont_occupancy.len() {
+            cont_set_occupied(mut e.out, run.state, si.to_u32(), .Uninit)
+        }
+        cplan.entry_cells = e.out.clone()
+        cplan.entry_regs = run.state.frame.regs.clone()
         cont_emit_prologue(mut e.out, mut run.state, c, cplan.layout, "cont_enter")?
         e.out.push("cont_enter:\n")
         run.cont_plan = Option.Some(move cplan)
@@ -305,6 +311,9 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
     let tre = plan_checked_add_tre(m, mut e.memo.abi, c, ops, run.state.frame, tre_gates)
     if tre.active { emit_tre_entry(mut e.out, mut run.state, tre, e.memo.abi.ptr) }
     fn_bind_params(mut e.out, run.state, m, mut e.memo.abi, f, c.abi, slots)
+    if cont_on {
+        for param in f.params { cont_set_occupied(mut e.out, run.state, param.slot, .Init) }
+    }
     let scopes: Vec<u64> = if e.md.mode is .Lines && run.source is .Some(src) {
         dwarf_variables(mut e, m, c, run.state.frame.slots, homes.slots, src, sp)
     } else { [] }
@@ -432,7 +441,7 @@ priv fn emit_vec_lit_step(
     done
 }
 
-pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { BodyGap } {
+pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule, abort_blocks: [bool]) fails { BodyGap } {
     let next: u64 = 0
     let marker: u64 = 0
     let buf_cursor: u64 = 0
@@ -465,7 +474,7 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
     }
     let tre = plan_checked_add_tre(m, mut e.memo.abi, run.ctx, run.ops, run.state.frame, tre_gates)
     let tre_ret = tre_ret_of(tre)
-    let ret = RetEmit { plan: return_epilogue(m, mut e.memo.abi, run.ctx) }
+    let ret = RetEmit { plan: if cont_on { RetEpilogue.Inline } else { return_epilogue(m, mut e.memo.abi, run.ctx) } }
     let cm = if cont_on { CoercedMerge {} } else { coerced_merge_plan(run, ret) }
     let steps_on = !(run.state.steps is StepCount.Off)
     let batch_steps = steps_on && run.state.monotonic_contracts
@@ -487,8 +496,12 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
     let cow_defs: Vec<u32> = Vec.new()
     let cow_reads: Vec<u32> = Vec.new()
     let cow_slots: Vec<u32> = Vec.new()
-    let dbg_on = e.md.debug; let last_line: u64 = 18446744073709551615u64; let last_col: u64 = 18446744073709551615u64; let last_loc: u64 = 0
+    let dbg_on = e.md.debug && abort_blocks.is_empty(); let last_line: u64 = 18446744073709551615u64; let last_col: u64 = 18446744073709551615u64; let last_loc: u64 = 0
     for b in 0..run.ctx.f.blocks.len() {
+        if !abort_blocks.is_empty() && !abort_blocks[b] {
+            next += run.ctx.f.blocks[b].insts.len()
+            continue
+        }
         if tail_fail.active && tail_fail.skip_blocks[b] {
             next = next + run.ctx.f.blocks[b].insts.len()
             while marker < run.flow.lifetimes.len() && run.flow.lifetimes[marker].inst < next { marker += 1 }
@@ -657,6 +670,7 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
                 } else {
                     if run.cont_plan is Option.Some(cplan) {
                         if cont_find_site_idx(cplan, id, j) is Option.Some(csi) {
+                            if !abort_blocks.is_empty() { fail BodyGap { reason: "continuation abort cleanup cannot suspend" } }
                             let ac = cont_make_active_call(m, run.ctx, cplan, run.ops[next], csi)
                             cont_hit_sid = ac.state_id
                             cont_hit_park = run.ops[next] is BirOp.Park { op: ParkOp.Wait, .. }
@@ -683,6 +697,19 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
                 }
                 if had_alias { run.state.active_alias_md = "" }
             }
+            if cont_on {
+                // StorePlace includes solved Fill/Replace. Ownership deltas cover
+                // transfers at calls, partial owners becoming empty and implicit inits.
+                let changes = run.ctx.ownership.blocks[b].insts[j].changes
+                let stored: Option<u32> = if run.ops[next] is .StorePlace { place, .. } && place.projections.is_empty() {
+                    cont_set_occupied(mut e.out, run.state, place.root, .Init)
+                    .Some(place.root)
+                } else { Option<u32>.None }
+                for change in changes {
+                    if stored is .Some(id) && change.slot == id && change.state is .Init { continue }
+                    cont_set_occupied(mut e.out, run.state, change.slot, change.state)
+                }
+            }
             if run.ctx.ownership.blocks[b].insts[j].changes.len() > 0 { step_ownership(mut run.state.states, run.ctx.ownership.blocks[b].insts[j]) }
             if run.ctx.ownership.blocks[b].insts[j].dead_uses.len() > 0 || run.state.moved.len() > 0 || run.ctx.ownership.blocks[b].insts[j].unused_def is Option.Some { post_kills(mut e.out, mut run.state, run.ctx, m, mut e.memo, run.ctx.ownership.blocks[b].insts[j], run.ops[next])? }
             if marker < run.flow.lifetimes.len() { push_lifetimes(mut e.out, run.state, run.flow.lifetimes, mut marker, next, .End)? }
@@ -708,6 +735,11 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
         if batch_steps {
             step_charge_n(mut e.out, mut run.state, pending_steps + 1u64, term_origin(run.ctx.f.blocks[b].term))
         } else if steps_on { step_charge(mut e.out, mut run.state, term_origin(run.ctx.f.blocks[b].term)) }
+        if !abort_blocks.is_empty() && run.ctx.f.blocks[b].term is .Return | .Interrupt {
+            cleanup_slots(mut e.out, mut run.state, run.ctx, m, mut e.memo)?
+            e.out.push("  ret void\n")
+            continue
+        }
         if jt.active && jt.edge_start[b] < jt.edge_end[b] {
             let term = jt_rewrite_term(jt, b, run.ctx.f.blocks[b].term)
             if term_branches_back(term, id) { run.state.looped = true }
@@ -726,8 +758,10 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule) fails { 
     }
     if buf_cursor != run.flow.buf_pushes.len() { fail BodyGap { reason: "unconsumed DestBuf plan at end of function" } }
     if run.state.cow_active.len() > 0u64 { run.state.cow_active.clear() }
-    if run.cont_plan is Option.Some(cplan) {
-        cont_emit_all_site_blocks(mut e.out, mut run.state, run.ctx, m, mut e.memo, cplan)?
+    if abort_blocks.is_empty() {
+        if run.cont_plan is .Some(cplan) {
+            cont_emit_all_site_blocks(mut e.out, mut run.state, run.ctx, m, mut e.memo, cplan)?
+        }
     }
     push_coerced_merge_epilogue(mut e.out, mut run.state, cm)
     push_return_epilogue(mut e.out, mut run.state, run.ctx, m, mut e.memo, ret)?
@@ -821,7 +855,8 @@ pub fn push_walk_op(mut e: Emit, mut run: FnEmit, m: BirModule, at: u64) fails {
 /// The body moves out of `e.out`, which is left empty.
 pub fn emit_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef fails { BodyGap } {
     let def = prepare_function(mut e, mut run, m)?
-    emit_function_blocks(mut e, mut run, m)?
+    emit_function_blocks(mut e, mut run, m, [])?
+    if run.cont_plan is .Some { cont_emit_drop_helpers(mut e, mut run, m)? }
     if run.ctx.target is LlvmTarget.Wasm32Unknown && (run.ctx.rt_mode is RtMode.Library || run.ctx.rt_mode is RtMode.HostExport) && !run.ctx.f.signal_safe {
         record_wasm_host_export_demands(mut e.traps, def.sym, m, mut e.memo, run.ctx.f, run.ops, run.state.traps.trap_interns > 0u64)
     }

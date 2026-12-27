@@ -108,6 +108,7 @@ priv fn freestanding_rt_ir(rt: RtInput, target: LlvmTarget, pages: FreestandingP
     let arena_release = emit_rt_arena_release_decl(mut out, rt)
     push_freestanding_cell_and_arena(mut out, target, link, rt.mode, frame, arena_release)
     push_freestanding_unwind_and_jobs(mut out, link)
+    push_freestanding_cont(mut out, target, rt.mode, link)
     let suffix = target_cpu_attr_suffix(rt.target_attrs)
     out.push("\nattributes #0 = { nounwind \"no-builtins\" \"frame-pointer\"=\"non-leaf\" \"less-precise-fpmad\"=\"false\" \"no-infs-fp-math\"=\"false\" \"no-nans-fp-math\"=\"false\" \"unsafe-fp-math\"=\"false\"${suffix} }\nattributes #1 = { cold noreturn nounwind \"no-builtins\" }\n")
     out
@@ -267,6 +268,71 @@ priv fn push_freestanding_alloc_helpers(mut out: str, pages: FreestandingPageSou
         ("verify", ["%blk = phi i32 [ %sblk, %sh_ok ], [ %hdr, %plain ]", "%min_sz = phi i32 [ 48, %sh_ok ], [ 32, %plain ]", "%bp = inttoptr i32 %blk to ptr", "%btag = load i32, ptr %bp, align 4", "%fl = and i32 %btag, 13", "%ok_fl = icmp eq i32 %fl, 1", "%sz = and i32 %btag, -16", "%max_sz = sub i32 %top, %blk", "%ok_lo = icmp uge i32 %sz, %min_sz", "%ok_hi = icmp ule i32 %sz, %max_sz", "%ok0 = and i1 %ok_fl, %ok_lo", "%ok1 = and i1 %ok0, %ok_hi", "br i1 %ok1, label %good, label %bad"]),
         ("good", ["ret i32 %blk"]),
         ("bad", ["ret i32 0"]),
+    ])
+}
+
+/// The single-threaded fallback only accepts detached captures without outstanding
+/// scheduler pins. Reverse the chain in its headers, restoring each before the call.
+priv fn push_freestanding_cont_drop(mut out: str, link: str) {
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_DROP_CHAIN}(i64 %hdr) cold #0", [
+        ("entry", ["%null = icmp eq i64 %hdr, 0", "br i1 %null, label %done, label %check"]),
+        ("check", [
+            "%h = inttoptr i64 %hdr to ptr", "%sp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_SCHED_STATE}",
+            "%state = load i64, ptr %sp, align 8", "%owned = icmp eq i64 %state, ${std.rt.CONT_SCHED_OWNED}",
+            "%running = icmp eq i64 %state, ${std.rt.CONT_SCHED_RUNNING}", "%exclusive = or i1 %owned, %running",
+            "%ctlp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_HDR_BYTES + std.rt.WAIT_ROUND_CTL}",
+            "%ctl = load i64, ptr %ctlp, align 8", "%pins = and i64 %ctl, 1048320", "%unpinned = icmp eq i64 %pins, 0",
+            "%ok = and i1 %exclusive, %unpinned", "br i1 %ok, label %start, label %bad",
+        ]),
+        ("start", [
+            "%offp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PAYLOAD_OFF}", "%off = load i64, ptr %offp, align 8",
+            "%lp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_LAYOUT}", "%length = load i32, ptr %lp, align 4",
+            "%len = zext i32 %length to i64", "%first = add i64 %hdr, %off", "%end = add i64 %first, %len",
+            "%empty = icmp eq i32 %length, 0", "br i1 %empty, label %free, label %walk",
+        ]),
+        ("walk", [
+            "%cur = phi i64 [ %first, %start ], [ %next, %collect ]", "%prev = phi i64 [ %first, %start ], [ %cur, %collect ]",
+            "%left = sub i64 %end, %cur", "%enough = icmp uge i64 %left, 8", "%low = and i64 %cur, 3",
+            "%aligned = icmp eq i64 %low, 0", "%valid = and i1 %enough, %aligned", "br i1 %valid, label %read, label %bad",
+        ]),
+        ("read", [
+            "%f = inttoptr i64 %cur to ptr", "%dp = getelementptr i8, ptr %f, i32 4", "%desc = load ptr, ptr %dp, align 4",
+            "%missing = icmp eq ptr %desc, null", "br i1 %missing, label %bad, label %validate",
+        ]),
+        ("validate", [
+            "%cb = load ptr, ptr %desc, align 4", "%callable = icmp ne ptr %cb, null",
+            "%szp = getelementptr i8, ptr %desc, i32 8", "%sz = load i32, ptr %szp, align 4",
+            "%idp = getelementptr i8, ptr %desc, i32 12", "%id = load i16, ptr %idp, align 2",
+            "%actual = load i16, ptr %f, align 2", "%same = icmp eq i16 %id, %actual", "%nonzero = icmp ne i16 %id, 0",
+            "%idok = and i1 %same, %nonzero", "%descok = and i1 %idok, %callable",
+            "%padp = getelementptr i8, ptr %f, i32 2", "%pad = load i16, ptr %padp, align 2",
+            "%padok = icmp ult i16 %pad, ${std.rt.CONT_SCRATCH_MAX_ALIGN}", "%size = zext i32 %sz to i64",
+            "%padding = zext i16 %pad to i64", "%step = add i64 %size, %padding", "%fits = icmp ule i64 %step, %left",
+            "%min = icmp uge i32 %sz, 8", "%rem = and i32 %sz, 3", "%mult = icmp eq i32 %rem, 0",
+            "%sizeok = and i1 %min, %mult", "%range = and i1 %fits, %padok", "%extent = and i1 %range, %sizeok",
+            "%good = and i1 %descok, %extent", "br i1 %good, label %collect, label %bad",
+        ]),
+        ("collect", [
+            "%back = sub i64 %cur, %prev", "%dist = trunc i64 %back to i32", "store i32 %dist, ptr %f, align 4",
+            "%next = add i64 %cur, %step", "%last = icmp eq i64 %next, %end", "br i1 %last, label %drop, label %walk",
+        ]),
+        ("drop", [
+            "%here = phi i64 [ %cur, %collect ], [ %outer, %drop ]", "%inner = phi i64 [ %end, %collect ], [ %here, %drop ]",
+            "%frame = inttoptr i64 %here to ptr", "%distance = load i32, ptr %frame, align 4",
+            "%d = zext i32 %distance to i64", "%outer = sub i64 %here, %d",
+            "%addr = getelementptr i8, ptr %frame, i32 4", "%info = load ptr, ptr %addr, align 4",
+            "%fn = load ptr, ptr %info, align 4", "%sptr = getelementptr i8, ptr %info, i32 8", "%bytes = load i32, ptr %sptr, align 4",
+            "%iptr = getelementptr i8, ptr %info, i32 12", "%sid = load i16, ptr %iptr, align 2",
+            "%span = sub i64 %inner, %here", "%span32 = trunc i64 %span to i32", "%gap = sub i32 %span32, %bytes",
+            "%gap16 = trunc i32 %gap to i16", "%pptr = getelementptr i8, ptr %frame, i32 2",
+            "store i16 %sid, ptr %frame, align 2", "store i16 %gap16, ptr %pptr, align 2",
+            "call void %fn(ptr %frame, i16 zeroext %sid)", "%root = icmp eq i32 %distance, 0",
+            "br i1 %root, label %free, label %drop",
+        ]),
+        ("free", ["%rp = getelementptr i8, ptr %h, i32 -8", "%raw = load ptr, ptr %rp, align 4",
+            "call void @__blood_wasm_free(ptr %raw)", "br label %done"]),
+        ("done", ["ret void"]),
+        ("bad", ["call void @llvm.trap()", "unreachable"]),
     ])
 }
 
@@ -821,4 +887,99 @@ priv fn push_freestanding_unwind_and_jobs(mut out: str, link: str) {
     out.push("define ${link}void @__blood_crash_handler(i32 %signo, ptr %info, ptr %uc) cold noinline #0 {\nentry:\n  ret void\n}\n")
     out.push("define ${link}void @__blood_rt_thread_init() cold noinline #0 {\nentry:\n  ret void\n}\n")
     out.push("define ${link}void @__blood_rt_init() cold noinline #0 {\nentry:\n  ret void\n}\n")
+}
+
+/// Weak C entrypoints for standalone split units. The linked std.rt definitions,
+/// when present, take precedence. Scratch and TLS words stay u64 on 32-bit targets.
+priv fn push_freestanding_cont(mut out: str, target: LlvmTarget, mode: RtMode, link: str) {
+    let tls = rt_tls_addr_call(mode, target, rt_singleton(.Tls).sym)
+    let head = "%head = getelementptr i8, ptr %tls, i32 ${std.rt.TLS_PROMPT_HEAD}"
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_PROMPT_PUSH}(i64 %addr) #0", [
+        ("entry", ["%tls = $tls", head.clone(), "%old = load i64, ptr %head, align 8",
+            "%same = icmp eq i64 %old, %addr", "%null = icmp eq i64 %addr, 0", "%bad = or i1 %null, %same",
+            "br i1 %bad, label %trap, label %push"]),
+        ("push", ["%p = inttoptr i64 %addr to ptr", "%prev = inttoptr i64 %old to ptr",
+            "store ptr %prev, ptr %p, align 4", "store i64 %addr, ptr %head, align 8", "ret void"]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_PROMPT_POP}(i64 %addr) #0", [
+        ("entry", ["%tls = $tls", head.clone(), "%old = load i64, ptr %head, align 8",
+            "%same = icmp eq i64 %old, %addr", "%valid = icmp ne i64 %addr, 0", "%ok = and i1 %valid, %same",
+            "br i1 %ok, label %pop, label %trap"]),
+        ("pop", ["%p = inttoptr i64 %addr to ptr", "%prev = load ptr, ptr %p, align 4",
+            "%next = ptrtoint ptr %prev to i64", "store i64 %next, ptr %head, align 8",
+            "store ptr null, ptr %p, align 4", "ret void"]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}i64 @${RT_HOOK_CONT_PROMPT_FIND}(i64 %effect) #0", [
+        ("entry", ["%tls = $tls", head, "%addr = load i64, ptr %head, align 8", "%first = inttoptr i64 %addr to ptr", "br label %loop"]),
+        ("loop", ["%p = phi ptr [ %first, %entry ], [ %prev, %check ]", "%end = icmp eq ptr %p, null",
+            "br i1 %end, label %done, label %check"]),
+        ("check", ["%idp = getelementptr i8, ptr %p, i32 8", "%id = load i64, ptr %idp, align 8",
+            "%same = icmp eq i64 %id, %effect", "%prev = load ptr, ptr %p, align 4",
+            "br i1 %same, label %done, label %loop"]),
+        ("done", ["%found = ptrtoint ptr %p to i64", "ret i64 %found"]),
+    ])
+    push_freestanding_cont_reserve(mut out, link)
+    push_freestanding_cont_drop(mut out, link)
+}
+
+/// Align from the end so the saved inner padding survives a grow. Only narrow
+/// sizes to i32 after checking the full extent of the new allocation.
+priv fn push_freestanding_cont_reserve(mut out: str, link: str) {
+    push_ir_fn(mut out, "define weak ${link}i64 $CONT_RESERVE_SYM(i64 %sp, i64 %bytes, i64 %align, i64 %id) cold noinline #0", [
+        ("entry", [
+            "%nz = icmp ne i64 %sp, 0", "%low = and i64 %sp, 7", "%al = icmp eq i64 %low, 0", "%sok = and i1 %nz, %al",
+            "%im1 = sub i64 %id, 1", "%iok = icmp ult i64 %im1, 65535",
+            "%a4 = icmp eq i64 %align, 4", "%a8 = icmp eq i64 %align, 8", "%a16 = icmp eq i64 %align, 16",
+            "%small = or i1 %a4, %a8", "%aok = or i1 %small, %a16",
+            "%am1 = sub i64 %align, 1", "%rem = and i64 %bytes, %am1", "%div = icmp eq i64 %rem, 0",
+            "%len = sub i64 %bytes, 8", "%fits = icmp ule i64 %len, 4294967287", "%bok = and i1 %div, %fits",
+            "%args = and i1 %sok, %iok", "%layout = and i1 %aok, %bok", "%ok = and i1 %args, %layout",
+            "br i1 %ok, label %reserve, label %fail",
+        ]),
+        ("reserve", [
+            "%s = inttoptr i64 %sp to ptr", "%lp = getelementptr i64, ptr %s, i32 1", "%cp = getelementptr i64, ptr %s, i32 2",
+            "%hp = getelementptr i64, ptr %s, i32 3", "%rp = getelementptr i64, ptr %s, i32 4", "%mp = getelementptr i64, ptr %s, i32 7",
+            "%base = load i64, ptr %s, align 8", "%limit = load i64, ptr %lp, align 8", "%cur = load i64, ptr %cp, align 8",
+            "%used = sub i64 %base, %cur", "%need = add i64 %used, %bytes", "%round = add i64 %need, %am1",
+            "%mask = sub i64 0, %align", "%total = and i64 %round, %mask", "%cap = sub i64 %base, %limit",
+            "%enough = icmp uge i64 %cap, %total", "br i1 %enough, label %write, label %grow",
+        ]),
+        ("grow", [
+            "%rounded = add i64 %total, 15", "%min = and i64 %rounded, -16", "%big = icmp ugt i64 %min, 4294967295",
+            "%allocations = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)",
+            "%deadline = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)",
+            "%count = load i64, ptr %allocations, align 8", "%budget = load i64, ptr %deadline, align 8",
+            "%over = icmp uge i64 %count, %budget", "%stop = or i1 %big, %over", "br i1 %stop, label %fail, label %allocate",
+        ]),
+        ("allocate", [
+            "%doubled = shl i64 %cap, 1", "%double = and i64 %doubled, -16", "%safe = icmp ule i64 %double, 4294967295",
+            "%larger = icmp ugt i64 %double, %min", "%growable = and i1 %safe, %larger",
+            "%desired = select i1 %growable, i64 %double, i64 %min", "%desired32 = trunc i64 %desired to i32",
+            "%size = call i32 @llvm.umax.i32(i32 %desired32, i32 ${std.rt.CONT_SCRATCH_BYTES})",
+            "%raw = call ptr @__blood_wasm_alloc(i32 %size, i32 16)", "%oom = icmp eq ptr %raw, null",
+            "br i1 %oom, label %fail, label %copy",
+        ]),
+        ("copy", [
+            "%n = zext i32 %size to i64", "%p = ptrtoint ptr %raw to i64", "%new = add i64 %p, %n",
+            "%next = add i64 %count, 1", "store i64 %next, ptr %allocations, align 8",
+            "%heap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_bytes)",
+            "%prev = load i64, ptr %heap, align 8", "%updated = add i64 %prev, %n", "store i64 %updated, ptr %heap, align 8",
+            "%dst = sub i64 %new, %used", "%to = inttoptr i64 %dst to ptr", "%from = inttoptr i64 %cur to ptr",
+            "%len32 = trunc i64 %used to i32", "call void @llvm.memcpy.p0.p0.i32(ptr %to, ptr %from, i32 %len32, i1 false)",
+            "%old = load ptr, ptr %rp, align 4", "call void @__blood_wasm_free(ptr %old)",
+            "store i64 %new, ptr %s, align 8", "store i64 %p, ptr %lp, align 8",
+            "store i64 1, ptr %hp, align 8", "store i64 %p, ptr %rp, align 8", "br label %write",
+        ]),
+        ("write", [
+            "%end = phi i64 [ %base, %reserve ], [ %new, %copy ]", "%frame = sub i64 %end, %total",
+            "%maximum = load i64, ptr %mp, align 8", "%raise = icmp ugt i64 %align, %maximum",
+            "%max = select i1 %raise, i64 %align, i64 %maximum", "store i64 %max, ptr %mp, align 8",
+            "store i64 %frame, ptr %cp, align 8", "%f = inttoptr i64 %frame to ptr", "%padp = getelementptr i8, ptr %f, i32 2",
+            "%pad = sub i64 %total, %need", "%pad16 = trunc i64 %pad to i16", "%sid = trunc i64 %id to i16",
+            "store i16 %sid, ptr %f, align 2", "store i16 %pad16, ptr %padp, align 2", "ret i64 %frame",
+        ]),
+        ("fail", ["ret i64 0"]),
+    ])
 }

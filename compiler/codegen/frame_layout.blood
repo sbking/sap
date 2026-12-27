@@ -1,8 +1,8 @@
 /// Per-suspend-point callee-private frame layout, liveness, and spill validation over BIR.
 ///
 /// Computes live-across-suspend registers and slots for `may_suspend` functions
-/// ([[SuspendAnalysis]]), packs each suspend site's snapshot independently with a 4-byte resume
-/// header (`state: u16` at `+0`, `inner_pad: u16` at `+2`) and alignment-hole backfilling, packs
+/// ([[SuspendAnalysis]]), packs each suspend site's snapshot independently with a two-word header
+/// (`state: u16`, `inner_pad: u16`, then a pointer-aligned descriptor) and alignment-hole backfilling, packs
 /// drop-flag bitsets for `SlotState.Maybe` owning/linear slots, and enforces fail-closed
 /// validation for borrows, call-boundary arguments, `MakeStackFn` capture cells, address-taken
 /// slots, thread-local addresses, linear move/drop rules, `ContScratch` alignment (`<= 16`), and
@@ -12,20 +12,19 @@
 /// and are never added to `CalleeAbi` or any wire format. Because downward `ContScratch` unwinding
 /// saves at most one suspend site per active call frame and destroys the frame on resume, sites
 /// within one function never coexist and are packed independently. Zero-sized fields are
-/// addressless (`offset = CONT_FRAME_HEADER_BYTES`, `align = 1`) and do not elevate frame size or
+/// addressless (`offset = header size`, `align = 1`) and do not elevate frame size or
 /// alignment; `Copy`, `Static`, and `Borrowed` ZSTs are omitted while `Linear` / `Owned` ZSTs
 /// remain recorded.
 namespace compiler
 
-/// Fixed per-callee frame header size in bytes: `state: u16` (`+0`) and `inner_pad: u16` (`+2`).
-pub const CONT_FRAME_HEADER_BYTES: u64 = 4u64
+/// The first word starts with state and padding. The second holds the descriptor pointer.
+@inline
+priv fn cont_header_bytes(width: u64) -> u64 { 2 * width }
 /// Byte offset of the 1-based resume state discriminant (`0` reserved for uninitialized/dead).
 pub const CONT_FRAME_STATE_OFF: u64 = 0u64
 /// Byte offset of the downward-scratch alignment gap (`0..align - 1`) to the inner callee frame,
 /// preserving exact inner-cursor recovery when an outer frame has stricter alignment than its inner.
 pub const CONT_FRAME_PAD_OFF: u64 = 2u64
-/// Minimum alignment of every saved callee frame (from the `u16` header fields).
-pub const CONT_FRAME_HEADER_ALIGN: u64 = 2u64
 /// Maximum number of distinct suspend sites per function (`state_id` occupies `1u16..=65535u16`).
 pub const CONT_FRAME_MAX_STATES: u64 = 65535u64
 /// Default inline `ContScratch` capacity in bytes (mirrors `std.rt.CONT_SCRATCH_BYTES`).
@@ -46,7 +45,7 @@ pub const CONT_MATERIALIZE_PAYLOAD_MAX: u64 = 0xFFFF_FFFFu64
 /// `max_scratch_align` and `max_frame_bytes` may only tighten (never exceed) the hard runtime
 /// ceilings [[CONT_SCRATCH_ALIGN_MAX]] and [[CONT_MATERIALIZE_PAYLOAD_MAX]].
 pub struct FrameLayoutConfig {
-    /// Maximum frame alignment accepted (power of two in `2..=CONT_SCRATCH_ALIGN_MAX`).
+    /// Maximum frame alignment accepted (power of two in `ptr_bytes..=CONT_SCRATCH_ALIGN_MAX`).
     pub max_scratch_align: u64 = CONT_SCRATCH_ALIGN_MAX,
     /// Inline scratch capacity used to populate `fits_inline_scratch` (spills cleanly on overflow).
     pub scratch_inline_bytes: u64 = CONT_SCRATCH_INLINE_CAP,
@@ -58,6 +57,8 @@ pub struct FrameLayoutConfig {
     /// Fail-closed default `false`: reject live `linear` values (including ZSTs) across suspend
     /// points until state-machine lowering supplies a verified `Interrupt` consumption path.
     pub allow_linear_across_suspend: bool = false,
+    /// Only for effect calls whose enclosing delimiter pins external lenders. Never for parking.
+    pub allow_external_borrows: bool = false,
     /// External callee `def` IDs proved never to return freshly minted stack/TLS raw addresses
     /// (does *not* suppress conservative side-effect taint on `mem_taint` or `Inout`/`interior_mut`
     /// arguments; tainted arguments still propagate). Pure intra-module functions are proved
@@ -105,7 +106,12 @@ pub enum FrameOwnershipKind {
     LinearMaybe,
     /// Recorded only alongside a borrow/TLS validation issue (omitted for ZSTs).
     Borrowed,
+    /// A pointer or slice borrowed from outside the delimiter. Never owns the pointee.
+    ExternalBorrow,
 }
+
+@derive(std.Eq, Copy)
+pub enum SuffixAccess { MutOrMove, ReadOnly }
 
 /// One field inside a [[SiteFrameLayout]], indexed via `field_start..field_start + field_len`.
 @derive(std.Eq, Copy)
@@ -116,6 +122,7 @@ pub struct FrameField {
     pub align: u64,
     pub ty: u32,
     pub ownership: FrameOwnershipKind,
+    pub suffix_access: SuffixAccess = .MutOrMove,
     /// True when moving out of the stack slot/reg on park must clear storage (matching
     /// `RcFlags.needs_zero`) so normal epilogue cleanup cannot double-drop it.
     pub needs_zero_on_spill: bool,
@@ -140,11 +147,13 @@ pub struct SiteFrameLayout {
     pub site: SuspendCallSite,
     pub state_id: u16,
     pub kind: FrameSiteKind,
-    /// Total frame size including [[CONT_FRAME_HEADER_BYTES]], rounded up to a multiple of `align`.
+    /// Checked unwind entry, absent for scheduler calls.
+    pub abort_block: Option<u32> = .None,
+    /// Total frame size including the descriptor header, rounded up to a multiple of `align`.
     pub size: u64,
-    /// Frame alignment (power of two `>= CONT_FRAME_HEADER_ALIGN`).
+    /// Frame alignment (power of two at least the target pointer alignment).
     pub align: u64,
-    /// `size - CONT_FRAME_HEADER_BYTES` (bytes after the 4-byte header).
+    /// Bytes after the pointer-aligned header, including tail padding.
     pub payload_bytes: u64,
     pub field_start: u64,
     pub field_len: u64,
@@ -201,6 +210,7 @@ pub struct FrameIssue {
 /// Callee-private frame layouts for all suspend points in one `BirFunction`.
 pub struct FnFrameLayout {
     pub fn_def: u32,
+    pub ptr_bytes: u64 = 8,
     /// `true` iff this layout was computed from a validated `BirFunction.counted` summary.
     pub emit_ready: bool,
     /// Maximum `SiteFrameLayout.size` across all sites (`0` when `sites` is empty).
@@ -727,19 +737,19 @@ priv fn fl_sort_fields(mut a: Vec<FrameField>) {
     }
 }
 
-/// Packs `items` after `CONT_FRAME_HEADER_BYTES` in descending `(align, size)` order with first-fit
-/// alignment-hole backfilling (including the `[4..8)` header gap). Rejects non-power-of-two
+/// Packs `items` after the two-word header in descending `(align, size)` order with first-fit
+/// alignment-hole backfilling after the descriptor. Rejects non-power-of-two
 /// alignment on non-zero-sized fields (`1u8`) and arithmetic overflow (`2u8`).
-priv fn fl_pack_fields(mut items: Vec<FrameField>) -> (u8, u64, u64) {
+priv fn fl_pack_fields(mut items: Vec<FrameField>, width: u64) -> (u8, u64, u64) {
     fl_sort_fields(mut items)
-    let pos: u64 = CONT_FRAME_HEADER_BYTES
-    let frame_align: u64 = CONT_FRAME_HEADER_ALIGN
+    let pos: u64 = cont_header_bytes(width)
+    let frame_align: u64 = width
     let gaps: Vec<FlGap> = Vec.new()
 
     for idx in 0u64..items.len() {
         let fld: FrameField = items[idx]
         if fld.size == 0u64 {
-            fld.offset = CONT_FRAME_HEADER_BYTES
+            fld.offset = cont_header_bytes(width)
             fld.align = 1u64
             items[idx] = fld
             continue
@@ -783,14 +793,29 @@ priv fn fl_pack_fields(mut items: Vec<FrameField>) -> (u8, u64, u64) {
     (0u8, total, frame_align)
 }
 
-priv fn fl_empty_layout(fn_def: u32, emit_ready: bool, cfg: FrameLayoutConfig, move issues: Vec<FrameIssue>) -> FnFrameLayout {
+/// Forward only a whole, pinned ABI parameter to the same formal type and
+/// convention. A callee may retain this address during capture. A local or
+/// projected place could instead address the current, unwinding stack frame.
+priv fn fl_forwards_external(f: BirFunction, external: [bool], arg: BirCallArg, ty: u32, conv: ParamConvention) -> bool {
+    let .ByPlace { place, convention } = arg else { return false }
+    let root = place.root.to_u64()
+    if !external[root] || !place.projections.is_empty() || f.slots[root].ty != ty || conv != convention { return false }
+    match convention {
+        .Inout => f.slots[root].kind is .ParamInout
+        .Read => f.slots[root].kind is .ParamBorrow
+        .Move => false
+    }
+}
+
+priv fn fl_empty_layout(fn_def: u32, pbytes: u64, emit_ready: bool, cfg: FrameLayoutConfig, move issues: Vec<FrameIssue>) -> FnFrameLayout {
     FnFrameLayout {
         fn_def,
+        ptr_bytes: pbytes,
         emit_ready: emit_ready && issues.len() == 0u64,
         max_size: 0u64,
         max_align: 1u64,
         fits_inline_scratch: true,
-        fits_scratch_align: fl_is_pow2(cfg.max_scratch_align) && cfg.max_scratch_align >= CONT_FRAME_HEADER_ALIGN && cfg.max_scratch_align <= CONT_SCRATCH_ALIGN_MAX,
+        fits_scratch_align: fl_is_pow2(cfg.max_scratch_align) && cfg.max_scratch_align >= pbytes && cfg.max_scratch_align <= CONT_SCRATCH_ALIGN_MAX,
         has_errors: issues.len() > 0u64,
         sites: [],
         fields: [],
@@ -1226,28 +1251,29 @@ priv fn fl_layout_run_with(
     clean_defs: Set<u32>,
 ) -> FnFrameLayout {
     let issues: Vec<FrameIssue> = Vec.new()
+    let pbytes = ptr_bytes(memo.ptr)
     let dummy_site = SuspendCallSite { fn_def: f.def, block_id: 0u32, inst_idx: 0u32 }
     if !fl_is_pow2(cfg.max_scratch_align)
-        || cfg.max_scratch_align < CONT_FRAME_HEADER_ALIGN
+        || cfg.max_scratch_align < pbytes
         || cfg.max_scratch_align > CONT_SCRATCH_ALIGN_MAX
         || cfg.max_frame_bytes > CONT_MATERIALIZE_PAYLOAD_MAX
     {
         issues.push(FrameIssue { kind: FrameIssueKind.InvalidConfig, site: dummy_site, item: FrameItemKind.None, detail: cfg.max_scratch_align })
-        return fl_empty_layout(f.def, false, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, false, cfg, move issues)
     }
 
     let has_counted: bool = match f.counted {
         Option.Some(own) => {
             if !counted_bounds_ok(own, f) {
                 issues.push(FrameIssue { kind: FrameIssueKind.MalformedOwnership, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-                return fl_empty_layout(f.def, false, cfg, move issues)
+                return fl_empty_layout(f.def, pbytes, false, cfg, move issues)
             }
             true
         },
         Option.None => {
             if cfg.require_counted {
                 issues.push(FrameIssue { kind: FrameIssueKind.MissingOwnership, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-                return fl_empty_layout(f.def, false, cfg, move issues)
+                return fl_empty_layout(f.def, pbytes, false, cfg, move issues)
             }
             false
         },
@@ -1262,28 +1288,28 @@ priv fn fl_layout_run_with(
     let nt_all: u64 = m.types.len()
     if f.return_type.to_u64() >= nt_all {
         issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: dummy_site, item: FrameItemKind.None, detail: f.return_type.to_u64() })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     for si in 0u64..ns {
         if f.slots[si].id.to_u64() != si {
             issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.Slot { id: f.slots[si].id }, detail: si })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
         if f.slots[si].ty.to_u64() >= nt_all {
             issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: dummy_site, item: FrameItemKind.Slot { id: f.slots[si].id }, detail: f.slots[si].ty.to_u64() })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
     }
     for ri in 0u64..nr {
         if f.reg_types[ri].to_u64() >= nt_all {
             issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: dummy_site, item: FrameItemKind.Reg { id: ri.to_u32() }, detail: f.reg_types[ri].to_u64() })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
     }
     for p in f.params {
         if p.slot.to_u64() >= ns || p.ty.to_u64() >= m.types.len() {
             issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.Slot { id: p.slot }, detail: 0u64 })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
     }
     let id_to_idx: Map<u32, u64> = Map.with_capacity(nb)
@@ -1291,7 +1317,7 @@ priv fn fl_layout_run_with(
         let bid: u32 = f.blocks[bi].id
         if id_to_idx.lookup(bid) is Option.Some {
             issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.None, detail: bid.to_u64() })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
         id_to_idx.insert(bid, bi)
     }
@@ -1311,7 +1337,7 @@ priv fn fl_layout_run_with(
         for tid in raw_succs {
             let Option.Some(ti) = id_to_idx.lookup(tid) else {
                 issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.None, detail: tid.to_u64() })
-                return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
             }
             succ_buf.push(ti)
         }
@@ -1321,7 +1347,7 @@ priv fn fl_layout_run_with(
             | BirTerminator.Return { value: r, .. } => {
                 if r.to_u64() >= nr {
                     issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.Reg { id: r }, detail: nr })
-                    return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                 }
             },
             BirTerminator.Jump | BirTerminator.Trap | BirTerminator.Interrupt => (),
@@ -1334,7 +1360,7 @@ priv fn fl_layout_run_with(
                 let ru: u64 = r.to_u64()
                 if ru >= nr || def_seen[ru] {
                     issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: isite, item: FrameItemKind.Reg { id: r }, detail: 1u64 })
-                    return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                 }
                 def_seen[ru] = true
                 def_blk[ru] = bi
@@ -1343,19 +1369,19 @@ priv fn fl_layout_run_with(
             for r in lo.reads {
                 if r.to_u64() >= nr {
                     issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: isite, item: FrameItemKind.Reg { id: r }, detail: 2u64 })
-                    return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                 }
             }
             for s in lo.slots {
                 if s.to_u64() >= ns {
                     issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: isite, item: FrameItemKind.Slot { id: s }, detail: 3u64 })
-                    return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                 }
             }
             for s in lo.writes {
                 if s.to_u64() >= ns {
                     issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: isite, item: FrameItemKind.Slot { id: s }, detail: 4u64 })
-                    return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                 }
             }
             match op {
@@ -1459,7 +1485,7 @@ priv fn fl_layout_run_with(
                     let ok: bool = def_seen[ru] && reach[def_blk[ru]] && ((def_blk[ru] == bi && def_inst[ru] < ii) || (def_blk[ru] != bi && fl_dominates(idom.view_of(), def_blk[ru], bi)))
                     if !ok {
                         issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: ii.to_u32() }, item: FrameItemKind.Reg { id: r }, detail: 5u64 })
-                        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                     }
                 }
             }
@@ -1471,7 +1497,7 @@ priv fn fl_layout_run_with(
                     let ok: bool = def_seen[ru] && reach[def_blk[ru]] && fl_dominates(idom.view_of(), def_blk[ru], bi)
                     if !ok {
                         issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: blk.insts.len().to_u32() }, item: FrameItemKind.Reg { id: r }, detail: 6u64 })
-                        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+                        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
                     }
                 },
                 BirTerminator.Jump | BirTerminator.Trap | BirTerminator.Interrupt => (),
@@ -1510,11 +1536,11 @@ priv fn fl_layout_run_with(
         valid_sites.push(FlSortedSite { bi, ii, site: sc, kind: skind })
         if valid_sites.len() > CONT_FRAME_MAX_STATES {
             issues.push(FrameIssue { kind: FrameIssueKind.TooManySuspendPoints, site: dummy_site, item: FrameItemKind.None, detail: valid_sites.len() })
-            return fl_empty_layout(f.def, has_counted, cfg, move issues)
+            return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
         }
     }
     if valid_sites.len() == 0u64 {
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     fl_sort_sites(mut valid_sites)
     let n_sites: u64 = valid_sites.len()
@@ -1523,27 +1549,27 @@ priv fn fl_layout_run_with(
     let sw: u64 = fl_bit_words(ns)
     let Option.Some(nb_ns) = checked_mul(nb, ns) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let Option.Some(ns_sites) = checked_mul(n_sites, ns) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let Option.Some(nb_rw) = checked_mul(nb, rw) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let Option.Some(nb_sw) = checked_mul(nb, sw) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let Option.Some(srw) = checked_mul(n_sites, rw) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let Option.Some(ssw) = checked_mul(n_sites, sw) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
 
     // Precompute per-slot and per-reg type properties once.
@@ -1552,6 +1578,20 @@ priv fn fl_layout_run_with(
     let slot_has_borrow_ty: Vec<bool> = Vec.filled(ns, false)
     let slot_is_imut: Vec<bool> = Vec.filled(ns, false)
     let slot_is_ref: Vec<bool> = Vec.filled(ns, false)
+    // Only ABI arguments verified as crossing a pinned delimiter can have external roots.
+    // An inout's pointee may be huge: the frame stores its address, never a copy of its contents.
+    let external: Vec<bool> = Vec.filled(ns, false)
+    let indirect: Vec<bool> = Vec.filled(ns, false)
+    if cfg.allow_external_borrows && has_counted {
+        for p in f.params {
+            let si = p.slot.to_u64()
+            let abi = param_abi(m, mut memo, p.ty, p.convention)
+            indirect[si] = abi is .RefPtr { via: .Place, .. }
+            external[si] = p.ty == f.slots[si].ty && (abi is .RefPtr | .UnpackedSlice)
+                && ((f.slots[si].kind is .ParamBorrow && p.convention is .Read)
+                    || (f.slots[si].kind is .ParamInout && p.convention is .Inout))
+        }
+    }
     let (ty_borrow, ty_linear) = fl_compute_type_tables(m, memo)
     for si in 0u64..ns {
         let s = f.slots[si]
@@ -1690,7 +1730,7 @@ priv fn fl_layout_run_with(
     let n_lin: u64 = lin_regs.len()
     let Option.Some(nb_lin) = checked_mul(nb, n_lin) else {
         issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: dummy_site, item: FrameItemKind.None, detail: 0u64 })
-        return fl_empty_layout(f.def, has_counted, cfg, move issues)
+        return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
     }
     let lin_in: Vec<u8> = Vec.filled(nb_lin, 255u8)
     let cur_lin: Vec<u8> = Vec.filled(n_lin, 0u8)
@@ -2030,7 +2070,7 @@ priv fn fl_layout_run_with(
     let sites_out: Vec<SiteFrameLayout> = Vec.with_capacity(n_sites)
     for _ in 0u64..n_sites {
         sites_out.push(SiteFrameLayout {
-            site: dummy_site, state_id: 0u16, kind: FrameSiteKind.DirectCall, size: 0u64, align: CONT_FRAME_HEADER_ALIGN,
+            site: dummy_site, state_id: 0u16, kind: FrameSiteKind.DirectCall, size: 0u64, align: pbytes,
             payload_bytes: 0u64, field_start: 0u64, field_len: 0u64, drop_flags_offset: 0u64, drop_flags_bytes: 0u64,
             drop_flag_count: 0u32, fits_inline_scratch: true, fits_scratch_align: true,
         })
@@ -2041,7 +2081,6 @@ priv fn fl_layout_run_with(
     let max_align: u64 = 1u64
     let all_fits_inline: bool = true
     let all_fits_align: bool = true
-    let pbytes: u64 = ptr_bytes(memo.ptr)
     let dep_slot_borrowed: Vec<bool> = Vec.filled(ns, false)
     let local_items: Vec<FrameField> = Vec.new()
     let formal_bad: Vec<bool> = Vec.new()
@@ -2097,6 +2136,7 @@ priv fn fl_layout_run_with(
                                         if ai >= tf.params.len() { formal_bad[ai] = true; continue }
                                         let fty: u32 = tf.params[ai].ty
                                         let fconv = tf.params[ai].convention
+                                        if fl_forwards_external(f, external.view_of(), args[ai], fty, fconv) { continue }
                                         if fty.to_u64() >= nt_all || ty_borrow[fty.to_u64()] || (fconv is ParamConvention.Inout) {
                                             formal_bad[ai] = true
                                         } else {
@@ -2122,6 +2162,7 @@ priv fn fl_layout_run_with(
                                     if ai >= params.len() { formal_bad[ai] = true; continue }
                                     let fty: u32 = params[ai].ty
                                     let fconv = params[ai].convention
+                                    if fl_forwards_external(f, external.view_of(), args[ai], fty, fconv) { continue }
                                     if fty.to_u64() >= nt_all || ty_borrow[fty.to_u64()] || (fconv is ParamConvention.Inout) {
                                         formal_bad[ai] = true
                                     } else {
@@ -2143,6 +2184,11 @@ priv fn fl_layout_run_with(
                             let su: u64 = place.root.to_u64()
                             let pabi = param_abi(m, mut memo, f.slots[su].ty, convention)
                             let abi_ptr: bool = !(pabi is ParamAbi.Scalar || pabi is ParamAbi.Coerced)
+                            if !formal_bad[ai] && fl_forwards_external(f, external.view_of(), args[ai], f.slots[su].ty, convention) {
+                                // Re-entry must pass the original pointer, even on last use.
+                                fl_bit_set(mut site_live_s, k * sw, su)
+                                continue
+                            }
                             if formal_bad[ai] || !(convention is ParamConvention.Move) || place.projections.len() > 0u64 || abi_ptr || slot_is_ref[su] || slot_has_borrow_ty[su] || site_taint_pre[srow + su] != 0u8 {
                                 issues.push(FrameIssue { kind: FrameIssueKind.CallBoundaryBorrow, site: sc, item: FrameItemKind.Slot { id: place.root }, detail: f.slots[su].ty.to_u64() })
                             }
@@ -2259,7 +2305,7 @@ priv fn fl_layout_run_with(
                 Option.None => false,
             }
             let is_ref: bool = slot_is_ref[si]
-            let cleanup_live: bool = dropped_at_return(s) && !counted_borrow && !is_ref
+            let cleanup_live: bool = !counted_borrow && !is_ref
                 && (slot_needs_drop[si] || slot_is_linear[si])
                 && (st_code == 1u8 || st_code == 2u8)
             let item = FrameItemKind.Slot { id: s.id }
@@ -2283,23 +2329,27 @@ priv fn fl_layout_run_with(
                 issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
                 continue
             }
-            if site_addr[srow + si] || dep_slot_borrowed[si] {
+            let pinned = external[si] && !(vs.kind is .DirectPark)
+            if !pinned && (site_addr[srow + si] || dep_slot_borrowed[si]) {
                 issues.push(FrameIssue { kind: FrameIssueKind.AddressTakenSlotAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
             }
             let st_t: u8 = site_taint[srow + si]
             let is_lending: bool = s.ownership is BirSlotOwn.LendingTemp
-            let is_tls: bool = st_t == 2u8
+            // Taint from writes through an external reference describes the pointee, not its address.
+            let is_tls: bool = st_t == 2u8 && !(pinned && indirect[si])
             let is_borrow: bool = is_ref || is_lending || counted_borrow || slot_has_borrow_ty[si] || st_t != 0u8
             if is_tls {
                 issues.push(FrameIssue { kind: FrameIssueKind.TlsAddrAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
-            } else if is_borrow {
+            } else if is_borrow && !pinned {
                 issues.push(FrameIssue { kind: FrameIssueKind.BorrowedSlotAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
             }
             if slot_is_linear[si] && !is_ref && !is_borrow && !cfg.allow_linear_across_suspend {
                 issues.push(FrameIssue { kind: FrameIssueKind.LinearLiveAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
             }
             let is_maybe: bool = st_code == 2u8
-            let own_kind: FrameOwnershipKind = if is_borrow {
+            let own_kind: FrameOwnershipKind = if pinned {
+                FrameOwnershipKind.ExternalBorrow
+            } else if is_borrow {
                 FrameOwnershipKind.Borrowed
             } else if slot_is_linear[si] {
                 if is_maybe { FrameOwnershipKind.LinearMaybe } else { FrameOwnershipKind.Linear }
@@ -2311,7 +2361,7 @@ priv fn fl_layout_run_with(
             if tl.size == 0u64 && (own_kind is FrameOwnershipKind.Copy || own_kind is FrameOwnershipKind.Borrowed) {
                 continue
             }
-            let df_bit: Option<u32> = if own_kind is FrameOwnershipKind.OwnedMaybe || own_kind is FrameOwnershipKind.LinearMaybe {
+            let df_bit: Option<u32> = if own_kind is FrameOwnershipKind.OwnedMaybe || own_kind is FrameOwnershipKind.LinearMaybe || (s.guarded && is_maybe) {
                 if df_count == std.u32.MAX {
                     issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: sc, item, detail: 0u64 })
                     Option.None
@@ -2331,12 +2381,12 @@ priv fn fl_layout_run_with(
             local_items.push(FrameField {
                 kind: item,
                 offset: 0u64,
-                size: tl.size,
-                align: if tl.size == 0u64 { 1u64 } else { tl.align },
+                size: if pinned && indirect[si] { pbytes } else { tl.size },
+                align: if pinned && indirect[si] { pbytes } else if tl.size == 0 { 1 } else { tl.align },
                 ty: s.ty,
                 ownership: own_kind,
-                needs_zero_on_spill: nz && !(own_kind is FrameOwnershipKind.Copy || own_kind is FrameOwnershipKind.Borrowed),
-                drop_on_interrupt: dropped_at_return(s) && (own_kind is FrameOwnershipKind.Owned || own_kind is FrameOwnershipKind.OwnedMaybe),
+                needs_zero_on_spill: nz && (own_kind is .Owned | .OwnedMaybe | .Linear | .LinearMaybe),
+                drop_on_interrupt: own_kind is .Owned | .OwnedMaybe,
                 drop_flag_bit: df_bit,
             })
         }
@@ -2351,7 +2401,7 @@ priv fn fl_layout_run_with(
         }
 
         let f_start: u64 = fields_out.len()
-        let (p_err, sz, al) = fl_pack_fields(mut local_items)
+        let (p_err, sz, al) = fl_pack_fields(mut local_items, pbytes)
         if p_err == 0u8 {
             let df_off: u64 = 0u64
             for fi in 0u64..local_items.len() {
@@ -2376,7 +2426,7 @@ priv fn fl_layout_run_with(
                 kind: vs.kind,
                 size: sz,
                 align: al,
-                payload_bytes: sz - CONT_FRAME_HEADER_BYTES,
+                payload_bytes: sz - cont_header_bytes(pbytes),
                 field_start: f_start,
                 field_len: local_items.len(),
                 drop_flags_offset: df_off,
@@ -2395,7 +2445,7 @@ priv fn fl_layout_run_with(
                 state_id: (k + 1u64).to_u16(),
                 kind: vs.kind,
                 size: 0u64,
-                align: CONT_FRAME_HEADER_ALIGN,
+                align: pbytes,
                 payload_bytes: 0u64,
                 field_start: f_start,
                 field_len: 0u64,
@@ -2410,6 +2460,7 @@ priv fn fl_layout_run_with(
 
     FnFrameLayout {
         fn_def: f.def,
+        ptr_bytes: pbytes,
         emit_ready: has_counted && issues.len() == 0u64,
         max_size,
         max_align,

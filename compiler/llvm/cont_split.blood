@@ -31,11 +31,13 @@ pub struct ContEmitPlan {
     pub reg_cells: Vec<ContCell>,
     pub slot_cells: Vec<ContCell>,
     pub resume_slots: Vec<ContCell>,
+    priv entry_cells: str = "",
+    priv entry_regs: Vec<str> = [],
 }
 
 /// Runs [[cont_demote_regs]] and re-runs [[frame_layout_run]] to build a verified
 /// `(demoted_fn, ContSplitRequest)` pair, failing closed with `None` if `f` has layout errors,
-/// non-zero `drop_flag_count` (until drop-flag bit maintenance is wired), a non-zero entry block
+/// a non-zero entry block
 /// id (required by `fn_bind_params`), or any surviving non-cell non-ZST `Reg` field.
 priv fn cont_prepare_split(
     m: BirModule,
@@ -53,7 +55,7 @@ priv fn cont_prepare_split(
     }
     for si in 0u64..lay.sites.len() {
         let sf = lay.sites[si]
-        if sf.drop_flag_count != 0u32 || (sf.kind is FrameSiteKind.DirectPark) { return Option.None }
+        if sf.kind is FrameSiteKind.DirectPark { return Option.None }
     }
     for fld in lay.fields {
         match fld.kind {
@@ -61,7 +63,7 @@ priv fn cont_prepare_split(
                 if fld.size > 0u64 && !uses_reg_cell(m, mut memo, dem.function.reg_types[id.to_u64()]) { return .None }
             },
             FrameItemKind.Slot { id } => {
-                if dem.function.slots[id.to_u64()].guarded { return Option.None }
+                if dem.function.slots[id.to_u64()].guarded && !(dem.function.slots[id.to_u64()].ownership is .Lexical) { return Option.None }
             },
             _ => (),
         }
@@ -100,8 +102,23 @@ pub fn cont_bind_emit_plan(
     }
     for p in c.f.params {
         let pu: u64 = p.slot.to_u64()
-        if pu >= fe.frame.slots.len() || !(fe.frame.slots[pu] is SlotStorage.Ptr) {
-            fail BodyGap { reason: "continuation-split parameter slot must use SlotStorage.Ptr" }
+        if pu >= fe.frame.slots.len() || !(fe.frame.slots[pu] is SlotStorage.Ptr | SlotStorage.IndirectPtr) {
+            fail BodyGap { reason: "continuation-split parameter needs an addressable cell" }
+        }
+    }
+
+    for pa in c.abi.params {
+        if pa is .AggregateByMovePtr { fail BodyGap { reason: "split entry cannot retain a moved caller allocation" } }
+    }
+    fe.cont_occupancy = Vec.filled(ns, false)
+    for flag in lay.drop_flags {
+        let slot = flag.slot.to_u64()
+        if slot >= ns || flag.site_idx >= lay.sites.len() {
+            fail BodyGap { reason: "drop flag references an unknown slot or site" }
+        }
+        if !fe.cont_occupancy[slot] {
+            fe.cont_occupancy[slot] = true
+            fe.allocas.push(IrAlloca { name: "%occ_$slot", ty: "i8", align: 1 })
         }
     }
 
@@ -154,6 +171,8 @@ pub fn cont_bind_emit_plan(
         if si < fe.frame.slots.len() && fe.frame.slots[si] is SlotStorage.Ptr { name } {
             let sa = type_size_align(m, mut memo.abi, c.f.slots[si].ty)
             slot_cells.push(ContCell { ptr: name.clone(), align: if sa.align >= 1u64 { sa.align } else { 1u64 } })
+        } else if si < fe.frame.slots.len() && fe.frame.slots[si] is .IndirectPtr { cell } {
+            slot_cells.push(ContCell { ptr: cell.clone(), align: lay.ptr_bytes })
         } else {
             slot_cells.push(ContCell { ptr: "", align: 1u64 })
         }
@@ -161,11 +180,38 @@ pub fn cont_bind_emit_plan(
 
     // Validate site correspondence, unique coordinates, opcode/kind match, and site_dst_slots.
     let seen_coords: Set<u64> = Set.new()
+    let flag_start = 0u64
     for si in 0u64..lay.sites.len() {
         let sf = cont_validate_site(c, fe, lay, si)?
-        if sf.drop_flag_count != 0u32 {
-            fail BodyGap { reason: "continuation sites with drop flags are not yet wired into emit_function" }
+        let count = sf.drop_flag_count.to_u64()
+        if count > ns || flag_start + count > lay.drop_flags.len() || sf.drop_flags_bytes != (count + 7) / 8 {
+            fail BodyGap { reason: "invalid continuation drop flag count" }
         }
+        let seen = Vec.filled(count, false)
+        let found = false
+        for fi in sf.field_start..(sf.field_start + sf.field_len) {
+            let field = lay.fields[fi]
+            if field.kind is .DropFlags {
+                if found || count == 0 || field.offset != sf.drop_flags_offset || field.size != sf.drop_flags_bytes {
+                    fail BodyGap { reason: "invalid continuation drop flag storage" }
+                }
+                found = true
+            }
+            if field.drop_flag_bit is .Some(bit) {
+                let .Slot { id } = field.kind else { fail BodyGap { reason: "only slots may be conditional" } }
+                let idx = bit.to_u64()
+                if idx >= count || seen[idx] { fail BodyGap { reason: "invalid continuation drop flag bit" } }
+                let flag = lay.drop_flags[flag_start + idx]
+                if flag.site_idx != si || flag.bit != bit || flag.slot != id {
+                    fail BodyGap { reason: "drop flag does not match spilled slot" }
+                }
+                seen[idx] = true
+            } else if field.ownership is .OwnedMaybe | .LinearMaybe {
+                fail BodyGap { reason: "conditional owner lacks a drop flag" }
+            }
+        }
+        if (count > 0 && !found) || seen.contains(false) { fail BodyGap { reason: "incomplete drop flag layout" } }
+        flag_start += count
         if sf.kind is FrameSiteKind.DirectPark {
             fail BodyGap { reason: "DirectPark continuation sites require a continuation-aware runtime leaf" }
         }
@@ -234,6 +280,8 @@ pub fn cont_bind_emit_plan(
         }
     }
 
+    if flag_start != lay.drop_flags.len() { fail BodyGap { reason: "unused continuation drop flags" } }
+
     // Verify every spilled reg/slot (including ZSTs) matches its exact type/size and guarded rules.
     for fld in lay.fields {
         match fld.kind {
@@ -251,19 +299,23 @@ pub fn cont_bind_emit_plan(
             FrameItemKind.Slot { id } => {
                 let su: u64 = id.to_u64()
                 if su >= ns { fail BodyGap { reason: "spilled slot $id out of range" } }
-                if c.f.slots[su].guarded {
-                    fail BodyGap { reason: "guarded lexical slot $id cannot spill until occupancy flag restore is wired" }
+                if c.f.slots[su].guarded && !(c.f.slots[su].ownership is .Lexical) {
+                    fail BodyGap { reason: "guarded slot $id must have lexical ownership" }
                 }
-                let ty: u32 = c.f.slots[su].ty
-                if fld.ty != ty || fld.size != type_size_align(m, mut memo.abi, ty).size {
+                let ty = c.f.slots[su].ty
+                let indirect = fe.frame.slots[su] is .IndirectPtr
+                if indirect && !(fld.ownership is .ExternalBorrow) {
+                    fail BodyGap { reason: "only external parameter pointers can be spilled indirectly" }
+                }
+                let size = if indirect { lay.ptr_bytes } else { type_size_align(m, mut memo.abi, ty).size }
+                if fld.ty != ty || fld.size != size {
                     fail BodyGap { reason: "spilled slot $id field type/size mismatches slot layout" }
                 }
                 if fld.size > 0u64 && slot_cells[su].ptr.len() == 0u64 {
                     fail BodyGap { reason: "spilled slot $id lacks a SlotStorage.Ptr cell" }
                 }
             },
-            FrameItemKind.DropFlags => fail BodyGap { reason: "DropFlags field not supported yet in cont_bind_emit_plan" },
-            FrameItemKind.ResumeTarget | FrameItemKind.None => (),
+            FrameItemKind.DropFlags | FrameItemKind.ResumeTarget | FrameItemKind.None => (),
         }
     }
 
@@ -272,8 +324,8 @@ pub fn cont_bind_emit_plan(
     for k in 0u64..n_sites {
         if cont_site_has_resume_target(lay, lay.sites[k]) {
             let nm: str = "%crt_slot_$k"
-            fe.allocas.push(IrAlloca { name: nm.clone(), ty: "ptr", align: 8u64 })
-            resume_slots.push(ContCell { ptr: nm, align: 8u64 })
+            fe.allocas.push(IrAlloca { name: nm.clone(), ty: "ptr", align: lay.ptr_bytes })
+            resume_slots.push(ContCell { ptr: nm, align: lay.ptr_bytes })
         } else {
             resume_slots.push(ContCell { ptr: "", align: 1u64 })
         }
@@ -345,7 +397,7 @@ pub fn cont_emit_post_call_split(
     }
     let labels = cont_site_labels(ac.state_id)
     out.push("  br label %"); out.push(labels.check); out.push("\n")
-    cont_emit_park_check(mut out, mut fe, c, labels)?
+    cont_emit_park_check(mut out, mut fe, c, labels)
     out.push(labels.ok); out.push(":\n")
     if ac.dst_is_unit && ac.dst_reg is Option.Some(dr) {
         fe.frame.regs[dr.to_u64()] = "0"
@@ -412,6 +464,60 @@ priv fn cont_build_result_dest(
     }
 }
 
+/// An abort callback has its own LLVM frame. Recreate the same entry cells, then
+/// restore exactly the same values and flags as resume, without re-entering a callee.
+priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule) fails { BodyGap } {
+    let .Some(plan) = run.cont_plan else { return }
+    let count = plan.layout.sites.len()
+    let main_body = std.mem.replace(mut e.out, "")
+    run.state.debug = .Off
+    let cells = run.state.allocas.clone()
+    for k in 0..count {
+        let .Some(active) = run.cont_plan else { fail BodyGap { reason: "missing continuation plan" } }
+        let sf = active.layout.sites[k]
+        let suffix = cont_site_suffix(run.state, sf.state_id)
+        let desc = "@cont_desc_$suffix"
+        let drop = "@cont_drop_$suffix"
+        let width = active.layout.ptr_bytes
+        let row = "$desc = private constant { ptr, ptr, i32, i16, i16 } { ptr $drop, ptr null, i32 ${sf.size}, i16 ${sf.state_id}, i16 0 }, align $width"
+        cont_push_decl_once(mut run.state, global_row(desc, row, true))
+        run.state.allocas = cells.clone()
+        e.out = active.entry_cells.clone()
+        let _ = cont_transfer_fields(mut e.out, mut run.state, run.ctx, active.layout, sf, active.reg_cells.view_of(),
+            active.slot_cells.view_of(), active.resume_slots[k], "%frame", .Drop)?
+        if sf.abort_block is .Some(block) {
+            let .Some(entry) = tf_block_idx(run.ctx.f, block) else {
+                fail BodyGap { reason: "continuation abort block is missing" }
+            }
+            // Re-emitted Unit results must start with an SSA name, even if their
+            // normal-path users have already been canonicalized to constant zero.
+            run.state.frame.regs = active.entry_regs.clone()
+            let reach = reachable_blocks(run.ctx.f, entry)
+            push_ir_br(mut e.out, run.state, "bb_$block")
+            emit_function_blocks(mut e, mut run, m, reach.view_of())?
+        } else {
+            for j in 0..sf.field_len {
+                let field = active.layout.fields[sf.field_start + sf.field_len - j - 1]
+                if !field.drop_on_interrupt || !(field.ownership is .Owned | .OwnedMaybe) { continue }
+                let cell = cont_lookup_cell(field, active.reg_cells.view_of(), active.slot_cells.view_of())?
+                let done = if field.drop_flag_bit is .Some && field.kind is .Slot { id } {
+                    cont_guard(mut e.out, mut run.state, id)
+                } else { "" }
+                glue_drop(mut e.out, mut run.state, run.ctx, m, mut e.memo, field.ty, cell.ptr)?
+                cont_guard_end(mut e.out, run.state, done)
+            }
+            e.out.push("  ret void\n")
+        }
+        let body = "define private void $drop(ptr %frame, i16 zeroext %state) cold {\nentry:\n"
+        push_ir_allocas(mut body, run.state.allocas)
+        body.push(e.out)
+        body.push("}\n")
+        cont_push_decl_once(mut run.state, text_def_row(drop, move body, true))
+    }
+    run.state.allocas = move cells
+    e.out = move main_body
+}
+
 /// Emits all `cont_save_<id>` and `cont_resume_<id>` cold blocks for `plan` after the function's
 /// normal BIR blocks.
 pub fn cont_emit_all_site_blocks(
@@ -422,13 +528,12 @@ pub fn cont_emit_all_site_blocks(
     mut memo: EmitMemo,
     plan: ContEmitPlan,
 ) fails { BodyGap } {
-    let no_df = ContCell { ptr: "", align: 1u64 }
     for k in 0u64..plan.layout.sites.len() {
         let sf = plan.layout.sites[k]
         let rs = plan.resume_slots[k]
         cont_emit_save_block(
             mut out, mut fe, c, m, mut memo, plan.layout, k,
-            plan.reg_cells.view_of(), plan.slot_cells.view_of(), rs, no_df,
+            plan.reg_cells.view_of(), plan.slot_cells.view_of(), rs,
         )?
         let .Some(bi) = tf_block_idx(c.f, sf.site.block_id) else {
             fail BodyGap { reason: "continuation site block_id not found" }
@@ -464,7 +569,7 @@ pub fn cont_emit_all_site_blocks(
         }
         cont_emit_resume_block(
             mut out, mut fe, c, m, plan.layout, k,
-            plan.reg_cells.view_of(), plan.slot_cells.view_of(), rs, no_df, reenter,
+            plan.reg_cells.view_of(), plan.slot_cells.view_of(), rs, reenter,
         )?
     }
 }

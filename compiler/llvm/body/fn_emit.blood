@@ -200,6 +200,9 @@ pub struct FnEmitter {
     /// triangular-loop element load or store; empty for all other instructions.
     pub active_alias_md: str = ""
     /// Active stackless suspend call descriptor during continuation-split lowering (`None` otherwise).
+    /// Slots whose occupancy varies across a suspension edge, indexed by BIR slot.
+    priv cont_occupancy: Vec<bool> = []
+    priv cont_split: bool = false
     pub cont_call: Option<ContActiveCall> = Option<ContActiveCall>.None
     priv clmul_override: ClmulOverride = .Auto
     priv clmul_twin_callees: Vec<u32> = []
@@ -568,7 +571,14 @@ pub fn fn_allocas(mut out: str, fe: FnEmitter, m: BirModule, mut memo: EmitMemo,
         let own: bool = slot.kind is BirSlotKind.ParamValue || slot.kind is BirSlotKind.ParamSink
         let by_ref: bool = slot.kind is BirSlotKind.ParamBorrow || slot.kind is BirSlotKind.ParamInout
         fn_check_type_layout(m, mut memo.abi, mut checked_tys, slot.ty, "slot $id")?
-        if by_ref {
+        if fe.cont_split && by_ref && abi.params[p] is ParamAbi.RefPtr { via: RefVia.Place, .. } {
+            // Spill the pointer to external storage, never a copy of the pointee.
+            let pal = ptr_bytes(memo.abi.ptr)
+            fn_frame_charge(mut frame_bytes, mut frame_align, pal, pal, "param $p")?
+            let cell = "%lptr_$idu"
+            inst_push(mut out, fe, "  $cell = alloca ptr, align $pal")
+            slots[idu] = .IndirectPtr { cell }
+        } else if by_ref && !fe.cont_split {
             slots[idu] = if abi.params[p] is ParamAbi.UnpackedSlice { SlotStorage.SsaSlice { ptr: "%arg_${p}_ptr", len: "%arg_${p}_len" } }
             else if abi.params[p] is ParamAbi.RefPtr { via: RefVia.ThinView, .. } {
                 let pal = ptr_bytes(memo.abi.ptr)
@@ -578,7 +588,7 @@ pub fn fn_allocas(mut out: str, fe: FnEmitter, m: BirModule, mut memo: EmitMemo,
                 let cell: str = "%vcell_"; cell.push_u64(idu)
                 SlotStorage.SsaView { ptr: static_arg_name(p), cell }
             } else { SlotStorage.Ptr { name: static_arg_name(p) } }
-        } else if own && m.types[slot.ty.to_u64()] is BirTypeNode.Slice && slice_stays_ssa(ops, id) {
+        } else if !fe.cont_split && own && m.types[slot.ty.to_u64()] is BirTypeNode.Slice && slice_stays_ssa(ops, id) {
             slots[idu] = SlotStorage.SsaSlice { ptr: "%arg_${p}_ptr", len: "%arg_${p}_len" }
         } else {
             if own && abi.params[p] is ParamAbi.Coerced {
@@ -830,8 +840,17 @@ pub fn fn_bind_params(mut out: str, fe: FnEmitter, m: BirModule, mut memo: AbiMe
                 out.push("  "); out.push(len); out.push(" = extractvalue { ptr, i64 } "); out.push(an); out.push(", 1"); push_inst_end(mut out, fe)
                 push_moved_slice_len_assume(mut out, fe, m, mut memo, p.ty, i, len)
             }
-            .SsaView | .IndirectPtr | .Dead => ()
+            .IndirectPtr { cell } => if fe.cont_split {
+                push_ir_store(mut out, fe, "ptr", static_arg_name(i), cell, ptr_bytes(memo.ptr))
+            }
+            .SsaView | .Dead => ()
             SlotStorage.Ptr { name } => match abi.params[i] {
+                .RefPtr { via: .ThinView, .. } if fe.cont_split => push_ir_store(mut out, fe, "ptr", static_arg_name(i), name, ptr_bytes(memo.ptr))
+                .UnpackedSlice if fe.cont_split => {
+                    inst_push(mut out, fe, "  %slice_ptr_$i = insertvalue { ptr, i64 } poison, ptr %arg_${i}_ptr, 0")
+                    inst_push(mut out, fe, "  %slice_$i = insertvalue { ptr, i64 } %slice_ptr_$i, i64 %arg_${i}_len, 1")
+                    push_ir_store(mut out, fe, "{ ptr, i64 }", "%slice_$i", name, sa.align)
+                }
                 ParamAbi.Scalar { value: av } => {
                     let an = static_arg_name(i)
                     let llvm_ty = llvm_value_ty(av)

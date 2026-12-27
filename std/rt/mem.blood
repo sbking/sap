@@ -387,6 +387,8 @@ pub const TLS_PROF_STATE: u64 = 136u64;
 /// - word 43 (`344u64`): [[TLS_PREEMPT_PTR]]
 /// - word 44 (`352`): [[TLS_STEPS_RESERVE]]
 /// - word 45 (`360`): [[TLS_CONTRACT_STEPS]]
+/// - word 46 (`368`): [[TLS_PROMPT_HEAD]]
+/// - word 47 (`376`): [[TLS_CAPTURE_TARGET_PROMPT]]
 pub const TLS_LOCKDEP: u64 = 240u64;
 /// Address of this thread's [[DetTlsSlot]] while it runs as a deterministic worker (word 32,
 /// `std/rt/det/runtime.blood`), else `0`. Read it through [[det_sched_slot]].
@@ -444,6 +446,10 @@ pub const TLS_STEPS_RESERVE: u64 = 352
 /// contract suspension inside the current export frame (word 45; `0` means unarmed, so zero-init
 /// and `u64::MAX` both encode unarmed). Saved in export-frame slot 9 and cleared on export entry.
 pub const TLS_CONTRACT_STEPS: u64 = 360
+/// Innermost active stack prompt, or zero outside a handler.
+pub const TLS_PROMPT_HEAD: u64 = 368
+/// Nonzero prompt id while unwinding into that delimiter's scratch.
+pub const TLS_CAPTURE_TARGET_PROMPT: u64 = 376
 /// Bit of [[TLS_JOB_ID]] marking a job forked inline (bit 63), never part of an id.
 pub const JOB_INLINE_BIT: u64 = 0x8000_0000_0000_0000u64;
 /// The id bits of [[TLS_JOB_ID]] (bits 0..62), and so the largest job id.
@@ -610,36 +616,50 @@ pub fn interrupt_state_set(val: u64) {
     rt_store_u64(base, TLS_CONT_STATE, val)
 }
 
-/// Saves and clears `(TLS_MASK_DEPTH, TLS_CONT_STATE)` when entering a nested/helped pool job so
-/// the callee neither inherits the waiter's mask nor leaks state back to it.
-@inline(always)
-@overflow(wrap)
-pub fn interrupt_save_clear() -> (u64, u64) {
-    let base: u64 = rt_tls_addr<RtTls>();
-    let mask: u64 = rt_load_u64(base, TLS_MASK_DEPTH);
-    let state: u64 = rt_load_u64(base, TLS_CONT_STATE);
-    if mask != 0u64 { rt_store_u64(base, TLS_MASK_DEPTH, 0u64) }
-    if state != CONT_STATE_RUNNING { rt_store_u64(base, TLS_CONT_STATE, CONT_STATE_RUNNING) }
-    (mask, state)
+/// All continuation words travel together across a nested job or its recovery path.
+@derive(Copy)
+pub struct ContinuationState {
+    pub state: u64,
+    priv end: u64,
+    priv head: u64,
+    priv target: u64,
 }
 
-/// Restores `(TLS_MASK_DEPTH, TLS_CONT_STATE)` saved by [[interrupt_save_clear]].
 @inline(always)
-@overflow(wrap)
-pub fn interrupt_restore(mask: u64, state: u64) {
-    let base: u64 = rt_tls_addr<RtTls>();
-    rt_store_u64(base, TLS_MASK_DEPTH, mask);
-    rt_store_u64(base, TLS_CONT_STATE, state)
+pub fn continuation_state() -> ContinuationState {
+    let base = rt_tls_addr<RtTls>()
+    ContinuationState {
+        state: rt_load_u64(base, TLS_CONT_STATE),
+        end: rt_load_u64(base, TLS_CONT_END),
+        head: rt_load_u64(base, TLS_PROMPT_HEAD),
+        target: rt_load_u64(base, TLS_CAPTURE_TARGET_PROMPT),
+    }
 }
 
-/// Resets `(TLS_MASK_DEPTH, TLS_CONT_STATE)` to `(0, CONT_STATE_RUNNING)` during worker recovery.
+/// Nested jobs never see or modify their waiter's stack prompts or capture cursor.
 @inline(always)
-@overflow(wrap)
+pub fn interrupt_save_clear() -> (u64, ContinuationState) {
+    let mask = interrupt_mask_word()
+    let saved = continuation_state()
+    interrupt_clear()
+    (mask, saved)
+}
+
+/// Restores the calling job's mask and continuation after a nested job.
+@inline(always)
+pub fn interrupt_restore(mask: u64, saved: ContinuationState) {
+    let base = rt_tls_addr<RtTls>()
+    rt_store_u64(base, TLS_MASK_DEPTH, mask)
+    rt_store_u64(base, TLS_CONT_STATE, saved.state)
+    rt_store_u64(base, TLS_CONT_END, saved.end)
+    rt_store_u64(base, TLS_PROMPT_HEAD, saved.head)
+    rt_store_u64(base, TLS_CAPTURE_TARGET_PROMPT, saved.target)
+}
+
+/// Discard any addresses into an unwound worker stack before reusing the thread.
+@inline(always)
 pub fn interrupt_clear() {
-    let base: u64 = rt_tls_addr<RtTls>();
-    rt_store_u64(base, TLS_MASK_DEPTH, 0u64);
-    rt_store_u64(base, TLS_CONT_STATE, CONT_STATE_RUNNING);
-    rt_store_u64(base, TLS_CONT_END, 0u64)
+    interrupt_restore(0, ContinuationState { state: CONT_STATE_RUNNING, end: 0, head: 0, target: 0 })
 }
 
 /// Claims the next [[JOB_ID_STRIDE]] ids from [[ROOT_UNIQUE_ID]] for the thread whose [[RtTls]]

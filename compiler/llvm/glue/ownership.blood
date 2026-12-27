@@ -403,7 +403,10 @@ pub fn drop_slot(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut me
         let ty = c.f.slots[si].ty
         if owns_buf(m, ty, mut memo.abi) && !(fe.states[si] is SlotState.Uninit) && staged_def(c, slot) is Option.None {
             let p = slot_ptr(fe, slot)?
+            let done = if cont_tracked(fe, slot) { cont_guard(mut out, mut fe, slot) } else { "" }
             emit_drop_call(mut out, mut fe, c, m, mut memo, ty, p)?
+            cont_guard_end(mut out, fe, done)
+            cont_set_occupied(mut out, fe, slot, .Uninit)
             if clear is DropStorage.Clear && flags.needs_zero { zero_value(mut out, fe, c, m, mut memo, ty, p, ValueStorage.Slot) }
         }
     }
@@ -634,17 +637,23 @@ pub fn init_value(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut m
     finish_copy(mut out, mut fe, c, m, mut memo, src, ptr, movable)?
 }
 
+priv fn drop_replaced(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, ty: u32, ptr: str, slot: Option<u32>) fails { BodyGap } {
+    let done = if slot is .Some(id) && cont_tracked(fe, id) { cont_guard(mut out, mut fe, id) } else { "" }
+    glue_drop(mut out, mut fe, c, m, mut memo, ty, ptr)?
+    cont_guard_end(mut out, fe, done)
+}
+
 /// Deep-copy-safe overwrite of `dst_ptr` from register `src`: when copying (not moving) over an
 /// existing owned value, clones `src` into an entry-block staging cell BEFORE dropping `dst_ptr`
 /// so `src` stays intact and self-borrowing assignments (e.g. `x = x.field`) never use-after-free.
 /// `ReplaceSrc.Move` is unconditional (see `ReplaceSrc`).
-priv fn replace_value(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, ty: u32, src: u32, dst_ptr: str, old: ReplaceOld, mode: ReplaceSrc) fails { BodyGap } {
+priv fn replace_value(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, ty: u32, src: u32, dst_ptr: str, old: ReplaceOld, mode: ReplaceSrc, slot: Option<u32> = .None) fails { BodyGap } {
     if !owns_buf(m, ty, mut memo.abi) {
         push_store(mut out, mut fe, c, m, mut memo, src, dst_ptr)?
     } else {
         match (old, mode) {
             (ReplaceOld.Drop, ReplaceSrc.Move) => {
-                glue_drop(mut out, mut fe, c, m, mut memo, ty, dst_ptr)?
+                drop_replaced(mut out, mut fe, c, m, mut memo, ty, dst_ptr, slot)?
                 push_store(mut out, mut fe, c, m, mut memo, src, dst_ptr)?
                 mark_move(mut out, mut fe, c, m, mut memo, src)
             }
@@ -664,7 +673,7 @@ priv fn replace_value(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 c_push_entry_alloca(mut fe, tmp, lty, al)
                 push_store(mut out, mut fe, c, m, mut memo, src, tmp)?
                 glue_retain(mut out, mut fe, c, m, mut memo, ty, tmp)?
-                glue_drop(mut out, mut fe, c, m, mut memo, ty, dst_ptr)?
+                drop_replaced(mut out, mut fe, c, m, mut memo, ty, dst_ptr, slot)?
                 push_memcpy(mut out, fe, dst_ptr, sa.align, tmp, sa.align, sa.size)
             }
         }
@@ -723,10 +732,11 @@ pub fn push_solved_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                 return
             }
             let is_replace = op is OwnershipOp.Replace
+            let root = if place.projections.is_empty() { Option.Some(place.root) } else { Option<u32>.None }
             match src {
-                BirValueUse.Acquire | BirValueUse.Consume => replace_value(mut out, mut fe, c, m, mut memo, ty, r, ptr, if is_replace { ReplaceOld.Drop } else { ReplaceOld.Uninit }, if src is BirValueUse.Consume { ReplaceSrc.Move } else { ReplaceSrc.Clone })?
+                BirValueUse.Acquire | BirValueUse.Consume => replace_value(mut out, mut fe, c, m, mut memo, ty, r, ptr, if is_replace { ReplaceOld.Drop } else { ReplaceOld.Uninit }, if src is BirValueUse.Consume { ReplaceSrc.Move } else { ReplaceSrc.Clone }, root)?
                 BirValueUse.Inspect => {
-                    if is_replace { glue_drop(mut out, mut fe, c, m, mut memo, ty, ptr)? }
+                    if is_replace { drop_replaced(mut out, mut fe, c, m, mut memo, ty, ptr, root)? }
                     push_store(mut out, mut fe, c, m, mut memo, r, ptr)?
                 }
             }
@@ -760,6 +770,7 @@ pub fn push_solved_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, m
                     push_ir_label(mut out, destroy)
                 }
                 glue_drop(mut out, mut fe, c, m, mut memo, slot.ty, ptr)?
+                cont_set_occupied(mut out, fe, id, .Uninit)
                 if slot.guarded {
                     let full = ir_id("%full_", id.to_u64())
                     push_ir_store(mut out, fe, "i1", "false", full, 1)
