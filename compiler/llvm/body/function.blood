@@ -859,7 +859,7 @@ pub fn emit_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef fail
     let def = prepare_function(mut e, mut run, m)?
     let entry_allocas = run.state.allocas.len()
     emit_function_blocks(mut e, mut run, m, [])?
-    if run.cont_plan is .Some { cont_emit_drop_helpers(mut e, mut run, m, entry_allocas)? }
+    if run.cont_plan is .Some { cont_emit_frame_helpers(mut e, mut run, m, entry_allocas)? }
     if run.ctx.target is LlvmTarget.Wasm32Unknown && (run.ctx.rt_mode is RtMode.Library || run.ctx.rt_mode is RtMode.HostExport) && !run.ctx.f.signal_safe {
         record_wasm_host_export_demands(mut e.traps, def.sym, m, mut e.memo, run.ctx.f, run.ops, run.state.traps.trap_interns > 0u64)
     }

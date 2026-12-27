@@ -196,7 +196,7 @@ test "frame_layout: pointer-aligned header and packed fields, ZST omission, and 
     let f1 = lay.fields[lay.sites[1u64].field_start]
     assert f1.kind is .ResumeTarget && f1.offset == 16u64 && f1.size == 8u64 && f1.align == 8u64 && f1.ownership is .Copy && !f1.drop_on_interrupt
 
-    assert f1.suffix_access is .MutOrMove && lay.sites[1].abort_block is .None
+    assert f1.suffix_access is .ReadOnly && lay.sites[1].abort_block is .None
     let wasm = abi_memo_at(m, .B32)
     let small = frame_layout_run(m, mut wasm, f, [s1, s0], FrameLayoutConfig {})
     assert small.emit_ready && small.ptr_bytes == 4
@@ -709,4 +709,44 @@ test "frame_layout: only a pinned effect parameter may spill as an external borr
     assert fl_t_find_slot(allowed, 0, 0) is .Some(FrameField { ownership: .ExternalBorrow, size: 4, drop_on_interrupt: false, .. })
     f.blocks[0].insts[2] = fl_t_park(0, 1)
     assert fl_t_has_issue(frame_layout_run(m, mut memo, f, [site], effects), .BorrowedSlotAcrossSuspend)
+}
+
+test "frame layout: suffix access distinguishes reads from writes, moves and abort cleanup at each site" {
+    let m = empty_module()
+    m.types = [.Unit, ty_scalar(.U64), ty_buf(1)]
+    let slots = [BirSlot { id: i, name: "owner", ty: 2, kind: .Local } for i in 0u32..4u32]
+    let own = fl_t_plain_own(6, 4, [6, 1])
+    own.blocks[0].entry = [.Init, .Init, .Init, .Init]
+    own.blocks[0].insts[4].changes = [SlotChange { slot: 2, state: .Uninit }]
+    own.blocks[1].entry = [.Init, .Init, .Init, .Init]
+    let perform = fl_t_inst(.EffectPerform { dst: 0, effect: as_def(1, 2, 3, 4), op: 0, args: [] })
+    let f = fl_t_fn(0, 1, [0, 1, 0, 1, 2, 2], slots, [], [
+        fl_t_ret(0, [
+            perform, fl_t_c64(1, 23),
+            fl_t_inst(.BufPush { place: BirPlace { root: 1, projections: [] }, elem: 1 }),
+            fl_t_inst(.EffectPerform { dst: 2, effect: as_def(1, 2, 3, 4), op: 0, args: [] }),
+            fl_t_inst(.TakeSlot { dst: 4, slot: 2 }),
+            fl_t_inst(.BufLen { dst: 3, source: .Place { place: BirPlace { root: 0, projections: [] } } }),
+        ], 3),
+        BirBlock { id: 7, label: "cleanup", insts: [fl_t_inst(.TakeSlot { dst: 5, slot: 3 })],
+            term: .Interrupt { origin: .None }, loop_origin: .None },
+    ], .Some(own))
+    f.abort_sites = [BirAbortSite { block: 0, inst: 3, abort_block: 7 }]
+    let memo = abi_memo(m)
+    let sites = [SuspendCallSite { fn_def: 0, block_id: 0, inst_idx: 0 }, SuspendCallSite { fn_def: 0, block_id: 0, inst_idx: 3 }]
+    let layout = frame_layout_run(m, mut memo, f, sites, FrameLayoutConfig {})
+    assert !layout.has_errors
+    for i in 0u64..2u64 {
+        let fields = [fl_t_find_slot(layout, i, s).map { move field => field.suffix_access } for s in 0u32..4u32]
+        assert fields[0] is .Some(.ReadOnly)
+        assert fields[1] == if i == 0 { .Some(.MutOrMove) } else { .Some(.ReadOnly) }
+        assert fields[2] is .Some(.MutOrMove)
+        assert fields[3] is .Some(.MutOrMove)
+    }
+    // Only aborting the first site now takes slot 3.
+    f.abort_sites[0].inst = 0
+    let earlier = frame_layout_run(m, mut memo, f, sites, FrameLayoutConfig {})
+    assert !earlier.has_errors
+    assert fl_t_find_slot(earlier, 0, 3) is .Some(FrameField { suffix_access: .MutOrMove, .. })
+    assert fl_t_find_slot(earlier, 1, 3) is .Some(FrameField { suffix_access: .ReadOnly, .. })
 }

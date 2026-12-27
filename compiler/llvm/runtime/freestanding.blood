@@ -271,11 +271,59 @@ priv fn push_freestanding_alloc_helpers(mut out: str, pages: FreestandingPageSou
     ])
 }
 
-/// The single-threaded fallback only accepts detached captures without outstanding
-/// scheduler pins. Reverse the chain in its headers, restoring each before the call.
-priv fn push_freestanding_cont_drop(mut out: str, link: str) {
+/// Charge both materialization and cloning to the same heap budget. Each
+/// allocation has its own wait round and an optional fixed prompt record.
+priv fn push_freestanding_cont_alloc(mut out: str) {
+    push_ir_fn(mut out, "define private ptr @__blood_wasm_cont_alloc(ptr %p, i64 %off, i64 %len) cold #0", [
+        ("entry", [
+            "%extent = add i64 %len, %off", "%need = add i64 %extent, 32", "%fits = icmp ule i64 %need, 4294967295",
+            "%allocs = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)", "%count = load i64, ptr %allocs, align 8",
+            "%dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)", "%deadline = load i64, ptr %dp, align 8",
+            "%within = icmp ult i64 %count, %deadline", "%can = and i1 %fits, %within", "br i1 %can, label %alloc, label %trap",
+        ]),
+        ("alloc", ["%bytes = trunc i64 %need to i32", "%raw = call ptr @__blood_wasm_alloc(i32 %bytes, i32 32)",
+            "%oom = icmp eq ptr %raw, null", "br i1 %oom, label %trap, label %materialize"]),
+        ("materialize", [
+            "%inc = add i64 %count, 1", "store i64 %inc, ptr %allocs, align 8",
+            "%heap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_bytes)", "%total = load i64, ptr %heap, align 8",
+            "%updated = add i64 %total, %need", "store i64 %updated, ptr %heap, align 8",
+            "%h = getelementptr i8, ptr %raw, i32 32", "%rawp = getelementptr i8, ptr %h, i32 -8", "store ptr %raw, ptr %rawp, align 4",
+            "%hdr = ptrtoint ptr %h to i64", "store [${std.rt.CONT_PROMPT_SAVED} x i8] zeroinitializer, ptr %h, align 32",
+            "%lp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_LAYOUT}", "store i64 %len, ptr %lp, align 8",
+            "%op = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PAYLOAD_OFF}", "store i64 %off, ptr %op, align 8",
+            "%status = getelementptr i8, ptr %h, i32 ${std.rt.CONT_SCHED_STATE}", "store i64 ${std.rt.CONT_SCHED_OWNED}, ptr %status, align 8",
+            "%round = getelementptr i8, ptr %h, i32 ${std.rt.CONT_HDR_BYTES}",
+            "store i64 ${(1u64 << std.rt.WAIT_GEN_SHIFT) | std.rt.WAIT_STATE_ARMING}, ptr %round, align 8",
+            "%round_target = getelementptr i8, ptr %round, i32 ${std.rt.WAIT_ROUND_TARGET}",
+            "%tag = or i64 %hdr, ${std.rt.WAIT_BACKEND_CONT}", "store i64 %tag, ptr %round_target, align 8",
+            "%time = getelementptr i8, ptr %round, i32 ${std.rt.WAIT_ROUND_DEADLINE}", "store i64 -1, ptr %time, align 8",
+            "%bare = icmp eq ptr %p, null", "br i1 %bare, label %done, label %prompt",
+        ]),
+        ("prompt", [
+            "%root = getelementptr i8, ptr %p, i32 ${std.rt.CONT_PROMPT_ROOT_CODE}",
+            "call void @llvm.memcpy.p0.p0.i32(ptr %h, ptr %root, i32 16, i1 false)",
+            "%meta = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PROMPT_SAVED}",
+            "call void @llvm.memcpy.p0.p0.i32(ptr %meta, ptr %p, i32 ${std.rt.CONT_PROMPT_BYTES}, i1 false)",
+            "br label %done",
+        ]),
+        ("done", ["ret ptr %h"]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+}
+
+/// A clone walks forward without writing the source. Drop uses the same checked
+/// extent, reverses the chain in place, then restores headers as it unwinds.
+priv fn push_freestanding_cont_walk(mut out: str, link: str) {
     push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_DROP_CHAIN}(i64 %hdr) cold #0", [
-        ("entry", ["%null = icmp eq i64 %hdr, 0", "br i1 %null, label %done, label %check"]),
+        ("entry", ["%ignored = call i64 @__blood_wasm_cont_walk(i64 %hdr, i1 false)", "ret void"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}i64 @${RT_HOOK_CONT_CLONE}(i64 %hdr) cold #0", [
+        ("entry", ["%dst = call i64 @__blood_wasm_cont_walk(i64 %hdr, i1 true)", "ret i64 %dst"]),
+    ])
+    push_ir_fn(mut out, "define private i64 @__blood_wasm_cont_walk(i64 %hdr, i1 %clone) cold #0", [
+        ("entry", ["%null = icmp eq i64 %hdr, 0", "br i1 %null, label %zero, label %align"]),
+        ("zero", ["br i1 %clone, label %bad, label %done"]),
+        ("align", ["%bits = and i64 %hdr, 31", "%okalign = icmp eq i64 %bits, 0", "br i1 %okalign, label %check, label %bad"]),
         ("check", [
             "%h = inttoptr i64 %hdr to ptr", "%sp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_SCHED_STATE}",
             "%state = load i64, ptr %sp, align 8", "%owned = icmp eq i64 %state, ${std.rt.CONT_SCHED_OWNED}",
@@ -288,10 +336,30 @@ priv fn push_freestanding_cont_drop(mut out: str, link: str) {
             "%offp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PAYLOAD_OFF}", "%off = load i64, ptr %offp, align 8",
             "%lp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_LAYOUT}", "%length = load i32, ptr %lp, align 4",
             "%len = zext i32 %length to i64", "%first = add i64 %hdr, %off", "%end = add i64 %first, %len",
-            "%empty = icmp eq i32 %length, 0", "br i1 %empty, label %free, label %walk",
+            "%empty = icmp eq i32 %length, 0", "br i1 %clone, label %layout, label %consume",
+        ]),
+        ("consume", ["br i1 %empty, label %free, label %walk"]),
+        ("layout", [
+            "%word = load i64, ptr %lp, align 8", "%armsp = getelementptr i8, ptr %lp, i32 4",
+            "%arms = load i16, ptr %armsp, align 2", "%detached = icmp eq i16 %arms, 0",
+            "%has = icmp uge i64 %off, ${std.rt.CONT_PROMPT_SAVED + std.rt.CONT_PROMPT_BYTES}",
+            "%base = select i1 %has, i64 ${std.rt.CONT_PROMPT_SAVED + std.rt.CONT_PROMPT_BYTES}, i64 ${std.rt.CONT_PROMPT_SAVED}",
+            "%lead = sub i64 %off, %base", "%leadok = icmp ult i64 %lead, ${std.rt.CONT_SCRATCH_MAX_ALIGN}",
+            "%can = and i1 %detached, %leadok", "br i1 %can, label %allocate, label %bad",
+        ]),
+        ("allocate", [
+            "%record = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PROMPT_SAVED}", "%p = select i1 %has, ptr %record, ptr null",
+            "%dst = call ptr @__blood_wasm_cont_alloc(ptr %p, i64 %off, i64 %len)",
+            "call void @llvm.memcpy.p0.p0.i32(ptr %dst, ptr %h, i32 16, i1 false)",
+            "%mask = getelementptr i8, ptr %h, i32 ${std.rt.CONT_MASK_DEPTH}", "%depth = load i64, ptr %mask, align 8",
+            "%to_mask = getelementptr i8, ptr %dst, i32 ${std.rt.CONT_MASK_DEPTH}", "store i64 %depth, ptr %to_mask, align 8",
+            "%to_layout = getelementptr i8, ptr %dst, i32 ${std.rt.CONT_LAYOUT}", "store i64 %word, ptr %to_layout, align 8",
+            "br i1 %empty, label %cloned, label %walk",
         ]),
         ("walk", [
-            "%cur = phi i64 [ %first, %start ], [ %next, %collect ]", "%prev = phi i64 [ %first, %start ], [ %cur, %collect ]",
+            "%cur = phi i64 [ %first, %consume ], [ %first, %allocate ], [ %next, %collect ], [ %next, %copy ]",
+            "%prev = phi i64 [ %first, %consume ], [ %first, %allocate ], [ %cur, %collect ], [ %cur, %copy ]",
+            "%out = phi ptr [ null, %consume ], [ %dst, %allocate ], [ null, %collect ], [ %out, %copy ]",
             "%left = sub i64 %end, %cur", "%enough = icmp uge i64 %left, 8", "%low = and i64 %cur, 3",
             "%aligned = icmp eq i64 %low, 0", "%valid = and i1 %enough, %aligned", "br i1 %valid, label %read, label %bad",
         ]),
@@ -310,11 +378,27 @@ priv fn push_freestanding_cont_drop(mut out: str, link: str) {
             "%padding = zext i16 %pad to i64", "%step = add i64 %size, %padding", "%fits = icmp ule i64 %step, %left",
             "%min = icmp uge i32 %sz, 8", "%rem = and i32 %sz, 3", "%mult = icmp eq i32 %rem, 0",
             "%sizeok = and i1 %min, %mult", "%range = and i1 %fits, %padok", "%extent = and i1 %range, %sizeok",
-            "%good = and i1 %descok, %extent", "br i1 %good, label %collect, label %bad",
+            "%good = and i1 %descok, %extent", "br i1 %good, label %advance, label %bad",
+        ]),
+        ("advance", [
+            "%next = add i64 %cur, %step", "%last = icmp eq i64 %next, %end",
+            "br i1 %clone, label %callback, label %collect",
+        ]),
+        ("callback", [
+            "%slot = getelementptr i8, ptr %desc, i32 4", "%clone_fn = load ptr, ptr %slot, align 4",
+            "%absent = icmp eq ptr %clone_fn, null", "br i1 %absent, label %bad, label %copy",
+        ]),
+        ("copy", [
+            "%offset = sub i64 %cur, %hdr", "%to = getelementptr i8, ptr %out, i64 %offset",
+            "call void @llvm.memcpy.p0.p0.i32(ptr %to, ptr %f, i32 8, i1 false)",
+            "call void %clone_fn(ptr %to, ptr %f, i16 zeroext %id)", "br i1 %last, label %cloned, label %walk",
+        ]),
+        ("cloned", [
+            "%result = phi ptr [ %dst, %allocate ], [ %out, %copy ]", "%address = ptrtoint ptr %result to i64", "ret i64 %address",
         ]),
         ("collect", [
             "%back = sub i64 %cur, %prev", "%dist = trunc i64 %back to i32", "store i32 %dist, ptr %f, align 4",
-            "%next = add i64 %cur, %step", "%last = icmp eq i64 %next, %end", "br i1 %last, label %drop, label %walk",
+            "br i1 %last, label %drop, label %walk",
         ]),
         ("drop", [
             "%here = phi i64 [ %cur, %collect ], [ %outer, %drop ]", "%inner = phi i64 [ %end, %collect ], [ %here, %drop ]",
@@ -331,7 +415,7 @@ priv fn push_freestanding_cont_drop(mut out: str, link: str) {
         ]),
         ("free", ["%rp = getelementptr i8, ptr %h, i32 -8", "%raw = load ptr, ptr %rp, align 4",
             "call void @__blood_wasm_free(ptr %raw)", "br label %done"]),
-        ("done", ["ret void"]),
+        ("done", ["ret i64 0"]),
         ("bad", ["call void @llvm.trap()", "unreachable"]),
     ])
 }
@@ -928,31 +1012,8 @@ priv fn push_freestanding_cont(mut out: str, target: LlvmTarget, mode: RtMode, l
             "%sp = getelementptr i8, ptr %p, i32 ${std.rt.CONT_PROMPT_SCRATCH}", "%scratch = load ptr, ptr %sp, align 4",
             "%cp = getelementptr i64, ptr %scratch, i32 2", "%cur = load i64, ptr %cp, align 8", "%base = load i64, ptr %scratch, align 8",
             "%len = sub i64 %base, %cur", "%pad = and i64 %cur, 15", "%off = add i64 %pad, ${std.rt.CONT_PROMPT_SAVED + std.rt.CONT_PROMPT_BYTES}",
-            "%extent = add i64 %len, %off", "%need = add i64 %extent, 32", "%fits = icmp ule i64 %need, 4294967295",
-            "%allocs = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)", "%count = load i64, ptr %allocs, align 8",
-            "%dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)", "%deadline = load i64, ptr %dp, align 8",
-            "%within = icmp ult i64 %count, %deadline", "%can = and i1 %fits, %within", "br i1 %can, label %alloc, label %trap",
-        ]),
-        ("alloc", ["%bytes = trunc i64 %need to i32", "%raw = call ptr @__blood_wasm_alloc(i32 %bytes, i32 32)",
-            "%oom = icmp eq ptr %raw, null", "br i1 %oom, label %trap, label %materialize"]),
-        ("materialize", [
-            "%inc = add i64 %count, 1", "store i64 %inc, ptr %allocs, align 8",
-            "%heap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_bytes)", "%total = load i64, ptr %heap, align 8",
-            "%updated = add i64 %total, %need", "store i64 %updated, ptr %heap, align 8",
-            "%h = getelementptr i8, ptr %raw, i32 32", "%rawp = getelementptr i8, ptr %h, i32 -8", "store ptr %raw, ptr %rawp, align 4",
-            "%hdr = ptrtoint ptr %h to i64", "store [${std.rt.CONT_PROMPT_SAVED} x i8] zeroinitializer, ptr %h, align 32",
-            "%root = getelementptr i8, ptr %p, i32 ${std.rt.CONT_PROMPT_ROOT_CODE}",
-            "call void @llvm.memcpy.p0.p0.i32(ptr %h, ptr %root, i32 16, i1 false)",
-            "%lp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_LAYOUT}", "store i64 %len, ptr %lp, align 8",
-            "%op = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PAYLOAD_OFF}", "store i64 %off, ptr %op, align 8",
-            "%status = getelementptr i8, ptr %h, i32 ${std.rt.CONT_SCHED_STATE}", "store i64 ${std.rt.CONT_SCHED_OWNED}, ptr %status, align 8",
-            "%round = getelementptr i8, ptr %h, i32 ${std.rt.CONT_HDR_BYTES}",
-            "store i64 ${(1u64 << std.rt.WAIT_GEN_SHIFT) | std.rt.WAIT_STATE_ARMING}, ptr %round, align 8",
-            "%round_target = getelementptr i8, ptr %round, i32 ${std.rt.WAIT_ROUND_TARGET}",
-            "%tag = or i64 %hdr, ${std.rt.WAIT_BACKEND_CONT}", "store i64 %tag, ptr %round_target, align 8",
-            "%time = getelementptr i8, ptr %round, i32 ${std.rt.WAIT_ROUND_DEADLINE}", "store i64 -1, ptr %time, align 8",
-            "%meta = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PROMPT_SAVED}",
-            "call void @llvm.memcpy.p0.p0.i32(ptr %meta, ptr %p, i32 ${std.rt.CONT_PROMPT_BYTES}, i1 false)",
+            "%h = call ptr @__blood_wasm_cont_alloc(ptr %p, i64 %off, i64 %len)", "%hdr = ptrtoint ptr %h to i64",
+            "%extent = add i64 %len, %off",
             "%payload = getelementptr i8, ptr %h, i64 %off", "%from = inttoptr i64 %cur to ptr", "%n = trunc i64 %len to i32",
             "call void @llvm.memcpy.p0.p0.i32(ptr %payload, ptr %from, i32 %n, i1 false)",
             "%grown = getelementptr i64, ptr %scratch, i32 4", "%spill = load ptr, ptr %grown, align 4",
@@ -975,7 +1036,8 @@ priv fn push_freestanding_cont(mut out: str, target: LlvmTarget, mode: RtMode, l
         ("done", ["%found = ptrtoint ptr %p to i64", "ret i64 %found"]),
     ])
     push_freestanding_cont_reserve(mut out, link)
-    push_freestanding_cont_drop(mut out, link)
+    push_freestanding_cont_alloc(mut out)
+    push_freestanding_cont_walk(mut out, link)
 }
 
 /// Align from the end so the saved inner padding survives a grow. Only narrow

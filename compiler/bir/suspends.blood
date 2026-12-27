@@ -116,6 +116,8 @@ pub struct SuspendSite {
     /// Every control effect of this call ends here. The prompt stays on its
     /// native stack, so no control frame is needed for the caller.
     pub delimited: bool = false,
+    /// This frame can reach a matching multi-shot delimiter before it returns.
+    pub multishot: bool = false,
 }
 
 /// Configuration and cross-unit summaries fed into [[suspend_analysis_run]].
@@ -145,6 +147,7 @@ pub struct SuspendAnalysis {
     /// Indexed by `m.functions` slot (`0..m.functions.len()`).
     pub may_suspend: Vec<bool>,
     pub may_suspend_park: Vec<bool> = [],
+    pub may_suspend_multishot: Vec<bool> = [],
     /// Distinct outward effects in discovery order, indexed by function slot.
     pub escaping_effects: Vec<Vec<DefHash>> = [],
     /// Primary reason each function was marked `may_suspend` (`.None` when `false`).
@@ -479,7 +482,9 @@ priv fn arena_entry_states(f: BirFunction) -> Vec<ArenaState> {
 @derive(Copy)
 priv struct ActivePrompt {
     priv reg: u32,
+    priv handler: u32,
     priv effect: DefHash,
+    priv multi: bool,
 }
 
 /// The checked body has a single stack at each join. A malformed join cannot prove a
@@ -506,7 +511,7 @@ priv fn prompt_scopes(f: BirFunction) -> Map<SuspendCallSite, Vec<ActivePrompt>>
         let stack = entry[bi].clone()
         for ii in 0..block.insts.len() {
             match block.insts[ii].op {
-                .PromptPush { dst, effect, .. } => stack.push(ActivePrompt { reg: dst, effect })
+                .PromptPush { dst, effect, handler, multi, .. } => stack.push(ActivePrompt { reg: dst, handler, effect, multi })
                 .PromptPop => { let _ = stack.pop() ?? continue }
                 .Call | .CallFn | .EffectPerform | .ContResume => {
                     scopes.insert(SuspendCallSite { fn_def: f.def, block_id: block.id, inst_idx: ii.to_u32() }, stack.clone())
@@ -535,14 +540,18 @@ priv fn prompt_scopes(f: BirFunction) -> Map<SuspendCallSite, Vec<ActivePrompt>>
     scopes
 }
 
-priv fn effect_is_handled(stack: Vec<ActivePrompt>, effect: DefHash) -> bool {
-    for prompt in stack { if prompt.effect == effect { return true } }
-    false
+priv fn matching_prompt(stack: Vec<ActivePrompt>, effect: DefHash) -> Option<ActivePrompt> {
+    let i = stack.len()
+    while i != 0 {
+        i -= 1
+        if stack[i].effect == effect { return .Some(stack[i]) }
+    }
+    .None
 }
 
-priv fn suspend_abort_site(f: BirFunction, site: SuspendCallSite) -> Option<u32> {
+priv fn suspend_abort_site(f: BirFunction, site: SuspendCallSite) -> Option<BirAbortSite> {
     for row in f.abort_sites {
-        if row.block == site.block_id && row.inst == site.inst_idx { return .Some(row.abort_block) }
+        if row.block == site.block_id && row.inst == site.inst_idx { return .Some(row) }
     }
     .None
 }
@@ -559,31 +568,36 @@ priv fn suspend_closures(f: BirFunction) -> KnownClosures {
             }
         }
     }
-    if found.empty.is_empty() { return found }
+    if found.code.is_empty() { return found }
     // A handle binds both lifted functions to locals before reading the handler
     // for PromptPush and the two callees for CallFn. Follow only a single whole
     // initialization, disqualifying any other use that could write or alias it.
+    let stored = Map.new<u32, u32>()
     let excluded = Set.new<u32>()
     for block in f.blocks {
         for inst in block.insts {
             match inst.op {
-                .StorePlace { place, src } if place.projections.is_empty() && found.empty.contains(src) => {
+                .StorePlace { place, src } if place.projections.is_empty() && found.code.contains(src) => {
                     let slot = place.root
-                    if found.slots.contains(slot) || slot.to_u64() >= f.slots.len() || !(f.slots[slot.to_u64()].kind is .Local | .Temp) {
+                    if stored.contains(slot) || slot.to_u64() >= f.slots.len() || !(f.slots[slot.to_u64()].kind is .Local | .Temp) {
                         excluded.insert(slot)
-                    } else { found.slots.insert(slot, src) }
+                    } else { stored.insert(slot, src) }
                 }
                 .LoadPlace | .DropSlot => ()
                 _ => for slot in local_operands(inst.op).slots { excluded.insert(slot) }
             }
         }
     }
-    for slot in excluded.items_view() { let _ = found.slots.remove(slot) }
+    for slot in excluded.items_view() { let _ = stored.remove(slot) }
+    // Knowing a closure's code address does not make its environment spillable.
+    for slot in stored.keys_view() {
+        if stored.lookup(slot) is .Some(src) && found.empty.contains(src) { found.slots.insert(slot, src) }
+    }
     for block in f.blocks {
         for inst in block.insts {
             if inst.op is .LoadPlace { dst, place } && place.projections.is_empty()
-                && found.slots.lookup(place.root) is .Some(src) && found.code.lookup(src) is .Some(code) {
-                found.empty.insert(dst)
+                && stored.lookup(place.root) is .Some(src) && found.code.lookup(src) is .Some(code) {
+                if found.empty.contains(src) { found.empty.insert(dst) }
                 found.code.insert(dst, code)
             }
         }
@@ -595,6 +609,41 @@ priv struct KnownClosures {
     priv code: Map<u32, u32> = Map.new(),
     priv empty: Set<u32> = Set.new(),
     priv slots: Map<u32, u32> = Map.new(),
+}
+
+/// A checked resume with an abort edge can escape to an outer prompt. Its
+/// implicit callee is the handled body, under the reinstalled inner delimiter.
+/// Recover that edge only when both outlined closure targets are visible.
+priv fn suspend_resume_bodies(m: BirModule, index: Map<u32, u64>) -> Map<u32, Vec<(u64, ActivePrompt)>> {
+    let bodies = Map.new<u32, Vec<(u64, ActivePrompt)>>()
+    for row in m.functions {
+        if !row.function.abort_sites.is_empty() && row.function.blocks.any({ b => b.insts.any({ i => i.op is .ContResume }) }) {
+            bodies.insert(row.def, [])
+        }
+    }
+    if bodies.is_empty() { return bodies }
+    for row in m.functions {
+        let scopes = prompt_scopes(row.function)
+        if scopes.is_empty() { continue }
+        let closures = suspend_closures(row.function)
+        for block in row.function.blocks {
+            for ii in 0..block.insts.len() {
+                let .CallFn { callee, .. } = block.insts[ii].op else { continue }
+                let site = SuspendCallSite { fn_def: row.def, block_id: block.id, inst_idx: ii.to_u32() }
+                let stack = scopes.lookup(site) ?? continue
+                if stack.is_empty() { continue }
+                let prompt = stack[stack.len() - 1]
+                let handler = closures.code.lookup(prompt.handler) ?? continue
+                if !bodies.contains(handler) { continue }
+                let code = closures.code.lookup(callee) ?? continue
+                let target = index.lookup(code) ?? continue
+                let entries = bodies.remove(handler) ?? []
+                entries.push((target, prompt))
+                bodies.insert(handler, entries)
+            }
+        }
+    }
+    bodies
 }
 
 /// Computes `Suspends` inference over `m.functions` via [[csr_sccs]] in reverse topological order
@@ -618,6 +667,11 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
     let escaping_effects = Vec.filled<Vec<DefHash>>(n, [])
     let controls = Map.new<SuspendCallSite, SuspendReason>()
     let handled_calls = Map.new<SuspendCallSite, SuspendReason>()
+    let local_performs = Set.new<SuspendCallSite>()
+    let multi_sites = Set.new<SuspendCallSite>()
+    let multi_effects = Vec.filled<Vec<DefHash>>(n, [])
+    let multi_work: Vec<(u64, DefHash)> = []
+    let resume_bodies = suspend_resume_bodies(m, def_to_idx)
     let edge_sites: Vec<SuspendCallSite> = []
     let targets_buf: Vec<u32> = Vec.new()
 
@@ -651,12 +705,19 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
             let blk = f.blocks[bi]
             for ii in 0u64..blk.insts.len() {
                 let site = SuspendCallSite { fn_def, block_id: blk.id, inst_idx: ii.to_u32() }
-                if suspend_abort_site(f, site) is .Some { controls.insert(site, .AbortEdge) }
+                if suspend_abort_site(f, site) is .Some {
+                    // A sealed unit's checked capture mode belongs here. In
+                    // module mode the matching delimiter supplies it below.
+                    controls.insert(site, .AbortEdge)
+                }
                 match blk.insts[ii].op {
                     .EffectPerform { effect, .. } => {
                         let stack = scopes.lookup(site) ?? []
                         controls.insert(site, .EffectPerform { effect })
-                        if !effect_is_handled(stack, effect) && !escaping_effects[i].contains(effect) {
+                        if matching_prompt(stack, effect) is .Some(prompt) {
+                            local_performs.insert(site)
+                            if prompt.multi { multi_sites.insert(site) }
+                        } else if !escaping_effects[i].contains(effect) {
                             escaping_effects[i].push(effect)
                         }
                     }
@@ -666,6 +727,15 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                             reasons[i] = SuspendReason.LeafPark
                         }
                     },
+                    .ContResume if controls.contains(site) => {
+                        for pair in resume_bodies.lookup(fn_def) ?? [] {
+                            let stack = scopes.lookup(site) ?? []
+                            stack.push(pair.1)
+                            edge_targets.push(pair.0)
+                            edge_masks.push(stack)
+                            edge_sites.push(site)
+                        }
+                    }
                     BirOp.CallFn { callee, .. } => {
                         if closures.code.lookup(callee) is .Some(def) && def_to_idx.lookup(def) is .Some(dst) {
                             edge_targets.push(dst)
@@ -750,6 +820,14 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
     // Delimiters belong to edges, not SCCs. A recursive caller can discharge an
     // effect which still escapes its callee, even inside the same component.
     let may_suspend_park = may_suspend.clone()
+    // A direct perform still spills its own frame even when its effect does
+    // not escape this function. Only a delimited caller stays on the stack.
+    for site in local_performs.items_view() {
+        if def_to_idx.lookup(site.fn_def) is .Some(i) {
+            may_suspend[i] = true
+            if reasons[i] is .None { reasons[i] = .AbortEdge }
+        }
+    }
     for ci in 0..num_sccs {
         let changed = true
         while changed {
@@ -761,8 +839,12 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                     let why = SuspendReason.TransitiveCall { callee_def: m.functions[v].def }
                     for j in 0..escaping_effects[v].len() {
                         let effect = escaping_effects[v][j]
-                        if effect_is_handled(edge_masks[ei], effect) {
+                        if matching_prompt(edge_masks[ei], effect) is .Some(prompt) {
                             handled_calls.insert(edge_sites[ei], why)
+                            if prompt.multi && !multi_effects[v].contains(effect) {
+                                multi_effects[v].push(effect)
+                                multi_work.push((v, effect))
+                            }
                             continue
                         }
                         controls.insert(edge_sites[ei], why)
@@ -782,7 +864,24 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
         }
     }
 
+    // Follow a delimiter back down just the edges that can deliver its effect.
+    // The matching caller itself stays on the stack. A nested matching prompt
+    // cuts this path and independently seeds its own body, even in a cycle.
+    while !multi_work.is_empty() {
+        let (u, effect) = multi_work.pop() ?? break
+        for ei in edge_start[u]..edge_start[u + 1] {
+            let v = edge_targets[ei]
+            if !escaping_effects[v].contains(effect) || matching_prompt(edge_masks[ei], effect) is .Some { continue }
+            multi_sites.insert(edge_sites[ei])
+            if !multi_effects[v].contains(effect) {
+                multi_effects[v].push(effect)
+                multi_work.push((v, effect))
+            }
+        }
+    }
+
     // Pass 3: collect per-function suspending sites and check Arena / SyncCallback / ForeignCallback.
+    let may_suspend_multishot = Vec.filled(n, false)
     let suspend_sites: Vec<SuspendSite> = Vec.new()
     let site_start: Vec<u64> = Vec.with_capacity(n + 1u64)
     let violations: Vec<SuspendBarrierViolation> = Vec.new()
@@ -874,7 +973,10 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                 if !(reason is SuspendReason.None) {
                     if !delimited && reasons[i] is .AbortEdge { reasons[i] = reason }
                     if may_suspend[i] || delimited {
-                        suspend_sites.push(SuspendSite { site, reason, control: control.is_some(), delimited })
+                        let multishot = multi_sites.contains(site)
+                            || (op is .EffectPerform { effect, .. } && !local_performs.contains(site) && multi_effects[i].contains(effect))
+                        if multishot { may_suspend_multishot[i] = true }
+                        suspend_sites.push(SuspendSite { site, reason, control: control.is_some(), delimited, multishot })
                     }
                     if track_arena && arena_is_live(a_st) {
                         violations.push(SuspendBarrierViolation {
@@ -917,5 +1019,5 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
     }
     site_start.push(suspend_sites.len())
 
-    SuspendAnalysis { may_suspend, may_suspend_park, escaping_effects, reasons, suspend_sites, site_start, violations, def_to_idx }
+    SuspendAnalysis { may_suspend, may_suspend_park, may_suspend_multishot, escaping_effects, reasons, suspend_sites, site_start, violations, def_to_idx }
 }

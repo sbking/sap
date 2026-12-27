@@ -150,6 +150,8 @@ pub struct SiteFrameLayout {
     pub site: SuspendCallSite,
     pub state_id: u16,
     pub kind: FrameSiteKind,
+    /// True only for a frame that a multi-shot prompt can capture.
+    pub multishot: bool = false,
     /// Checked unwind entry, absent for scheduler calls.
     pub abort_block: Option<u32> = .None,
     /// Stack prompts on the suspended path, outermost first. Only their fixed
@@ -597,6 +599,7 @@ priv fn fl_reg_transferred_by_call(op: BirOp, single_use_dead: Vec<u32>, r: u32)
             fl_args_transfer_reg(args, r)
         },
         BirOp.Call { args, .. } | BirOp.CCall { args, .. } | .EffectPerform { args, .. } => fl_args_transfer_reg(args, r),
+        .ContResume { k, value, .. } => fl_args_transfer_reg([k.clone(), value.clone()], r),
         _ => false,
     }
 }
@@ -647,10 +650,43 @@ priv fn fl_op_count_linear_reg_consumes(op: BirOp, r: u32) -> u64 {
             }
             c
         },
-        .ContResume { k, .. } | .ContAbort { k, .. } => {
+        .ContResume { k, value, .. } => {
+            let count = if k is .ByValue { reg, convention: .Move } && reg == r { 1u64 } else { 0u64 }
+            if value is .ByValue { reg, convention: .Move } && reg == r { count + 1 } else { count }
+        }
+        .ContAbort { k, .. } => {
             if k is .ByValue { reg, convention: .Move } && reg == r { 1 } else { 0 }
         }
         _ => 0u64,
+    }
+}
+
+/// Backward may-write/move facts for the value occupying each cell. A lexical
+/// drop ends the lifetime, so writes to a later occupant cannot taint this one.
+/// A consuming defer has an explicit Take or move argument before that drop.
+priv fn fl_suffix_step(inst: BirInst, lo: LocalOperands, mut slots: Vec<u64>, mut regs: Vec<u64>) {
+    for r in lo.defs { fl_bit_clear(mut regs, 0, r.to_u64()) }
+    if inst.op is .DropSlot { slot } {
+        fl_bit_clear(mut slots, 0, slot.to_u64())
+    } else {
+        for s in lo.writes { fl_bit_set(mut slots, 0, s.to_u64()) }
+    }
+    if inst.op is .AtomicAddr { place, .. } { fl_bit_set(mut slots, 0, place.root.to_u64()) }
+    if inst.ownership is .Some(own) {
+        match own {
+            .Take { access, .. } | .Lend { kind: .Mut, access, .. }
+            | .BeginEdit { access, .. } | .CommitEdit { access, .. } | .Fill { access, .. } | .Replace { access, .. } =>
+                fl_bit_set(mut slots, 0, mem_root(access).to_u64())
+            .ScopeEnd { slots: ended } => for s in ended { fl_bit_clear(mut slots, 0, s.to_u64()) }
+            _ => ()
+        }
+        if own is .Fill { src, .. } | .Replace { src, .. } | .CommitEdit { src, .. } | .CopyReg { src, .. } {
+            if src is .Consume { reg } { fl_bit_set(mut regs, 0, reg.to_u64()) }
+            return
+        }
+    }
+    for r in lo.reads {
+        if fl_op_count_linear_reg_consumes(inst.op, r) != 0 { fl_bit_set(mut regs, 0, r.to_u64()) }
     }
 }
 
@@ -1353,6 +1389,7 @@ priv fn fl_layout_run_with(
     let def_inst: Vec<u64> = Vec.filled(nr, 0u64)
     let borrow_deps: Vec<(u32, u32)> = Vec.new()
     let succ_start: Vec<u64> = Vec.with_capacity(nb + 1u64)
+    let normal_end = Vec.with_capacity<u64>(nb)
     let succ_buf: Vec<u64> = Vec.new()
     let raw_succs: Vec<u32> = Vec.new()
     for bi in 0u64..nb {
@@ -1360,6 +1397,7 @@ priv fn fl_layout_run_with(
         succ_start.push(succ_buf.len())
         raw_succs.clear()
         term_push_succs(blk.term, mut raw_succs)
+        normal_end.push(succ_buf.len() + raw_succs.len())
         for row in f.abort_sites {
             if row.block == blk.id {
                 if row.inst.to_u64() >= blk.insts.len() {
@@ -1391,6 +1429,10 @@ priv fn fl_layout_run_with(
             let op = blk.insts[ii].op
             let lo = local_operands(op)
             let isite = SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: ii.to_u32() }
+            if blk.insts[ii].ownership is .Some(own) && !own_local_bounds_ok(own, m.types.len().to_u32(), ns, nr, .None) {
+                issues.push(FrameIssue { kind: .MalformedFunction, site: isite, item: .None, detail: ii })
+                return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
+            }
             for r in lo.defs {
                 let ru: u64 = r.to_u64()
                 if ru >= nr || def_seen[ru] {
@@ -1926,6 +1968,12 @@ priv fn fl_layout_run_with(
     let tmp_r: Vec<u64> = Vec.filled(rw, 0u64)
     let tmp_s: Vec<u64> = Vec.filled(sw, 0u64)
     let tmp_rs: Vec<u64> = Vec.filled(sw, 0u64)
+    let slot_changes = Vec.filled(nb_sw, 0u64)
+    let reg_changes = Vec.filled(nb_rw, 0u64)
+    let suffix_slots = Vec.filled(ssw, 0u64)
+    let suffix_regs = Vec.filled(srw, 0u64)
+    let changed_slots = Vec.filled(sw, 0u64)
+    let changed_regs = Vec.filled(rw, 0u64)
 
     let bwd_changed: bool = nb > 0u64
     while bwd_changed {
@@ -1936,8 +1984,14 @@ priv fn fl_layout_run_with(
             if !reach[bi] { continue }
             for w in 0u64..rw { tmp_r[w] = 0u64 }
             for w in 0u64..sw { tmp_s[w] = 0u64; tmp_rs[w] = 0u64 }
+            for w in 0..rw { changed_regs[w] = 0 }
+            for w in 0..sw { changed_slots[w] = 0 }
             for ei in succ_start[bi]..succ_start[bi + 1u64] {
                 let ti: u64 = succ_buf[ei]
+                if ei < normal_end[bi] {
+                    for w in 0..rw { changed_regs[w] |= reg_changes[ti * rw + w] }
+                    for w in 0..sw { changed_slots[w] |= slot_changes[ti * sw + w] }
+                }
                 for w in 0u64..rw { tmp_r[w] = tmp_r[w] | reg_in[ti * rw + w] }
                 for w in 0u64..sw {
                     tmp_s[w] = tmp_s[w] | slot_in[ti * sw + w]
@@ -1945,6 +1999,8 @@ priv fn fl_layout_run_with(
                 }
             }
             let blk = f.blocks[bi]
+            if blk.term is .Return { value, .. } { fl_bit_set(mut changed_regs, 0, value.to_u64()) }
+            let point = blk_site_hi[bi]
             match blk.term {
                 BirTerminator.Branch { cond: r, .. }
                 | BirTerminator.Switch { discr: r, .. }
@@ -1956,6 +2012,19 @@ priv fn fl_layout_run_with(
                 ii -= 1u64
                 let op = blk.insts[ii].op
                 let lo = local_operands(op)
+                if point > blk_site_lo[bi] && valid_sites[point - 1].ii == ii {
+                    point -= 1
+                    // An abort edge leaves at this instruction. Later lexical
+                    // drops cannot kill its defer, or make it run at a later site.
+                    if suspend_abort_site(f, valid_sites[point].site) is .Some(row)
+                        && id_to_idx.lookup(row.abort_block) is .Some(ti) {
+                        for w in 0..rw { changed_regs[w] |= reg_changes[ti * rw + w] }
+                        for w in 0..sw { changed_slots[w] |= slot_changes[ti * sw + w] }
+                    }
+                    for w in 0..rw { suffix_regs[point * rw + w] = changed_regs[w] }
+                    for w in 0..sw { suffix_slots[point * sw + w] = changed_slots[w] }
+                }
+                fl_suffix_step(blk.insts[ii], lo, mut changed_slots, mut changed_regs)
                 if f.counted is Option.Some(own) {
                     for r in own.blocks[bi].insts[ii].dead_uses {
                         let ru: u64 = r.to_u64()
@@ -2001,9 +2070,11 @@ priv fn fl_layout_run_with(
                 }
             }
             for w in 0u64..rw {
+                if changed_regs[w] != reg_changes[bi * rw + w] { reg_changes[bi * rw + w] = changed_regs[w]; bwd_changed = true }
                 if tmp_r[w] != reg_in[bi * rw + w] { reg_in[bi * rw + w] = tmp_r[w]; bwd_changed = true }
             }
             for w in 0u64..sw {
+                if changed_slots[w] != slot_changes[bi * sw + w] { slot_changes[bi * sw + w] = changed_slots[w]; bwd_changed = true }
                 if tmp_s[w] != slot_in[bi * sw + w] { slot_in[bi * sw + w] = tmp_s[w]; bwd_changed = true }
                 if tmp_rs[w] != rslot_in[bi * sw + w] { rslot_in[bi * sw + w] = tmp_rs[w]; bwd_changed = true }
             }
@@ -2156,6 +2227,7 @@ priv fn fl_layout_run_with(
                     if !fl_bit_get(site_live_r.view_of(), k * rw, cu) {
                         local_items.push(FrameField {
                             kind: FrameItemKind.ResumeTarget, offset: 0u64, size: pbytes, align: pbytes, ty: 0u32,
+                            suffix_access: .ReadOnly,
                             ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false,
                             drop_flag_bit: Option.None,
                         })
@@ -2327,6 +2399,7 @@ priv fn fl_layout_run_with(
                 align: if tl.size == 0u64 { 1u64 } else { tl.align },
                 ty,
                 ownership: own_kind,
+                suffix_access: if fl_bit_get(suffix_regs.view_of(), k * rw, ri) || interior_mut(m, mut memo, ty) { .MutOrMove } else { .ReadOnly },
                 needs_zero_on_spill: nz && (own_kind is FrameOwnershipKind.Owned || own_kind is FrameOwnershipKind.Linear),
                 drop_on_interrupt: own_kind is FrameOwnershipKind.Owned,
                 drop_flag_bit: Option.None,
@@ -2424,6 +2497,7 @@ priv fn fl_layout_run_with(
                 align: if pinned && indirect[si] { pbytes } else if tl.size == 0 { 1 } else { tl.align },
                 ty: s.ty,
                 ownership: own_kind,
+                suffix_access: if fl_bit_get(suffix_slots.view_of(), k * sw, si) || interior_mut(m, mut memo, s.ty) { .MutOrMove } else { .ReadOnly },
                 needs_zero_on_spill: nz && (own_kind is .Owned | .OwnedMaybe | .Linear | .LinearMaybe),
                 drop_on_interrupt: own_kind is .Owned | .OwnedMaybe,
                 drop_flag_bit: df_bit,
@@ -2434,6 +2508,7 @@ priv fn fl_layout_run_with(
         if df_bytes > 0u64 {
             local_items.push(FrameField {
                 kind: FrameItemKind.DropFlags, offset: 0u64, size: df_bytes, align: 1u64, ty: 0u32,
+                suffix_access: .ReadOnly,
                 ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false,
                 drop_flag_bit: Option.None,
             })
@@ -2486,7 +2561,7 @@ priv fn fl_layout_run_with(
                 site: sc,
                 state_id: (k + 1u64).to_u16(),
                 kind: vs.kind,
-                abort_block: suspend_abort_site(f, sc),
+                abort_block: suspend_abort_site(f, sc).map { move row => row.abort_block },
                 prompts, prompt_offset,
                 packet_offset, packet_size,
                 size: sz,
@@ -2597,6 +2672,35 @@ priv fn fl_clean_returns(m: BirModule, memo: AbiMemo) -> Set<u32> {
     clean_defs
 }
 
+@derive(Copy)
+priv enum FlSiteSelection { All, Control }
+
+/// Analysis and frame packing both order sites by block index then instruction.
+/// Demotion shifts instruction coordinates but preserves that order and only
+/// rewrites the control sites selected for production splitting.
+priv fn fl_apply_modes(mut layout: FnFrameLayout, analysis: SuspendAnalysis, i: u64, selection: FlSiteSelection) {
+    if layout.has_errors { return }
+    let next = 0u64
+    for k in analysis.site_start[i]..analysis.site_start[i + 1] {
+        let point = analysis.suspend_sites[k]
+        if point.delimited || (selection is .Control && !point.control) { continue }
+        if next >= layout.sites.len() || layout.sites[next].site.block_id != point.site.block_id
+            || (selection is .All && layout.sites[next].site != point.site) {
+            layout.has_errors = true
+            layout.emit_ready = false
+            layout.issues.push(FrameIssue { kind: .MalformedAnalysis, site: point.site, item: .None, detail: k })
+            return
+        }
+        layout.sites[next].multishot = point.multishot
+        next += 1
+    }
+    if next != layout.sites.len() {
+        layout.has_errors = true
+        layout.emit_ready = false
+        layout.issues.push(FrameIssue { kind: .MalformedAnalysis, site: layout.sites[next].site, item: .None, detail: next })
+    }
+}
+
 /// Runs [[frame_layout_run]] for every `may_suspend` function in `m` using `analysis.site_start`,
 /// returning explicit validation issues on malformed `analysis` tables or duplicate `def` IDs
 /// (matching [[suspend_analysis_run]]'s first-wins policy).
@@ -2642,6 +2746,11 @@ priv fn frame_layouts_for_module(
     // module's clean-return proofs from demotion in cfg.clean_return_defs.
     if demoted is .Some(dem) {
         let layout = frame_layout_run(m, mut memo, dem.function, dem.sites.view_of(), cfg)
+        let .Some(idx) = analysis.def_to_idx.lookup(dem.function.def) else {
+            issues.push(FrameIssue { kind: .MalformedAnalysis, site: dummy, item: .None, detail: dem.function.def.to_u64() })
+            return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+        }
+        fl_apply_modes(mut layout, analysis, idx, .Control)
         let has_errors = layout.has_errors
         return ModuleFrameLayouts { layouts: [layout], issues: [], has_errors }
     }
@@ -2675,6 +2784,7 @@ priv fn frame_layouts_for_module(
         let local = cfg.clone()
         if control { local.allow_external_borrows = true }
         let lay = fl_layout_run_with(m, mut memo, m.functions[i].function, slice_sites.view_of(), local, clean_defs)
+        fl_apply_modes(mut lay, analysis, i, .All)
         if lay.has_errors { any_err = true }
         out.push(move lay)
     }

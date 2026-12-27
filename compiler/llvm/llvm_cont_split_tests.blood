@@ -10,6 +10,7 @@ priv fn cst_emit_one(
     f_in: BirFunction,
     key_id: u64,
     move req: Option<ContSplitRequest>,
+    glue: Vec<u32> = [],
 ) -> IrFnDef fails { BodyGap } {
     let f = f_in.clone()
     let memo = emit_memo_for(m, target)
@@ -17,7 +18,7 @@ priv fn cst_emit_one(
     let ops = body_ops(f)
     let own = match move f.counted { Option.Some(value) => value, Option.None => fail BodyGap { reason: "missing ownership" } }
     f.counted = Option<FnOwnership>.None
-    let e = Emit { memo, md: module_metadata(false), traps: trap_table(), glue: Vec.new(), flags: unit_flags(), bounds: BoundsPolicy.Checked }
+    let e = Emit { memo, md: module_metadata(false), traps: trap_table(), glue: glue.clone(), flags: unit_flags(), bounds: BoundsPolicy.Checked }
     let run = FnEmit {
         ctx: FnCtx { f: move f, target, abi, ownership: move own, strings: static_strings() },
         key: tsym(key_id),
@@ -373,7 +374,7 @@ test "cont_split: rejects DirectPark, malformed guarded slots, and preserves ear
 
 /// Each frame owns one conditional buffer. The outer slot has ordinary return
 /// cleanup, the inner slot a lexical drop and a checked abort landing block.
-priv fn cst_owner(def: u32, ownership: BirSlotOwn) -> BirFunction {
+priv fn cst_owner(def: u32, ownership: BirSlotOwn, normal_marker: Option<u32> = .None) -> BirFunction {
     let lexical = ownership is .Lexical
     let place = BirPlace { root: 0, projections: [] }
     let fill = fl_t_inst(.StorePlace { place: place.clone(), src: 1 })
@@ -391,6 +392,10 @@ priv fn cst_owner(def: u32, ownership: BirSlotOwn) -> BirFunction {
     ]
     let regs: Vec<u32> = [4, 3, 0]
     if lexical {
+        if normal_marker is .Some(callee) {
+            blocks[2].insts.push(fl_t_inst(.Call { dst: 4, callee, args: [] }))
+            regs.push(0)
+        }
         blocks[2].insts.push(drop.clone())
         blocks.push(fl_t_ret(3, [fl_t_inst(.Call { dst: 3, callee: 5, args: [] }), drop], 3))
         regs.push(0)
@@ -402,7 +407,7 @@ priv fn cst_owner(def: u32, ownership: BirSlotOwn) -> BirFunction {
     own.blocks[1].insts[1].single_use_dead = [1]
     own.blocks[2].entry = [.Maybe]
     if lexical {
-        own.blocks[2].insts[1].changes = [SlotChange { slot: 0, state: .Uninit }]
+        own.blocks[2].insts[lens[2] - 1].changes = [SlotChange { slot: 0, state: .Uninit }]
         own.blocks[3].entry = [.Maybe]
         own.blocks[3].insts[1].changes = [SlotChange { slot: 0, state: .Uninit }]
     }
@@ -577,7 +582,7 @@ priv fn cst_add(dst: u32, lhs: u32, rhs: u32) -> BirInst {
     fl_t_inst(.Binary { dst, operand_ty: 1, op: .IntAddWrap, lhs, rhs })
 }
 
-priv enum CstClause { Resume, Tail, Abort }
+priv enum CstClause { Resume, Reenter, Tail, Abort, Branch, BranchAbort }
 
 priv fn cst_handler(def: u32, kind: CstClause) -> BirFunction {
     let load = fl_t_inst(.LoadPlace { dst: 0, place: BirPlace { root: 0, projections: [] } })
@@ -590,7 +595,33 @@ priv fn cst_handler(def: u32, kind: CstClause) -> BirFunction {
     let perform: Vec<BirInst> = [fl_t_inst(.HandlerEvent { dst: 4, event: 0, part: .Cont { op: 2 } })]
     let regs: Vec<u32> = [1, 1, 1, 4, 1]
     let result: u32 = 0
-    let normal: BirBlock = if kind is .Abort {
+    let slots: Vec<BirSlot> = [BirSlot { id: 0, name: "ev", ty: 1, kind: .ParamValue }]
+    let normal: BirBlock = if kind is .Branch | .BranchAbort {
+        slots.push(BirSlot { id: 1, name: "k", ty: 1, kind: .Local })
+        let place = BirPlace { root: 1, projections: [] }
+        perform.push(fl_t_inst(.StorePlace { place: place.clone(), src: 4 }))
+        let k = BirCallArg.ByPlace { place, convention: .Inout }
+        if kind is .Branch {
+            perform.push(fl_t_c64(5, 1))
+            perform.push(fl_t_inst(.ContResume { dst: 6, k, value: cst_arg(5), multi: true, by_move: false }))
+            perform.push(fl_t_c64(7, 2))
+            perform.push(fl_t_inst(.ContResume { dst: 8, k: cst_arg(4), value: cst_arg(7), multi: true, by_move: true }))
+            perform.push(cst_add(9, 6, 8))
+            result = 9
+            for _ in 5u32..11u32 { regs.push(1) }
+            fl_t_ret(2, [fl_t_inst(.HandlerEvent { dst: 10, event: 0, part: .Value })], 10)
+        } else {
+            perform.push(fl_t_inst(.Const { dst: 5, value: .Unit }))
+            perform.push(fl_t_inst(.ContResume { dst: 6, k, value: cst_arg(5), multi: true, by_move: false }))
+            perform.push(fl_t_inst(.ContAbort { dst: 7, k: cst_arg(4) }))
+            result = 6
+            regs.push(0)
+            regs.push(1)
+            regs.push(0)
+            regs.push(1)
+            fl_t_ret(2, [fl_t_c64(8, 83)], 8)
+        }
+    } else if kind is .Abort {
         perform.push(fl_t_inst(.ContAbort { dst: 5, k: cst_arg(4) }))
         perform.push(fl_t_c64(6, 73))
         result = 6
@@ -604,7 +635,7 @@ priv fn cst_handler(def: u32, kind: CstClause) -> BirFunction {
         perform.push(cst_add(7, 5, 6))
         perform.push(fl_t_inst(.ContResume { dst: 8, k: cst_arg(4), value: cst_arg(7), multi: false, by_move: true }))
         result = 8
-        if kind is .Resume {
+        if kind is .Resume | .Reenter {
             perform.push(fl_t_c64(9, 10))
             perform.push(cst_add(10, 8, 9))
             result = 10
@@ -615,23 +646,29 @@ priv fn cst_handler(def: u32, kind: CstClause) -> BirFunction {
             fl_t_c64(result + 2, 100), cst_add(result + 3, result + 1, result + 2),
         ], result + 3)
     }
-    let own = fl_t_plain_own(regs.len(), 1, [branch.insts.len(), perform.len(), normal.insts.len()])
-    for i in 0..3 { own.blocks[i].entry = [.Init] }
-    fl_t_fn(def, 1, regs, [BirSlot { id: 0, name: "ev", ty: 1, kind: .ParamValue }],
-        [BirParam { name: "ev", slot: 0, ty: 1, convention: .Move }],
-        [branch, fl_t_ret(1, perform, result), normal], .Some(own))
+    let blocks: Vec<BirBlock> = [branch, fl_t_ret(1, perform, result), normal]
+    if kind is .Reenter {
+        blocks.push(BirBlock { id: 3, label: "abort", insts: [], term: .Interrupt { origin: .None }, loop_origin: .None })
+    }
+    let lengths: Vec<u64> = [block.insts.len() for block in blocks]
+    let own = fl_t_plain_own(regs.len(), slots.len(), lengths.view_of())
+    for i in 0..blocks.len() { own.blocks[i].entry[0] = .Init }
+    if slots.len() == 2 { own.blocks[1].insts[1].changes = [SlotChange { slot: 1, state: .Init }] }
+    let f = fl_t_fn(def, 1, regs, slots, [BirParam { name: "ev", slot: 0, ty: 1, convention: .Move }], blocks, .Some(own))
+    if kind is .Reenter { f.abort_sites = [BirAbortSite { block: 1, inst: 4, abort_block: 3 }] }
+    f
 }
 
 priv fn cst_handle(def: u32, body: u32, handler: u32, effect: DefHash, kind: CstClause) -> BirFunction {
     let block = fl_t_ret(0, [
         fl_t_inst(.MakeFn { dst: 0, code: handler, captures: [] }),
         fl_t_inst(.MakeFn { dst: 1, code: body, captures: [] }),
-        fl_t_inst(.PromptPush { dst: 2, effect, handler: 0, multi: false, tail: kind is .Tail }),
+        fl_t_inst(.PromptPush { dst: 2, effect, handler: 0, multi: kind is .Branch | .BranchAbort, tail: kind is .Tail }),
         fl_t_inst(.CallFn { dst: 3, callee: 1, args: [] }),
         fl_t_inst(.PromptPop { dst: 4, prompt: 2, value: .Some(3) }),
         fl_t_inst(.CallFn { dst: 5, callee: 0, args: [cst_arg(4)] }),
     ], 5)
-    let (fn_ty, body_ty) = if kind is .Abort { (7u32, 0u32) } else { (5u32, 1u32) }
+    let (fn_ty, body_ty) = if kind is .Abort | .BranchAbort { (7u32, 0u32) } else { (5u32, 1u32) }
     fl_t_fn(def, 1, [6, fn_ty, 1, body_ty, 1, 1], [], [], [block], .Some(fl_t_plain_own(6, 0, [6])))
 }
 
@@ -655,13 +692,54 @@ priv fn cst_loop(effect: DefHash) -> BirFunction {
         [start, step, fl_t_ret(2, [], 2)], .Some(own))
 }
 
+/// The nullary closure thunk supplies the external accumulator. Its address
+/// must survive both shots, while each owns its own Vec<u64> and heap str.
+priv fn cst_prefix(effect: DefHash) -> BirFunction {
+    let acc = BirPlace { root: 0, projections: [] }
+    let local = BirPlace { root: 1, projections: [] }
+    let fill = fl_t_inst(.StorePlace { place: local.clone(), src: 0 })
+    fill.ownership = .Some(.Fill { access: .Root { at: local.clone() }, src: .Consume { reg: 0 } })
+    let read = fl_t_inst(.LoadPlace { dst: 2, place: acc.clone() })
+    read.ownership = .Some(.Copy { dst: 2, access: .Root { at: acc.clone() } })
+    let drop = fl_t_inst(.DropSlot { slot: 1 })
+    drop.ownership = .Some(.Drop { access: .Root { at: local.clone() }, flag: .None, reuse: .None })
+    let body = fl_t_ret(0, [
+        fl_t_inst(.Call { dst: 0, callee: 33, args: [] }), fill,
+        fl_t_inst(.EffectPerform { dst: 1, effect, op: 2, args: [] }),
+        read, cst_add(3, 1, 2), fl_t_inst(.StorePlace { place: acc, src: 3 }),
+        fl_t_inst(.Call { dst: 4, callee: 34, args: [.ByPlace { place: local, convention: .Inout }, cst_arg(1)] }),
+        drop,
+    ], 3)
+    let own = fl_t_plain_own(5, 2, [8])
+    own.slots[0].borrowed = true
+    own.blocks[0].entry[0] = .Init
+    own.blocks[0].insts[1].changes = [SlotChange { slot: 1, state: .Init }]
+    own.blocks[0].insts[1].dead_uses = [0]
+    own.blocks[0].insts[1].single_use_dead = [0]
+    own.blocks[0].insts[7].changes = [SlotChange { slot: 1, state: .Uninit }]
+    fl_t_fn(32, 1, [11, 1, 1, 1, 0], [
+        BirSlot { id: 0, name: "sum", ty: 1, kind: .ParamInout },
+        BirSlot { id: 1, name: "prefix", ty: 11, kind: .Local, ownership: .Lexical },
+    ], [BirParam { name: "sum", slot: 0, ty: 1, convention: .Inout }], [body], .Some(own))
+}
+
 priv fn cst_effect_module() -> BirModule {
     let m = empty_module()
     let a = as_def(17, 4, 2, 1)
     let b = as_def(17, 4, 2, 9)
     m.types = [.Unit, ty_scalar(.U64), ty_scalar(.U8), ty_buf(2), .Bool,
         .Fn { params: [], ret: 1 }, .Fn { params: [BirFnParam { ty: 1, convention: .Move }], ret: 1 }, .Fn { params: [], ret: 0 }]
-    for i in 0u64..20u64 { m.refs.push(tcallee(0xD100 + i)) }
+    for i in 0u64..37u64 { m.refs.push(tcallee(0xD100 + i)) }
+    m.refs.push(.Layout { id: tlay(37) })
+    m.refs.push(.Layout { id: tlay(38) })
+    m.types.push(ty_buf(1))
+    m.types.push(ty_struct(37))
+    m.types.push(.Str)
+    m.types.push(ty_struct(38))
+    m.structs = [
+        BirStructDef { def: 37, fields: fields([("items", 8)]), field_ranges: no_ranges() },
+        BirStructDef { def: 38, fields: fields([("v", 9), ("s", 10)]), field_ranges: no_ranges() },
+    ]
     for i in 0u32..6u32 {
         let ret: u32 = if i < 2 { 4 } else if i < 4 { 3 } else { 0 }
         // The external judge supplies the bytes for these fresh buffers.
@@ -671,7 +749,7 @@ priv fn cst_effect_module() -> BirModule {
         m.functions.push(BirFunctionEntry { def: i, function: f })
     }
     for i in 6u32..8u32 {
-        let f = cst_owner(i, .Lexical)
+        let f = cst_owner(i, .Lexical, .Some(if i == 6 { 5 } else { 4 }))
         if i == 6 {
             f.blocks[2].insts[0].op = .EffectPerform { dst: 2, effect: a, op: 2, args: [] }
         } else {
@@ -690,13 +768,56 @@ priv fn cst_effect_module() -> BirModule {
         fl_t_inst(.EffectPerform { dst: 1, effect: a, op: 2, args: [cst_arg(0)] }),
         fl_t_inst(.EffectPerform { dst: 2, effect: b, op: 2, args: [cst_arg(1)] }),
     ], 2)], .Some(fl_t_plain_own(3, 0, [3])))
+    let choose = as_def(19, 7, 5, 3)
+    let first = fl_t_inst(.EffectPerform { dst: 0, effect: choose, op: 2, args: [] })
+    let second = fl_t_inst(.EffectPerform { dst: 1, effect: choose, op: 2, args: [] })
+    let mixed = interleaved.clone()
+    mixed.def = 26
+    mixed.blocks[0].insts[1].op = .EffectPerform { dst: 1, effect: choose, op: 2, args: [] }
     for f in [
         cst_handle(9, 7, 10, a, .Abort), cst_handler(10, .Abort),
         cst_handle(11, 13, 12, a, .Resume), cst_handler(12, .Resume), cst_loop(a),
         cst_handle(14, 13, 15, a, .Tail), cst_handler(15, .Tail),
         cst_handle(16, 17, 12, a, .Resume), cst_handle(17, 18, 12, b, .Resume), interleaved,
         fl_t_fn(19, 1, [1], [], [], [fl_t_ret(0, [fl_t_c64(0, 42)], 0)], .Some(fl_t_plain_own(1, 0, [1]))),
+        cst_handle(20, 21, 22, choose, .Branch),
+        fl_t_fn(21, 1, [1], [], [], [fl_t_ret(0, [first.clone()], 0)], .Some(fl_t_plain_own(1, 0, [1]))),
+        cst_handler(22, .Branch),
+        cst_handle(23, 24, 22, choose, .Branch),
+        fl_t_fn(24, 1, [1, 1, 1], [], [], [fl_t_ret(0, [first, second, cst_add(2, 0, 1)], 2)], .Some(fl_t_plain_own(3, 0, [3]))),
+        cst_handle(25, 27, 22, choose, .Branch), mixed, cst_handle(27, 26, 12, b, .Resume),
+        cst_handle(28, 7, 29, a, .BranchAbort), cst_handler(29, .BranchAbort),
     ] { m.functions.push(BirFunctionEntry { def: f.def, function: f.clone() }) }
+    ir_probe_rt_args(mut m, 30, "std.rt.buf_copy_val_aligned", 6)
+    let make = fl_t_fn(33, 11, [8, 9, 10, 11], [], [], [fl_t_ret(0, [
+        fl_t_inst(.BufNew { dst: 0, elem_ty: 1 }),
+        fl_t_inst(.MakeStruct { dst: 1, struct_hash: 37, fields: [0] }),
+        fl_t_inst(.StrConst { dst: 2, value: "" }),
+        fl_t_inst(.MakeStruct { dst: 3, struct_hash: 38, fields: [1, 2] }),
+    ], 3)], .Some(fl_t_plain_own(4, 0, [4])))
+    let mutate = fl_t_fn(34, 0, [], [
+        BirSlot { id: 0, name: "prefix", ty: 11, kind: .ParamInout },
+        BirSlot { id: 1, name: "value", ty: 1, kind: .ParamValue },
+    ], [
+        BirParam { name: "prefix", slot: 0, ty: 11, convention: .Inout },
+        BirParam { name: "value", slot: 1, ty: 1, convention: .Move },
+    ], [])
+    for f in [cst_handle(31, 32, 22, choose, .Branch), cst_prefix(choose), make, mutate] {
+        m.functions.push(BirFunctionEntry { def: f.def, function: f.clone() })
+    }
+    ir_probe_rt_args(mut m, 35, "std.rt.str_clone_val", 3)
+    ir_probe_rt_args(mut m, 36, "std.rt.str_free_val", 2)
+    // Perform the inner effect first. Its resume can now spill through the
+    // outer multi-shot prompt, so both copies must re-link their own scratch.
+    for i in 39u64..43u64 { m.refs.push(tcallee(0xD100 + i)) }
+    let reentry = fl_t_fn(41, 1, [1, 1, 1], [], [], [fl_t_ret(0, [
+        fl_t_c64(0, 5),
+        fl_t_inst(.EffectPerform { dst: 1, effect: b, op: 2, args: [cst_arg(0)] }),
+        fl_t_inst(.EffectPerform { dst: 2, effect: choose, op: 2, args: [] }),
+    ], 2)], .Some(fl_t_plain_own(3, 0, [3])))
+    for f in [cst_handle(39, 40, 22, choose, .Branch), cst_handle(40, 41, 42, b, .Reenter), reentry, cst_handler(42, .Reenter)] {
+        m.functions.push(BirFunctionEntry { def: f.def, function: f.clone() })
+    }
     m
 }
 
@@ -705,7 +826,8 @@ priv fn cst_effect_ir(target: LlvmTarget, triple: str) -> str needs { std.r#test
     let memo = emit_memo_for(m, target)
     let ir = "target triple = \"$triple\"\n"
     ir.push("${rt_singleton(.Tls).sym} = external thread_local global [512 x i8], align 16\n")
-    ir.push("$DECL_TLS_ADDR\n$DECL_TRAP\n$DECL_MEMCPY\n$CONT_DECL_RESERVE\n")
+    ir.push("$DECL_TLS_ADDR\n$DECL_TRAP\n$DECL_MEMCPY\n$DECL_MEMSET\n$CONT_DECL_RESERVE\n")
+    ir.push("declare i64 @${RT_HOOK_CONT_CLONE}(i64)\n")
     for name in [RT_HOOK_CONT_PROMPT_PUSH, RT_HOOK_CONT_PROMPT_POP, RT_HOOK_CONT_DROP_CHAIN] { ir.push("declare void @$name(i64)\n") }
     ir.push("declare i64 @${RT_HOOK_CONT_PROMPT_FIND}(i64)\n")
     ir.push("declare i32 @enabled(i64)\ndeclare ptr @acquire(i64)\ndeclare void @release(ptr)\ndeclare void @marker(i64)\n")
@@ -721,13 +843,38 @@ priv fn cst_effect_ir(target: LlvmTarget, triple: str) -> str needs { std.r#test
     }
     let free = rt_symbol_in(m, memo, "std.rt.buf_free_sized")?
     ir.push("define fastcc i8 $free(i64 %addr, i64 %cap, i64 %size) {\n  %p = inttoptr i64 %addr to ptr\n  call void @release(ptr %p)\n  ret i8 0\n}\n")
+    let copy = rt_symbol_in(m, memo, "std.rt.buf_copy_val_aligned")?
+    let clone_str = rt_symbol_in(m, memo, "std.rt.str_clone_val")?
+    let free_str = rt_symbol_in(m, memo, "std.rt.str_free_val")?
+    let make_prefix = memo_fn_symbol(m, memo, 33)?
+    let mutate_prefix = memo_fn_symbol(m, memo, 34)?
+    push_unit_typedefs(mut ir, m, mut memo, [11u32], [], [])?
+    let prefix = mem_ty(m, mut memo, 11)
+    ir.push("@sum = external global i64\ndeclare void @prepare(ptr)\ndeclare void @mutate(ptr, i64)\n")
+    ir.push("define fastcc void $make_prefix(ptr sret($prefix) %p) {\n  call void @prepare(ptr %p)\n  ret void\n}\n")
+    ir.push("define fastcc i8 $mutate_prefix(ptr %p, i64 %n) {\n  call void @mutate(ptr %p, i64 %n)\n  ret i8 0\n}\n")
+    ir.push("define fastcc i8 $free_str(i64 %p, i64 %c) {\n  %z = call fastcc i8 $free(i64 %p, i64 %c, i64 1)\n  ret i8 0\n}\n")
+    ir.push("define fastcc { i64, i64, i64 } $clone_str(i64 %p, i64 %n, i64 %c) {\n  %r = call fastcc { i64, i64, i64 } $copy(i64 %p, i64 %c, i64 %n, i64 1, i64 1, i64 0)\n  ret { i64, i64, i64 } %r\n}\n")
+    ir.push("declare ptr @copy_bytes(ptr, i64)\n")
+    ir.push("define fastcc { i64, i64, i64 } $copy(i64 %old, i64 %cap, i64 %len, i64 %size, i64 %align, i64 %site) {\n")
+    ir.push("  %src = inttoptr i64 %old to ptr\n  %n = mul i64 %len, %size\n  %dst = call ptr @copy_bytes(ptr %src, i64 %n)\n")
+    ir.push("  %p = ptrtoint ptr %dst to i64\n  %a = insertvalue { i64, i64, i64 } poison, i64 %p, 0\n")
+    ir.push("  %b = insertvalue { i64, i64, i64 } %a, i64 %len, 1\n  %c = insertvalue { i64, i64, i64 } %b, i64 %cap, 2\n  ret { i64, i64, i64 } %c\n}\n")
+    let glue = glue_out(target)
+    let ids: Vec<u32> = []
+    for ty in [3u32, 11u32] { let _ = intern_glue(mut ids, m, mut memo.abi, ty) }
+    for i in 0..ids.len() {
+        write_type_glue(mut glue, m, mut memo, ids, i)?
+        glue_close(mut glue, mut memo)
+    }
+    push_glue_text(mut ir, glue.defs)
     for row in m.functions {
         let i = row.def
-        if i < 6 || i == 8 { continue }
+        if i < 6 || i == 8 || i == 30 || (i > 32 && i < 39) { continue }
         let f = row.function
         let ret = if f.return_type == 0 { "i8" } else { "i64" }
-        let arg = if f.params.is_empty() { "" } else { "i64 %arg_0" }
-        let def = try { cst_emit_one(m, target, f, 0xD100 + i.to_u64(), .None)? } catch {
+        let arg = if f.params.is_empty() { "" } else if i == 32 { "ptr %arg_0" } else { "i64 %arg_0" }
+        let def = try { cst_emit_one(m, target, f, 0xD100 + i.to_u64(), .None, ids)? } catch {
             BodyGap { reason } => {
                 std.r#test.assert_msg(false, "production emission of $i failed with $reason")
                 fail BodyGap { reason }
@@ -737,15 +884,22 @@ priv fn cst_effect_ir(target: LlvmTarget, triple: str) -> str needs { std.r#test
         if i == 19 { assert !body.contains("cont_") && !body.contains("prompt") && !body.contains("__blood_rt_tls") }
         if i == 6 || i == 7 {
             assert body.contains("%occ_0 = alloca i8") && body.contains("br label %bb_3")
+            assert body.contains("@__blood_retain_") && body.contains("call void @llvm.memset.p0.i64")
         }
         if i == 17 { assert body.contains("cont_resume_1:") }
+        if i == 13 { assert body.contains("ptr null, i32") && !body.contains("@cont_clone_") }
+        if i == 21 || i == 24 || i == 27 || i == 42 {
+            assert body.contains("define internal void @cont_clone_") && body.contains("ptr @cont_clone_")
+        }
+        if i == 22 { assert body.split("call i64 @blood_rt_cont_clone(").len() == 2 }
+        if i == 26 { assert body.contains("ptr @cont_clone_") && body.contains("ptr null, i32") }
         ir.push(body)
-        if i == 9 || i == 11 || i == 14 || i == 16 || i == 19 {
+        if i == 19 || (f.blocks[0].insts.any({ inst => inst.op is .PromptPush }) && i != 17 && i != 27 && i != 40) {
             ir.push("define i64 @probe_$i() {\n  %v = call fastcc i64 ${def.sym}()\n  ret i64 %v\n}\n")
         } else if i != 6 {
             let thunk = memo_closure_thunk_symbol(m, memo, i)?
-            let params = if arg == "" { "ptr %env" } else { "i64 %ev, ptr %env" }
-            let args = if arg == "" { "" } else { "i64 %ev" }
+            let params = if arg == "" || i == 32 { "ptr %env" } else { "i64 %ev, ptr %env" }
+            let args = if arg == "" { "" } else if i == 32 { "ptr @sum" } else { "i64 %ev" }
             ir.push("define fastcc $ret $thunk($params) {\n  %v = call fastcc $ret ${def.sym}($args)\n  ret $ret %v\n}\n")
         }
     }
@@ -764,21 +918,56 @@ priv fn cst_judge() -> str {
     typedef unsigned long long word;
     typedef unsigned char byte;
     extern word probe_9(void), probe_11(void), probe_14(void), probe_16(void), probe_19(void);
-    static unsigned mask, trace, live;
+    extern word probe_20(void), probe_23(void), probe_25(void), probe_28(void), probe_31(void), probe_39(void);
+    static unsigned mask, trace, live, copies;
     int enabled(word id) { return (mask & id) != 0; }
     void *acquire(word id) { byte *p = malloc(1); *p = id; ++live; return p; }
+    void *copy_bytes(byte *src, word n) {
+        byte *p = malloc(n);
+        for (word i = 0; i < n; ++i) p[i] = src[i];
+        ++live; ++copies;
+        return p;
+    }
     void release(byte *p) { trace = 10 * trace + *p; --live; free(p); }
     void marker(word id) { trace = 10 * trace + id; }
+    word sum;
+    static unsigned branches;
+    typedef struct { word data, len, cap; } Handle;
+    typedef struct { Handle vec, str; } Prefix;
+    void prepare(Prefix *p) {
+        word *v = malloc(8);
+        byte *s = malloc(32);
+        *v = 41;
+        for (unsigned i = 0; i < 32; ++i) s[i] = 'a';
+        p->vec = (Handle){ (word)v, 1, 1 };
+        p->str = (Handle){ (word)s, 32, 32 };
+        live += 2;
+    }
+    void mutate(Prefix *p, word shot) {
+        word *v = (word *)p->vec.data;
+        byte *s = (byte *)p->str.data;
+        if (*v == 41 && s[31] == 'a') branches = branches * 10 + shot;
+        *v += shot;
+        s[31] += shot;
+    }
     static int check(void) {
         if (probe_19() != 42) return 1;
         word before = allocations();
         if (probe_14() != 103 || allocations() != before) return 2;
         if (probe_11() != 133 || allocations() == before) return 3;
         if (probe_16() != 227) return 4;
+        if (probe_20() != 3) return 5;
+        if (probe_23() != 12) return 6;
+        if (probe_25() != 225) return 7;
+        if (probe_31() != 4 || sum != 3 || branches != 12 || copies != 2 || live) return 8;
+        if (probe_39() != 223) return 9;
         const unsigned want[] = {34, 314, 342, 3142};
+        const unsigned both[] = {3434, 314314, 342342, 31423142};
         for (mask = 0; mask < 4; ++mask) {
+            copies = trace = 0;
+            if (probe_9() != 73 || trace != want[mask] || live || copies) return 10 + mask;
             trace = 0;
-            if (probe_9() != 73 || trace != want[mask] || live) return 10 + mask;
+            if (probe_28() != 83 || trace != both[mask] || live || copies != (mask & 1) + (mask >> 1)) return 20 + mask;
         }
         return 0;
     }
@@ -786,7 +975,7 @@ priv fn cst_judge() -> str {
 }
 
 @timeout(secs: 120)
-test "cont_effects: wasm32 executes one-shot loops, tail dispatch, intervening prompts and conditional LIFO abort" {
+test "cont_effects: wasm32 executes one-shot loops, multi-shot branches, intervening prompts and conditional LIFO abort" {
     let triple = "wasm32-unknown-unknown"
     let ir = cst_effect_ir(.Wasm32Unknown, triple)?
     let rt = unit_rt_ir(RtInput { target: triple.clone(), arena_capacity_bytes: 65536, unchecked_bounds: false, mode: .Library })?
@@ -797,6 +986,17 @@ test "cont_effects: wasm32 executes one-shot loops, tail dispatch, intervening p
         static unsigned long long allocations(void) { return __blood_heap_allocs; }
         ${cst_judge()}
         int probe(void) { return check(); }
+        extern word blood_rt_cont_clone(word);
+        static void drop(void *frame, unsigned short id) {}
+        void reject_one_shot(void) {
+            static word hdr[13] __attribute__((aligned(32)));
+            static const unsigned desc[] = { (unsigned)drop, 0, 8, 1 };
+            hdr[${std.rt.CONT_LAYOUT / 8}] = 8;
+            hdr[${std.rt.CONT_PAYLOAD_OFF / 8}] = ${std.rt.CONT_PROMPT_SAVED};
+            hdr[${std.rt.CONT_HDR_BYTES / 8}] = ${std.rt.WAIT_STATE_ARMING};
+            hdr[${std.rt.CONT_PROMPT_SAVED / 8}] = 1 | ((word)desc << 32);
+            blood_rt_cont_clone((word)hdr);
+        }
         """
     provide { std.os.Libc } {
         let cc = ir_judge_cc()
@@ -811,8 +1011,9 @@ test "cont_effects: wasm32 executes one-shot loops, tail dispatch, intervening p
         for file in ["effects.ll", "rt.ll", "judge.c"] {
             wasm_run_checked(cc, ["--target=$triple", "-ffreestanding", "-Wno-override-module", "-O2", "-c", "$dir/$file", "-o", "$dir/$file.o"])?
         }
-        wasm_run_checked(ld, ["--no-entry", "--export=probe", "$dir/effects.ll.o", "$dir/rt.ll.o", "$dir/judge.c.o", "-o", "$dir/effects.wasm"])?
+        wasm_run_checked(ld, ["--no-entry", "--export=probe", "--export=reject_one_shot", "$dir/effects.ll.o", "$dir/rt.ll.o", "$dir/judge.c.o", "-o", "$dir/effects.wasm"])?
         let script = "const b = require('fs').readFileSync(process.argv[1]); const w = new WebAssembly.Instance(new WebAssembly.Module(b)); const code = w.exports.probe(); if (code) throw Error('effect probe ' + code);"
+        script.push("try { w.exports.reject_one_shot(); throw Error('accepted one-shot clone'); } catch (e) { if (!(e instanceof WebAssembly.RuntimeError)) throw e; }")
         wasm_run_checked(js, ["-e", script, "$dir/effects.wasm"])?
     }
 }
@@ -823,15 +1024,16 @@ priv struct CstPrompt { priv words: [u64; 18] }
 priv fn cst_prompt_ptr(p: CstPrompt) -> u64 = @intrinsic("atomic_addr")
 
 priv extern service EffectTestDriver {
-    @indirect fn run(fp: u64, tls: u64, reserve: u64, push: u64, pop: u64, find: u64, drop: u64) -> u64
+    @indirect fn run(fp: u64, tls: u64, reserve: u64, push: u64, pop: u64, find: u64, drop: u64, duplicate: u64) -> u64
     @c_symbol("blood_rt_cont_prompt_push") fn push() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("blood_rt_cont_prompt_pop") fn pop() -> std.ffi.CFn<fn(u64) -> ()>
     @c_symbol("blood_rt_cont_prompt_find") fn find() -> std.ffi.CFn<fn(u64) -> u64>
     @c_symbol("blood_rt_cont_drop_chain") fn drop() -> std.ffi.CFn<fn(u64) -> ()>
+    @c_symbol("blood_rt_cont_clone") fn duplicate() -> std.ffi.CFn<fn(u64) -> u64>
 }
 
 @timeout(secs: 120)
-test "cont_effects: native one-shot calls use real prompt, scratch and drop hooks under the host allocator" {
+test "cont_effects: native one-shot and multi-shot calls use real prompt, scratch, clone and drop hooks" {
     if std.perf.steps() != 0 || std.os.target_os() >= 2 { return }
     let (target, triple) = clt_host_target()
     let ir = cst_effect_ir(target, triple)?
@@ -844,7 +1046,7 @@ test "cont_effects: native one-shot calls use real prompt, scratch and drop hook
         #include <stdlib.h>
         static uint64_t (*reserve_frame)(uint64_t,uint64_t,uint64_t,uint64_t);
         static void (*push_prompt)(uint64_t), (*pop_prompt)(uint64_t), (*drop_chain)(uint64_t);
-        static uint64_t (*find_prompt)(uint64_t);
+        static uint64_t (*find_prompt)(uint64_t), (*clone_chain)(uint64_t);
         static void *tls;
         static unsigned captures;
         void *host_tls(void) { return tls; }
@@ -859,14 +1061,16 @@ test "cont_effects: native one-shot calls use real prompt, scratch and drop hook
         }
         uint64_t blood_rt_cont_prompt_find(uint64_t e) { return find_prompt(e); }
         void blood_rt_cont_drop_chain(uint64_t h) { drop_chain(h); }
+        uint64_t blood_rt_cont_clone(uint64_t h) { return clone_chain(h); }
         ${cst_judge()}
-        uint64_t run(uint64_t t, uint64_t r, uint64_t push, uint64_t pop, uint64_t find, uint64_t drop) {
+        uint64_t run(uint64_t t, uint64_t r, uint64_t push, uint64_t pop, uint64_t find, uint64_t drop, uint64_t duplicate) {
             tls = (void *)(uintptr_t)t;
             reserve_frame = (void *)(uintptr_t)r;
             push_prompt = (void *)(uintptr_t)push;
             pop_prompt = (void *)(uintptr_t)pop;
             find_prompt = (void *)(uintptr_t)find;
             drop_chain = (void *)(uintptr_t)drop;
+            clone_chain = (void *)(uintptr_t)duplicate;
             return check();
         }
         """
@@ -898,12 +1102,14 @@ test "cont_effects: native one-shot calls use real prompt, scratch and drop hook
         std.rt.cont_prompt_push(ptr)
         assert std.rt.cont_prompt_find(0) == ptr
         std.rt.cont_prompt_pop(ptr)
-        std.rt.cont_drop_chain(0)
+        let empty = std.rt.cont_frame_alloc(std.rt.ContFrameInit { arm_count: 0 }, 0)
+        std.rt.cont_drop_chain(std.rt.cont_clone(empty))
+        std.rt.cont_drop_chain(empty)
         let scratch = std.rt.cont_scratch_init(0, 0)
         let _ = std.rt.cont_scratch_reserve_c(cst_scratch_ptr(scratch), 16, 8, 1)
         std.rt.cont_scratch_drop(move scratch)
         let code = EffectTestDriver.run(run, cst_tls<std.rt.RtTls>(), ContTestDriver.reserve().raw(), EffectTestDriver.push().raw(),
-            EffectTestDriver.pop().raw(), EffectTestDriver.find().raw(), EffectTestDriver.drop().raw())
+            EffectTestDriver.pop().raw(), EffectTestDriver.find().raw(), EffectTestDriver.drop().raw(), EffectTestDriver.duplicate().raw())
         std.r#test.assert_msg(code == 0, "effect probe returned $code")
         assert std.rt.tls_get(std.rt.TLS_PROMPT_HEAD) == 0
         assert std.rt.tls_get(std.rt.TLS_CAPTURE_TARGET_PROMPT) == 0
@@ -913,7 +1119,7 @@ test "cont_effects: native one-shot calls use real prompt, scratch and drop hook
     }
 }
 
-test "cont_effects: verified units emit control sites and reject multishot and ineligible bodies" {
+test "cont_effects: verified units clone only borrowed shots and reject ineligible bodies" {
     let w = empty_wire()
     w.target = "x86_64-unknown-linux-gnu"
     w.module = cst_effect_module()
@@ -939,7 +1145,9 @@ test "cont_effects: verified units emit control sites and reject multishot and i
     }
     let handler = m.functions[12].function.clone()
     handler.blocks[1].insts[4].op = .ContResume { dst: 8, k: cst_arg(4), value: cst_arg(7), multi: true, by_move: false }
-    assert try { let _ = cst_emit_one(m, .Wasm32Unknown, handler, 12, .None)?; false } catch {
-        BodyGap { reason } => reason.contains("multi-shot")
-    }
+    let borrowed = cst_emit_one(m, .Wasm32Unknown, handler, 12, .None)?
+    assert borrowed.body.contains("call i64 @blood_rt_cont_clone(")
+    handler.blocks[1].insts[4].op = .ContResume { dst: 8, k: cst_arg(4), value: cst_arg(7), multi: true, by_move: true }
+    let final_shot = cst_emit_one(m, .Wasm32Unknown, handler, 12, .None)?
+    assert final_shot.body.contains("deep_resume_") && !final_shot.body.contains("blood_rt_cont_clone")
 }

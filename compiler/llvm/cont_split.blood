@@ -480,9 +480,59 @@ priv fn cont_build_result_dest(
     }
 }
 
+/// The runtime supplies the header. Copy the occupancy bits before visiting
+/// owners and never read a vacant slot. The event packet was already consumed
+/// by dispatch. Intervening prompts rebuild their scratch on re-entry.
+priv fn cont_emit_clone(
+    mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, layout: FnFrameLayout, sf: SiteFrameLayout, sym: str,
+) fails { BodyGap } {
+    let out = "define internal void $sym(ptr %dst, ptr %src, i16 zeroext %state) cold {\nentry:\n"
+    if sf.drop_flags_bytes != 0 {
+        let src = cont_addr_ir(mut out, mut fe, "%src", sf.drop_flags_offset)
+        let dst = cont_addr_ir(mut out, mut fe, "%dst", sf.drop_flags_offset)
+        push_memcpy(mut out, fe, dst, 1, src, 1, sf.drop_flags_bytes)
+    }
+    if sf.prompt_offset != 0 {
+        let src = cont_addr_ir(mut out, mut fe, "%src", sf.prompt_offset)
+        let dst = cont_addr_ir(mut out, mut fe, "%dst", sf.prompt_offset)
+        push_memcpy(mut out, fe, dst, 8, src, 8, sf.size - sf.prompt_offset)
+    }
+    for i in sf.field_start..(sf.field_start + sf.field_len) {
+        let field = layout.fields[i]
+        if field.ownership is .Linear | .LinearMaybe | .Borrowed {
+            fail BodyGap { reason: "multi-shot frame contains a non-cloneable field" }
+        }
+        if field.size == 0 || field.kind is .DropFlags { continue }
+        let src = cont_addr_ir(mut out, mut fe, "%src", field.offset)
+        let dst = cont_addr_ir(mut out, mut fe, "%dst", field.offset)
+        if field.drop_flag_bit is .Some(bit) {
+            let addr = cont_addr_ir(mut out, mut fe, "%src", sf.drop_flags_offset + bit.to_u64() / 8)
+            push_ir_load(mut out, fe, "%flags_$i", "i8", addr, 1)
+            inst_push(mut out, fe, "  %bit_$i = and i8 %flags_$i, ${1u64 << (bit.to_u64() % 8)}")
+            inst_push(mut out, fe, "  %init_$i = icmp ne i8 %bit_$i, 0")
+            push_ir_cond_br(mut out, fe, "%init_$i", "clone_$i", "empty_$i")
+            push_ir_label(mut out, "empty_$i")
+            cont_push_decl_once(mut fe, c_decl("llvm.memset.p0.i64", DECL_MEMSET))
+            push_ir_memset_zero(mut out, fe, dst, field.align, field.size)
+            push_ir_br(mut out, fe, "next_$i")
+            push_ir_label(mut out, "clone_$i")
+        }
+        push_memcpy(mut out, fe, dst, field.align, src, field.align, field.size)
+        if field.ownership is .Owned | .OwnedMaybe {
+            glue_retain(mut out, mut fe, c, m, mut memo, field.ty, dst)?
+        }
+        if field.drop_flag_bit is .Some {
+            push_ir_br(mut out, fe, "next_$i")
+            push_ir_label(mut out, "next_$i")
+        }
+    }
+    out.push("  ret void\n}\n")
+    cont_push_decl_once(mut fe, text_def_row(sym, move out, true))
+}
+
 /// An abort callback has its own LLVM frame. Recreate the same entry cells, then
 /// restore exactly the same values and flags as resume, without re-entering a callee.
-priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entry_allocas: u64) fails { BodyGap } {
+priv fn cont_emit_frame_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entry_allocas: u64) fails { BodyGap } {
     let .Some(plan) = run.cont_plan else { return }
     let count = plan.layout.sites.len()
     let main_body = std.mem.replace(mut e.out, "")
@@ -497,8 +547,12 @@ priv fn cont_emit_drop_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entry
         let desc = "@cont_desc_$suffix"
         let drop = "@cont_drop_$suffix"
         let width = active.layout.ptr_bytes
-        let row = "$desc = private constant { ptr, ptr, i32, i16, i16 } { ptr $drop, ptr null, i32 ${sf.size}, i16 ${sf.state_id}, i16 0 }, align $width"
+        let clone = if sf.multishot { "@cont_clone_$suffix" } else { "null" }
+        let row = "$desc = private constant { ptr, ptr, i32, i16, i16 } { ptr $drop, ptr $clone, i32 ${sf.size}, i16 ${sf.state_id}, i16 0 }, align $width"
         cont_push_decl_once(mut run.state, global_row(desc, row, true))
+        if sf.multishot {
+            cont_emit_clone(mut run.state, run.ctx, m, mut e.memo, active.layout, sf, clone)?
+        }
         run.state.allocas = [cells[i].clone() for i in 0..entry_allocas]
         e.out = active.entry_cells.clone()
         let _ = cont_transfer_fields(mut e.out, mut run.state, run.ctx, active.layout, sf, active.reg_cells.view_of(),

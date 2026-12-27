@@ -592,3 +592,47 @@ test "suspends: cross-unit abort rows and outlined calls carry control independe
     assert analysis.suspend_sites[analysis.site_start[2]].reason is .AbortEdge
     assert analysis.violations.len() == 2
 }
+
+test "suspends: only the path between a multi-shot delimiter and its performer needs clones" {
+    let a = as_def(10, 0, 0, 1)
+    let b = as_def(10, 0, 0, 2)
+    let m = empty_module()
+    m.functions = [
+        sfn(0, [sret(0, [
+            si(.PromptPush { dst: 1, handler: 0, effect: a, multi: true, tail: false }),
+            si(.MakeFn { dst: 2, code: 1, captures: [] }), si(.CallFn { dst: 0, callee: 2, args: [] }),
+            si(.PromptPop { dst: 3, prompt: 1, value: .Some(0) }),
+        ])]),
+        sfn(1, [sret(0, [
+            si(.PromptPush { dst: 1, handler: 0, effect: b, multi: false, tail: false }),
+            si(.Call { dst: 0, callee: 2, args: [] }), si(.PromptPop { dst: 2, prompt: 1, value: .Some(0) }),
+        ])]),
+        sfn(2, [sret(0, [si(.Call { dst: 0, callee: 3, args: [] }), si(.EffectPerform { dst: 1, effect: b, op: 0, args: [] })])]),
+        sfn(3, [sret(0, [si(.Call { dst: 0, callee: 2, args: [] }), si(.EffectPerform { dst: 1, effect: a, op: 0, args: [] })])]),
+        sfn(4, [sret(0, [si(.EffectPerform { dst: 0, effect: a, op: 0, args: [] })])]),
+    ]
+    let analysis = suspend_analysis_run(m, SuspendConfig {})
+    assert analysis.may_suspend_multishot == [false, true, true, true, false]
+    assert analysis.suspend_sites[0].delimited
+    assert [s.multishot for s in analysis.suspend_sites] == [false, true, true, false, true, true, false]
+    m.functions[1].function.blocks[0].insts[0].op = .PromptPush { dst: 1, handler: 0, effect: a, multi: false, tail: false }
+    let shadow = suspend_analysis_run(m, SuspendConfig {})
+    assert !shadow.may_suspend_multishot.contains(true)
+}
+
+test "suspends: a direct perform follows the nearest prompt even with another mode in the same function" {
+    let effect = as_def(17, 1, 1, 1)
+    let m = empty_module()
+    m.functions = [sfn(0, [sret(0, [
+        si(.PromptPush { dst: 1, handler: 0, effect, multi: true, tail: false }),
+        si(.PromptPush { dst: 2, handler: 0, effect, multi: false, tail: false }),
+        si(.EffectPerform { dst: 3, effect, op: 0, args: [] }),
+        si(.PromptPop { dst: 4, prompt: 2, value: .Some(3) }),
+        si(.EffectPerform { dst: 5, effect, op: 0, args: [] }),
+        si(.PromptPop { dst: 6, prompt: 1, value: .Some(5) }),
+    ])])]
+    let a = suspend_analysis_run(m, SuspendConfig {})
+    assert a.may_suspend_multishot == [true] && a.may_suspend_park == [false]
+    assert a.escaping_effects[0].is_empty()
+    assert [s.multishot for s in a.suspend_sites] == [false, true]
+}

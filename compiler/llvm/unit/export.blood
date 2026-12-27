@@ -1153,7 +1153,7 @@ pub enum BareRuntimeHook { ScopeUnwind, Atfork, PoolHook, PoolEntry, ContReserve
 pub fn bare_runtime_export_hook(c_name: str, mode: RtMode, target: LlvmTarget, signal_safe: bool) -> Option<BareRuntimeHook> {
     if signal_safe { return Option.None }
     if c_name == "blood_rt_scope_unwind" { return Option.Some(BareRuntimeHook.ScopeUnwind) }
-    if c_name == RT_HOOK_CONT_SCRATCH_RESERVE || c_name == RT_HOOK_CONT_DROP_CHAIN
+    if c_name == RT_HOOK_CONT_SCRATCH_RESERVE || c_name == RT_HOOK_CONT_DROP_CHAIN || c_name == RT_HOOK_CONT_CLONE
         || c_name == RT_HOOK_CONT_PROMPT_PUSH || c_name == RT_HOOK_CONT_PROMPT_POP
         || c_name == RT_HOOK_CONT_PROMPT_FIND { return Option.Some(BareRuntimeHook.ContReserve) }
     if c_name == "blood_rt_preempt_poll" { return Option.Some(BareRuntimeHook.PreemptPoll) }

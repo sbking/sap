@@ -194,6 +194,71 @@ pub fn cont_prompt_find(effect_id: u64) -> u64 {
 
 priv shareable extern service ContCleanup {
     @indirect fn drop_frame(fp: u64, frame: std.ffi.MutPtr<u8>, state_id: u16)
+    @indirect fn clone_frame(fp: u64, dst: std.ffi.MutPtr<u8>, src: std.ffi.Ptr<u8>, state_id: u16)
+}
+
+/// Both walkers validate the complete extent before a callback can touch the frame.
+@inline(always)
+priv fn cont_frame_step(frame: u64, end: u64, width: u64) -> Option<(ContFrameDesc, u64)> {
+    if end - frame < 2 * width || frame % width != 0 { return .None }
+    let desc_ptr = cont_ptr_load(frame + width)
+    if desc_ptr == 0 || desc_ptr % width != 0 { return .None }
+    let desc = cell_load_at<ContFrameDesc>(desc_ptr)
+    let pad = cell_load_at<u16>(frame + 2).to_u64()
+    let size = desc.frame_size.to_u64()
+    if desc.drop_fn.is_null() || desc.state_id == 0 || desc.state_id != cell_load_at<u16>(frame)
+        || size < 2 * width || size % width != 0 || pad >= CONT_SCRATCH_MAX_ALIGN || size + pad > end - frame {
+        return .None
+    }
+    .Some((desc, size + pad))
+}
+
+/// Borrow a detached effect capture and return a separately owned shot. Keep the
+/// exact leading pad so every inner frame has the same alignment in both chains.
+/// The fresh wait round targets the new header. No scheduler links are copied.
+@c_fn("blood_rt_cont_clone")
+@cold
+@overflow(trap)
+pub fn cont_clone(src: u64) -> u64 {
+    if src == 0 || src % CONT_FRAME_ALIGN != 0 {
+        rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+        return 0
+    }
+    let sched = atomic_load_at<u64>(src + CONT_SCHED_STATE, .Acquire)
+    let off = rt_load_u64(src, CONT_PAYLOAD_OFF)
+    let bytes = cont_frame_payload_bytes(src)
+    let prompt = if off >= CONT_PROMPT_SAVED + CONT_PROMPT_BYTES { src + CONT_PROMPT_SAVED } else { 0u64 }
+    let init = ContFrameInit {
+        root_code: rt_load_u64(src, CONT_ROOT_CODE), root_env: rt_load_u64(src, CONT_ROOT_ENV),
+        mask_depth: rt_load_u64(src, CONT_MASK_DEPTH), home_worker: cont_frame_home_worker(src),
+        arm_count: 0, prompt,
+    }
+    let start = cont_init_offset(init)
+    if (sched != CONT_SCHED_OWNED && sched != CONT_SCHED_RUNNING) || cont_frame_arm_count(src) != 0
+        || wait_ctl_refs(wait_round_ctl(cont_frame_round(src))) != 0 || off < start || off - start >= CONT_SCRATCH_MAX_ALIGN {
+        rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+        return 0
+    }
+    let dst = cont_block_alloc(off + bytes)
+    cont_frame_init(dst, init, bytes, off)
+    let width: u64 = if std.os.target_os() == 3 { 4 } else { 8 }
+    let at = off
+    while at < off + bytes {
+        let .Some((desc, step)) = cont_frame_step(src + at, src + off + bytes, width) else {
+            rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+            return 0
+        }
+        if desc.clone_fn.is_null() {
+            rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+            return 0
+        }
+        rt_memcpy(dst, at, src, at, 2 * width)
+        let to = provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(dst + at) }
+        let from = provide { std.Unsafe } { std.ffi.Ptr.from_raw<u8>(src + at) }
+        provide { ContCleanup } { ContCleanup.clone_frame(desc.clone_fn.raw(), to, from, desc.state_id) }
+        at += step
+    }
+    dst
 }
 
 /// Consume an exclusively owned capture with detached arms. Collect the chain without
@@ -215,26 +280,13 @@ pub fn cont_drop_chain(hdr: u64) {
     let end = frame + cont_frame_payload_bytes(hdr)
     let previous = frame
     while frame < end {
-        if end - frame < 2 * width || frame % width != 0 {
-            rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
-            return
-        }
-        let desc_ptr = cont_ptr_load(frame + width)
-        if desc_ptr == 0 {
-            rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
-            return
-        }
-        let desc = cell_load_at<ContFrameDesc>(desc_ptr)
-        let pad = cell_load_at<u16>(frame + 2).to_u64()
-        let size = desc.frame_size.to_u64()
-        if desc.drop_fn.is_null() || desc.state_id == 0 || desc.state_id != cell_load_at<u16>(frame)
-            || size < 2 * width || size % width != 0 || pad >= CONT_SCRATCH_MAX_ALIGN || size + pad > end - frame {
+        let .Some((_, step)) = cont_frame_step(frame, end, width) else {
             rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
             return
         }
         cell_store_at<u32>(frame, (frame - previous).to_u32())
         previous = frame
-        frame += size + pad
+        frame += step
     }
     while frame != previous {
         let inner = frame

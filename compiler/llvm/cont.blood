@@ -1202,10 +1202,17 @@ priv fn cont_event(
 
 priv fn cont_resume(
     mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
-    dst: u32, k: BirCallArg, value: BirCallArg,
+    dst: u32, k: BirCallArg, value: BirCallArg, shot: CopyMode,
 ) fails { BodyGap } {
     let handle = cont_handle_word(mut out, mut fe, c, m, mut memo, k)?
     let n = fresh_tmp(mut fe)
+    // Prompt pop consumes exactly this shot, including on a nested perform.
+    // A borrowed continuation remains owned by its enclosing handler.
+    if shot is .Deep {
+        cont_push_decl_once(mut fe, c_decl(RT_HOOK_CONT_CLONE, "declare i64 @${RT_HOOK_CONT_CLONE}(i64)"))
+        inst_push(mut out, fe, "  %shot_$n = call i64 @${RT_HOOK_CONT_CLONE}(i64 $handle)")
+        handle = "%shot_$n"
+    }
     let ty = match value {
         .ByValue { reg, .. } => body_reg_ty(c, reg)
         .ByPlace { place, .. } => place_ty(c.f, place)
@@ -1257,16 +1264,15 @@ priv fn cont_effect_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, 
     cont_prompt_decls(mut fe, c)
     match op {
         .PromptPush { dst, effect, handler, multi, tail } => {
-            if multi { fail BodyGap { reason: "multi-shot prompt needs continuation cloning" } }
-            let flags = if tail { std.rt.PROMPT_TAIL_RESUMPTIVE } else { 0u32 }
+            let flags = if tail && !multi { std.rt.PROMPT_TAIL_RESUMPTIVE } else { 0u32 }
             cont_push_prompt(mut out, mut fe, c, m, mut memo, dst, effect, handler, flags)?
         }
         .PromptPop { dst, prompt, value } => cont_pop_prompt(mut out, mut fe, c, m, mut memo, dst, prompt, value)?
         .EffectPerform { dst, effect, op: index, args } => cont_perform(mut out, mut fe, c, m, mut memo, dst, effect, index, args)?
         .HandlerEvent { dst, event, part } => cont_event(mut out, mut fe, c, m, mut memo, dst, event, part)?
         .ContResume { dst, k, value, multi, by_move } => {
-            if multi || !by_move { fail BodyGap { reason: "multi-shot resume needs continuation cloning" } }
-            cont_resume(mut out, mut fe, c, m, mut memo, dst, k, value)?
+            if !multi && !by_move { fail BodyGap { reason: "one-shot resume must consume the continuation" } }
+            cont_resume(mut out, mut fe, c, m, mut memo, dst, k, value, if by_move { .Move } else { .Deep })?
         }
         .ContAbort { dst, k } => {
             let handle = cont_handle_word(mut out, mut fe, c, m, mut memo, k)?

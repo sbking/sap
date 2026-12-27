@@ -393,6 +393,24 @@ test "cont: nested prompts shadow, isolate helped jobs, and clear on recovery" {
 
 priv shareable extern service ContTestSymbols {
     @c_symbol("blood_test_cont_drop") fn drop_address() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, u16) -> ()>
+    @c_symbol("blood_test_cont_clone") fn clone_address() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, std.ffi.Ptr<u8>, u16) -> ()>
+}
+
+@c_fn("blood_test_cont_clone")
+priv fn cont_test_clone(dst: std.ffi.MutPtr<u8>, src: std.ffi.Ptr<u8>, state: u16) {
+    let to = dst.raw()
+    let from = src.raw()
+    assert to != from
+    assert cell_load_at<u16>(to) == state
+    assert cell_load_at<u16>(to + 2) == cell_load_at<u16>(from + 2)
+    assert rt_load_u64(to, 8) == rt_load_u64(from, 8)
+    rt_store_u64(to, 16, rt_load_u64(from, 16))
+    if state == 2 {
+        assert to % 16 == 0
+        let owner = cell_alloc_aligned(8, 8)
+        rt_store_u64(owner, 0, rt_load_u64(rt_load_u64(from, 24), 0))
+        rt_store_u64(to, 24, owner)
+    }
 }
 
 @c_fn("blood_test_cont_drop")
@@ -400,34 +418,81 @@ priv fn cont_test_drop(frame: std.ffi.MutPtr<u8>, state: u16) {
     let at = frame.raw()
     let log = rt_load_u64(at, 16)
     assert cell_load_at<u16>(at) == state
-    assert cell_load_at<u16>(at + 2) == if state == 1 { 0u16 } else { 8u16 }
+    assert cell_load_at<u16>(at + 2) == if state == 2 { 8u16 } else { 0u16 }
     rt_store_u64(log, 0, rt_load_u64(log, 0) * 10 + state.to_u64())
+    if state == 2 { cell_free_aligned(rt_load_u64(at, 24), 8) }
 }
 
-test "cont: descriptor walk restores mixed-alignment frame headers in LIFO order" {
+test "cont: independent shots preserve leading and inner padding and unwind each owner in LIFO order" {
     if std.perf.steps() != 0 || std.os.target_os() == 3 { return }
     assert std.mem.size_of<ContFrameDesc>() == 24
-    let desc = cell_alloc_aligned(48, 8)
+    let desc = cell_alloc_aligned(72, 8)
     let log = cell_alloc_aligned(8, 8)
     defer cell_free_aligned(desc, 8)
     defer cell_free_aligned(log, 8)
     rt_store_u64(log, 0, 0)
     let s = cont_scratch_init(0, 0)
     let drop = provide { ContTestSymbols } { ContTestSymbols.drop_address() }
-    for i in 0u64..2u64 {
-        let size: u64 = if i == 0 { 24 } else { 32 }
+    let clone = provide { ContTestSymbols } { ContTestSymbols.clone_address() }
+    let owner = cell_alloc_aligned(8, 8)
+    rt_store_u64(owner, 0, 41)
+    for i in 0u64..3u64 {
+        let size: u64 = if i == 1 { 32 } else { 24 }
         let state = i + 1
-        let frame = cont_scratch_reserve_frame(mut s, size, state * 8, state)
+        let frame = cont_scratch_reserve_frame(mut s, size, if i == 1 { 16 } else { 8 }, state)
         let ptr = desc + i * 24
         cell_store_at<ContFrameDesc>(ptr, ContFrameDesc {
-            drop_fn: drop, clone_fn: std.ffi.CFn.null<fn(std.ffi.MutPtr<u8>, std.ffi.Ptr<u8>, u16) -> ()>(),
+            drop_fn: drop, clone_fn: clone,
             frame_size: size.to_u32(), state_id: state.to_u16(), flags: 0,
         })
         rt_store_u64(frame, 8, ptr)
         rt_store_u64(frame, 16, log)
+        if i == 1 { rt_store_u64(frame, 24, owner) }
     }
-    let hdr = cont_scratch_materialize(mut s, ContFrameInit { arm_count: 0 })
+    let prompt = cell_alloc_aligned(CONT_PROMPT_BYTES, 8)
+    defer cell_free_aligned(prompt, 8)
+    rt_store_u64(prompt, CONT_PROMPT_ID, 42)
+    let hdr = cont_scratch_materialize(mut s, ContFrameInit { arm_count: 0, prompt })
     cont_scratch_drop(move s)
+    let first = cont_clone(hdr)
+    assert first != hdr && wait_round_target(cont_frame_round(first)) == first
+    assert rt_load_u64(first, CONT_PROMPT_SAVED + CONT_PROMPT_ID) == 42
+    assert cont_frame_payload_bytes(first) == 88
+    assert cont_frame_payload_ptr(first) - first == CONT_PROMPT_SAVED + CONT_PROMPT_BYTES + 8
+    let copy = rt_load_u64(cont_frame_payload_ptr(first), 48)
+    assert copy != owner && rt_load_u64(copy, 0) == 41
+    rt_store_u64(copy, 0, 99)
+    cont_drop_chain(first)
+    assert rt_load_u64(log, 0) == 123
+    assert rt_load_u64(owner, 0) == 41
+    let second = cont_clone(hdr)
+    let other = rt_load_u64(cont_frame_payload_ptr(second), 48)
     cont_drop_chain(hdr)
-    assert rt_load_u64(log, 0) == 12
+    assert rt_load_u64(log, 0) == 123123
+    assert rt_load_u64(other, 0) == 41
+    cont_drop_chain(second)
+    assert rt_load_u64(log, 0) == 123123123
+}
+
+test "cont: cloning a one-shot descriptor traps before dispatch and leaves its owner droppable" {
+    if std.perf.steps() != 0 || std.os.target_os() >= 2 { return }
+    let ptr = cell_alloc_aligned(24, 8)
+    let log = cell_alloc_aligned(8, 8)
+    defer cell_free_aligned(ptr, 8)
+    defer cell_free_aligned(log, 8)
+    rt_store_u64(log, 0, 0)
+    let drop = provide { ContTestSymbols } { ContTestSymbols.drop_address() }
+    cell_store_at<ContFrameDesc>(ptr, ContFrameDesc {
+        drop_fn: drop, clone_fn: std.ffi.CFn.null(), frame_size: 24, state_id: 1, flags: 0,
+    })
+    let hdr = cont_frame_alloc(ContFrameInit { arm_count: 0 }, 24)
+    let frame = cont_frame_payload_ptr(hdr)
+    rt_store_u64(frame, 0, 1)
+    rt_store_u64(frame, 8, ptr)
+    rt_store_u64(frame, 16, log)
+    provide { std.os.Libc, std.r#test.TrapChild } {
+        std.r#test.expect_trap_msg("requires_violation", { => let _ = cont_clone(hdr) })
+    }
+    cont_drop_chain(hdr)
+    assert rt_load_u64(log, 0) == 1
 }

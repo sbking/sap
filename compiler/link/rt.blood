@@ -10,20 +10,22 @@ pub struct RtMissing { names: Vec<str>, gap: blood.Unsupported }
 
 /// Why the emitter asks for a runtime helper. Runtime spelling has one home in RT_HELPERS.
 @derive(Eq, Copy)
-pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation }
+pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation { clone: bool } }
 /// One runtime helper: its std.rt name and why the emitter asks for it.
 pub struct RtName { name: str, need: RtNeed }
 
 pub const RT_CLOCK: str = "std.rt.monotonic_ns";
 pub const RT_WALL: str = "std.rt.wall_ns";
 priv const RT_BUF_FREE_SIZED: str = "std.rt.buf_free_sized";
+priv const RT_CONT: RtNeed = .Continuation { clone: false }
+priv const RT_CONT_CLONE: RtNeed = .Continuation { clone: true }
 
 /// The emitter's complete named ABI; every row is an ordinary solved unit, never a fabricated
 /// body. The print rows are roots only for a program that can end on them: an entry that
 /// declares errors gets a writer-synthesized fail exit (a report also prints its result) that
 /// no body op names, so the driver walks them into the order and supply exactly then
 /// (rt_print_roots behind program_entry_fails) — an infallible program binds none and keeps its bytes.
-pub const RT_HELPERS: [RtName; 39] = [
+pub const RT_HELPERS: [RtName; 40] = [
     RtName { name: "std.rt.arg_at", need: RtNeed.Args },
     RtName { name: "std.rt.arena_alloc", need: RtNeed.Arena },
     RtName { name: "std.rt.arena_release", need: RtNeed.Arena },
@@ -58,11 +60,12 @@ pub const RT_HELPERS: [RtName; 39] = [
     RtName { name: "std.rt.rt_alloc", need: RtNeed.RtAlloc },
     RtName { name: "std.rt.rt_free", need: RtNeed.RtFree },
     RtName { name: "std.rt.box_alloc_cell", need: RtNeed.BoxAlloc },
-    RtName { name: "std.rt.cont_prompt_push", need: RtNeed.Continuation },
-    RtName { name: "std.rt.cont_prompt_pop", need: RtNeed.Continuation },
-    RtName { name: "std.rt.cont_prompt_find", need: RtNeed.Continuation },
-    RtName { name: "std.rt.cont_scratch_reserve_c", need: RtNeed.Continuation },
-    RtName { name: "std.rt.cont_drop_chain", need: RtNeed.Continuation }
+    RtName { name: "std.rt.cont_prompt_push", need: RT_CONT },
+    RtName { name: "std.rt.cont_prompt_pop", need: RT_CONT },
+    RtName { name: "std.rt.cont_prompt_find", need: RT_CONT },
+    RtName { name: "std.rt.cont_scratch_reserve_c", need: RT_CONT },
+    RtName { name: "std.rt.cont_drop_chain", need: RT_CONT },
+    RtName { name: "std.rt.cont_clone", need: RT_CONT_CLONE }
 ]
 
 /// One C call link rewrites into a Blood helper: the symbol the emitter never declares
@@ -187,7 +190,7 @@ pub fn rt_need_bit(need: RtNeed) -> u64 {
         RtNeed.RtAlloc => 134217728
         RtNeed.RtFree => 67108864
         RtNeed.BoxAlloc => 268435456
-        RtNeed.Continuation => 536870912
+        RtNeed.Continuation { clone } => if clone { 1073741824 } else { 536870912 }
     }
 }
 
@@ -239,7 +242,8 @@ pub fn rt_op_bits(op: compiler.BirOp) -> u64 {
         compiler.BirOp.BufStrView => rt_need_bit(RtNeed.Utf8) | rt_need_bit(RtNeed.CopyBytes)
         compiler.BirOp.ArenaAllocSlice => rt_need_bit(RtNeed.Arena)
         compiler.BirOp.RtFreeGuarded => rt_need_bit(RtNeed.RtFree)
-        .PromptPush | .PromptPop | .EffectPerform | .ContResume | .ContAbort => rt_need_bit(.Continuation)
+        .ContResume { multi: true, by_move: false, .. } => rt_need_bit(RT_CONT) | rt_need_bit(RT_CONT_CLONE)
+        .PromptPush | .PromptPop | .EffectPerform | .ContResume | .ContAbort => rt_need_bit(RT_CONT)
         _ => 0
     }
 }
