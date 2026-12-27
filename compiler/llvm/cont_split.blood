@@ -21,6 +21,7 @@ pub struct ContActiveCall {
     pub dst_slot_align: u64,
     pub dst_is_unit: bool,
     pub resume_slot_ptr: str,
+    pub prompt: Option<u32> = .None,
 }
 
 /// Validated, cell-bound continuation split plan attached to `FnEmit.cont_plan` inside
@@ -45,11 +46,16 @@ priv fn cont_prepare_split(
     f: BirFunction,
     raw_sites: [SuspendCallSite],
     cfg: FrameLayoutConfig,
+    analysis: Option<SuspendAnalysis> = .None,
 ) -> Option<(BirFunction, ContSplitRequest)> {
     if f.blocks.len() == 0u64 || f.blocks[0u64].id != 0u32 { return Option.None }
     let dem = cont_demote_regs(m, mut memo, f, raw_sites, cfg)
     if dem.has_errors || dem.sites.len() == 0u64 { return Option.None }
-    let lay = frame_layout_run(m, mut memo, dem.function, dem.sites.view_of(), cfg)
+    let lay = if analysis is .Some(a) {
+        let result = frame_layouts_for_module(m, mut memo, a, cfg, .Some(dem.clone()))
+        if result.has_errors || result.layouts.len() != 1 { return .None }
+        result.layouts.pop() ?? return .None
+    } else { frame_layout_run(m, mut memo, dem.function, dem.sites.view_of(), cfg) }
     if !lay.emit_ready || lay.has_errors || lay.sites.len() != dem.site_dst_slots.len() {
         return Option.None
     }
@@ -233,6 +239,10 @@ pub fn cont_bind_emit_plan(
         }
         let op = blk.insts[ii].op
         let (dst, call_ret): (u32, RetAbi) = match op {
+            .EffectPerform { dst: d, .. } => {
+                if !(sf.kind is .Perform) { fail BodyGap { reason: "perform site kind mismatch" } }
+                (d, return_abi(m, mut memo.abi, body_reg_ty(c, d)))
+            }
             BirOp.Call { dst: d, callee, .. } => {
                 if !(sf.kind is FrameSiteKind.DirectCall) { fail BodyGap { reason: "site kind mismatch for BirOp.Call" } }
                 let ti: u64 = fn_row_or_gap(memo.abi.functions, callee)?
@@ -353,7 +363,7 @@ pub fn cont_find_site_idx(plan: ContEmitPlan, block_id: u32, inst_idx: u64) -> O
 pub fn cont_make_active_call(m: BirModule, c: FnCtx, plan: ContEmitPlan, op: BirOp, site_idx: u64) -> ContActiveCall {
     let sid: u16 = plan.layout.sites[site_idx].state_id
     let dst_reg: Option<u32> = match op {
-        BirOp.Call { dst, .. } | BirOp.CallFn { dst, .. } => Option.Some(dst),
+        BirOp.Call { dst, .. } | BirOp.CallFn { dst, .. } | .EffectPerform { dst, .. } => Option.Some(dst),
         _ => Option.None,
     }
     let dst_is_unit: bool = match dst_reg {
@@ -364,7 +374,9 @@ pub fn cont_make_active_call(m: BirModule, c: FnCtx, plan: ContEmitPlan, op: Bir
         Option.Some(sl) => (plan.slot_cells[sl.to_u64()].ptr.clone(), plan.slot_cells[sl.to_u64()].align),
         Option.None => ("", 1u64),
     }
+    let prompts = plan.layout.sites[site_idx].prompts
     ContActiveCall {
+        prompt: if prompts.is_empty() { .None } else { .Some(prompts[prompts.len() - 1]) },
         state_id: sid,
         dst_reg,
         dst_slot_ptr,
@@ -397,7 +409,7 @@ pub fn cont_emit_post_call_split(
     }
     let labels = cont_site_labels(ac.state_id)
     out.push("  br label %"); out.push(labels.check); out.push("\n")
-    cont_emit_park_check(mut out, mut fe, c, labels)
+    cont_emit_park_check(mut out, mut fe, c, labels, ac.prompt)
     out.push(labels.ok); out.push(":\n")
     if ac.dst_is_unit && ac.dst_reg is Option.Some(dr) {
         fe.frame.regs[dr.to_u64()] = "0"
@@ -540,6 +552,7 @@ pub fn cont_emit_all_site_blocks(
         }
         let op = c.f.blocks[bi].insts[sf.site.inst_idx.to_u64()].op
         let reenter: ContReenter = match op {
+            .EffectPerform { dst, effect, .. } => .Perform { effect, bytes: type_size_align(m, mut memo.abi, body_reg_ty(c, dst)).size },
             BirOp.Park { op: ParkOp.Wait, .. } => ContReenter.DirectPark,
             BirOp.Call { dst, callee, .. } => {
                 let ti: u64 = fn_row_or_gap(memo.abi.functions, callee)?
@@ -572,4 +585,76 @@ pub fn cont_emit_all_site_blocks(
             plan.reg_cells.view_of(), plan.slot_cells.view_of(), rs, reenter,
         )?
     }
+}
+
+/// Cross-unit stubs have no effect row. The checked abort edges on the caller
+/// are authoritative there. In module mode recover transitive calls as well.
+priv fn cont_prepare_production(mut e: Emit, mut run: FnEmit, m: BirModule) fails { BodyGap } {
+    let has_control = !run.ctx.f.abort_sites.is_empty()
+    for op in run.ops {
+        if op is .EffectPerform | .PromptPush | .ContResume | .ContAbort | .HandlerEvent | .PromptPop {
+            has_control = true
+            break
+        }
+    }
+    if !has_control && e.memo.mode is .Module {
+        for row in m.functions {
+            if !row.function.abort_sites.is_empty() { has_control = true; break }
+            for block in row.function.blocks {
+                for inst in block.insts {
+                    if inst.op is .EffectPerform { has_control = true; break }
+                }
+            }
+            if has_control { break }
+        }
+    }
+    if !has_control { return }
+
+    let graph = m.clone()
+    let def = run.ctx.f.def
+    let fn_body = run.ctx.f.clone()
+    fn_body.counted = .Some(run.ctx.ownership.clone())
+    let idx = fn_row(e.memo.abi.functions, def) ?? graph.functions.len()
+    if idx == graph.functions.len() {
+        graph.functions.push(BirFunctionEntry { def, function: fn_body })
+    } else {
+        graph.functions[idx].function = move fn_body
+    }
+    let config = SuspendConfig { unknown_extern_suspends: false }
+    for row in graph.functions {
+        if row.function.signal_safe { config.sync_only_defs.insert(row.def) }
+    }
+    let analysis = suspend_analysis_run(graph, config)
+    let sites: Vec<SuspendCallSite> = []
+    for k in analysis.site_start[idx]..analysis.site_start[idx + 1] {
+        let point = analysis.suspend_sites[k]
+        if point.control && !point.delimited { sites.push(point.site) }
+    }
+    let f = graph.functions[idx].function
+    for row in f.abort_sites {
+        if !sites.contains(SuspendCallSite { fn_def: def, block_id: row.block, inst_idx: row.inst }) {
+            fail BodyGap { reason: "abort edge does not name a reachable control-effect site" }
+        }
+    }
+    if sites.is_empty() { return }
+    for v in analysis.violations {
+        if v.fn_def != def && e.memo.mode is .Unit { continue }
+        let barrier = match v.kind { .Arena => "arena", .SyncCallback => "synchronous callback", .ForeignCallback => "foreign callback" }
+        fail BodyGap { reason: "suspension crosses $barrier at ${v.fn_def}:${v.block_id}:${v.inst_idx}" }
+    }
+    let cfg = FrameLayoutConfig {
+        allow_external_borrows: true, allow_linear_across_suspend: !f.abort_sites.is_empty(),
+        clean_return_defs: fl_clean_returns(graph, e.memo.abi),
+    }
+    let .Some((dem, req)) = cont_prepare_split(graph, mut e.memo.abi, f, sites.view_of(), cfg, .Some(analysis)) else {
+        fail BodyGap { reason: "cannot prepare control-effect continuation for function $def" }
+    }
+    run.ops = body_ops(dem)
+    run.scan = scan_checks_rows(dem, run.ops)
+    run.precomputed_cycles = .None
+    let .Some(own) = move dem.counted else { fail BodyGap { reason: "split lost solved ownership" } }
+    dem.counted = .None
+    run.ctx.f = move dem
+    run.ctx.ownership = move own
+    run.cont_req = .Some(move req)
 }

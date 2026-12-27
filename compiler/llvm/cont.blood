@@ -79,6 +79,9 @@ pub enum ContIndirectTarget {
 pub enum ContReenter {
     /// Leaf `Park.Wait`: clears `TLS_CONT_STATE` to `CONT_STATE_RUNNING` and jumps to `labels.ok`.
     DirectPark,
+    /// A resumed operation gets its result from the matching prompt, which
+    /// can be below a just-restored intervening prompt.
+    Perform { effect: DefHash, bytes: u64 },
     /// Direct `BirOp.Call`: re-enters `callee_sym` with zero-valued args matching `abi`, stores the
     /// result according to `dest`, and jumps to `labels.check`.
     DirectCall {
@@ -196,7 +199,7 @@ priv fn cont_validate_site(c: FnCtx, fe: FnEmitter, layout: FnFrameLayout, site_
             fail BodyGap { reason: "continuation field extends past frame size" }
         }
     }
-    sf
+    sf.clone()
 }
 
 priv fn cont_lookup_cell(
@@ -296,6 +299,7 @@ priv fn cont_emit_park_check(
     mut fe: FnEmitter,
     c: FnCtx,
     labels: ContSiteLabels,
+    prompt: Option<u32> = .None,
 ) {
     cont_register_decls(mut fe, c)
     let rc = rt_singleton(RtSingleton.Tls)
@@ -307,10 +311,19 @@ priv fn cont_emit_park_check(
     out.push("  %ctk_stp_"); out.push_u64(n); out.push(" = getelementptr i8, ptr %ctk_tp_"); out.push_u64(n); out.push(", i64 "); out.push(st_off); out.push("\n")
     out.push("  %ctk_st_"); out.push_u64(n); out.push(" = load i64, ptr %ctk_stp_"); out.push_u64(n); out.push(", align 8\n")
     out.push("  %ctk_pk_"); out.push_u64(n); out.push(" = icmp eq i64 %ctk_st_"); out.push_u64(n); out.push(", "); out.push(CONT_STATE_PARKING_IR); out.push("\n")
+    if prompt is .Some(reg) {
+        let target = cont_read_word(mut out, mut fe, "%ctk_tp_$n", std.rt.TLS_CAPTURE_TARGET_PROMPT)
+        let id = cont_read_word(mut out, mut fe, "%prompt_$reg", std.rt.CONT_PROMPT_ID)
+        inst_push(mut out, fe, "  %ctk_other_$n = icmp ne i64 $target, $id")
+        inst_push(mut out, fe, "  %ctk_escape_$n = and i1 %ctk_pk_$n, %ctk_other_$n")
+        push_ir_cond_br(mut out, fe, "%ctk_escape_$n", labels.save, labels.ok)
+        return
+    }
     out.push("  br i1 %ctk_pk_"); out.push_u64(n); out.push(", label %"); out.push(labels.save); out.push(", label %"); out.push(labels.ok); out.push(", !prof !0\n")
 }
 
 priv fn cont_site_suffix(fe: FnEmitter, sid: u16) -> str {
+    if !fe.cont_symbol.is_empty() { return "${fe.cont_symbol}_$sid" }
     "${symbol_hex(fe.key, FN_HEX_DIGITS)}_$sid"
 }
 
@@ -394,6 +407,7 @@ priv fn cont_transfer_fields(
     reg_cells: [ContCell], slot_cells: [ContCell], resume_code_slot: ContCell,
     frame: str, direction: ContTransfer,
 ) -> str fails { BodyGap } {
+    if direction is .Save { cont_transfer_prompts(mut out, mut fe, sf, frame, direction) }
     cont_transfer_flags(mut out, mut fe, c, layout, sf, frame, direction)
     let target = ""
     for fi in sf.field_start..(sf.field_start + sf.field_len) {
@@ -429,6 +443,7 @@ priv fn cont_transfer_fields(
         }
         cont_guard_end(mut out, fe, done)
     }
+    if direction is .Resume { cont_transfer_prompts(mut out, mut fe, sf, frame, direction) }
     target
 }
 
@@ -477,6 +492,11 @@ priv fn cont_emit_save_block(
     inst_push(mut out, fe, "  %cts_desc_$n = getelementptr inbounds i8, ptr %cts_fr_$n, i64 ${layout.ptr_bytes}")
     push_ir_store(mut out, fe, "ptr", desc, "%cts_desc_$n", layout.ptr_bytes)
     let _ = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_code_slot, "%cts_fr_$n", .Save)?
+    if sf.packet_size != 0 {
+        let packet = cont_addr_ir(mut out, mut fe, "%cts_fr_$n", sf.packet_offset)
+        push_memcpy(mut out, fe, packet, 16, "%effect_args_${sf.state_id}", 16, sf.packet_size)
+        cont_write_word(mut out, mut fe, "%effect_prompt_${sf.state_id}", std.rt.CONT_PROMPT_ARGS, "${sf.size - sf.packet_offset}")
+    }
 
     match c.abi.ret {
         RetAbi.Sret { size, .. } => {
@@ -638,7 +658,8 @@ priv fn cont_emit_resume_block(
 ) fails { BodyGap } {
     let sf = cont_validate_site(c, fe, layout, site_idx)?
     let kind_ok: bool = match sf.kind {
-        FrameSiteKind.DirectPark => reenter is ContReenter.DirectPark,
+        .DirectPark => reenter is .DirectPark,
+        .Perform => reenter is .Perform,
         FrameSiteKind.DirectCall => reenter is ContReenter.DirectCall,
         FrameSiteKind.IndirectCall => reenter is ContReenter.IndirectCall,
     }
@@ -664,6 +685,16 @@ priv fn cont_emit_resume_block(
     out.push("  store ptr %ctr_nxt_"); out.push_u64(n); out.push(", ptr %ctr_ep_"); out.push_u64(n); out.push(", align 8\n")
 
     match reenter {
+        .Perform { effect, bytes } => {
+            let prompt = cont_find_prompt(mut out, mut fe, effect)
+            if bytes != 0 {
+                let result = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_RESUME)
+                push_memcpy(mut out, fe, "%effect_ret_${sf.state_id}", 16, result, 16, bytes)
+            }
+            cont_write_word(mut out, mut fe, "%ctr_tp_$n", CONT_TLS_END_OFF, "0")
+            cont_write_word(mut out, mut fe, "%ctr_tp_$n", CONT_TLS_STATE_OFF, CONT_STATE_RUNNING_IR)
+            push_ir_br(mut out, fe, labels.ok)
+        }
         ContReenter.DirectPark => {
             if rt_ssa.len() != 0u64 { fail BodyGap { reason: "DirectPark site must not contain ResumeTarget" } }
             out.push("  %ctr_stp_"); out.push_u64(n); out.push(" = getelementptr i8, ptr %ctr_tp_"); out.push_u64(n); out.push(", i64 "); out.push(st_off); out.push("\n")
@@ -681,7 +712,11 @@ priv fn cont_emit_resume_block(
             let (fn_ssa, env_ir): (str, str) = match target {
                 ContIndirectTarget.ResumeTargetSlot => {
                     if rt_ssa.len() == 0u64 { fail BodyGap { reason: "ResumeTargetSlot mode requires a ResumeTarget field" } }
-                    (rt_ssa, "null")
+                    let env = if sf.prompts.is_empty() { "null" } else {
+                        let reg = sf.prompts[sf.prompts.len() - 1]
+                        cont_read_ptr(mut out, mut fe, "%prompt_$reg", std.rt.CONT_PROMPT_ROOT_ENV)
+                    }
+                    (rt_ssa, env)
                 },
                 ContIndirectTarget.SpilledFnReg { callee_reg } => {
                     if rt_ssa.len() != 0u64 { fail BodyGap { reason: "SpilledFnReg site must not also carry ResumeTarget" } }
@@ -718,4 +753,485 @@ priv fn cont_emit_resume_block(
 @inline
 priv fn cont_is_pow2(x: u64) -> bool {
     x > 0u64 && (x & (x - 1u64)) == 0u64
+}
+
+/// Prompt metadata is shared with std.rt. Addresses in its transfer lanes and
+/// TLS are widened explicitly, including when the target has four-byte pointers.
+priv fn cont_addr_ir(mut out: str, mut fe: FnEmitter, base: str, offset: u64) -> str {
+    let name = "%cont_at_${fresh_tmp(mut fe)}"
+    byte_gep(mut out, fe, name, base, offset)
+}
+
+priv fn cont_read_word(mut out: str, mut fe: FnEmitter, base: str, offset: u64) -> str {
+    let addr = cont_addr_ir(mut out, mut fe, base, offset)
+    let value = "%cont_word_${fresh_tmp(mut fe)}"
+    push_ir_load(mut out, fe, value, "i64", addr, 8)
+    value
+}
+
+priv fn cont_write_word(mut out: str, mut fe: FnEmitter, base: str, offset: u64, value: str) {
+    let addr = cont_addr_ir(mut out, mut fe, base, offset)
+    push_ir_store(mut out, fe, "i64", value, addr, 8)
+}
+
+priv fn cont_as_ptr(mut out: str, mut fe: FnEmitter, value: str) -> str {
+    let ptr = "%cont_ptr_${fresh_tmp(mut fe)}"
+    inst_push(mut out, fe, "  $ptr = inttoptr i64 $value to ptr")
+    ptr
+}
+
+priv fn cont_as_word(mut out: str, mut fe: FnEmitter, ptr: str) -> str {
+    let value = "%cont_addr_${fresh_tmp(mut fe)}"
+    inst_push(mut out, fe, "  $value = ptrtoint ptr $ptr to i64")
+    value
+}
+
+priv fn cont_read_ptr(mut out: str, mut fe: FnEmitter, base: str, offset: u64) -> str {
+    let value = cont_read_word(mut out, mut fe, base, offset)
+    cont_as_ptr(mut out, mut fe, value)
+}
+
+priv fn cont_write_ptr(mut out: str, mut fe: FnEmitter, base: str, offset: u64, ptr: str) {
+    let value = cont_as_word(mut out, mut fe, ptr)
+    cont_write_word(mut out, mut fe, base, offset, value)
+}
+
+priv fn cont_tls(mut out: str, mut fe: FnEmitter) -> str {
+    let tls = "%prompt_tls_${fresh_tmp(mut fe)}"
+    let call = rt_tls_addr_call(fe.rt_mode, fe.target, rt_singleton(.Tls).sym)
+    inst_push(mut out, fe, "  $tls = $call")
+    tls
+}
+
+priv fn cont_prompt_decls(mut fe: FnEmitter, c: FnCtx) {
+    cont_register_decls(mut fe, c)
+    for name in [RT_HOOK_CONT_PROMPT_PUSH, RT_HOOK_CONT_PROMPT_POP, RT_HOOK_CONT_DROP_CHAIN] {
+        cont_push_decl_once(mut fe, c_decl(name, "declare void @$name(i64)"))
+    }
+    cont_push_decl_once(mut fe, c_decl(RT_HOOK_CONT_PROMPT_FIND, "declare i64 @${RT_HOOK_CONT_PROMPT_FIND}(i64)"))
+}
+
+priv fn cont_require(mut out: str, mut fe: FnEmitter, condition: str) {
+    let n = fresh_tmp(mut fe)
+    push_ir_cond_br(mut out, fe, condition, "effect_valid_$n", "effect_invalid_$n")
+    push_ir_label(mut out, "effect_invalid_$n")
+    inst_push(mut out, fe, "  call void @llvm.trap()")
+    inst_push(mut out, fe, "  unreachable")
+    push_ir_label(mut out, "effect_valid_$n")
+}
+
+priv fn cont_prompt_alloc(mut fe: FnEmitter, name: str) {
+    let bytes = std.rt.CONT_PROMPT_BYTES + 64 + std.rt.CONT_SCRATCH_BYTES
+    c_push_entry_alloca(mut fe, name, "[$bytes x i8]", 16)
+}
+
+/// Scratch is empty at every link. An intervening prompt never owns the
+/// scratch being filled, so only its fixed metadata has to survive a spill.
+priv fn cont_link_prompt(mut out: str, mut fe: FnEmitter, prompt: str) {
+    let scratch = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_BYTES)
+    let buf = cont_addr_ir(mut out, mut fe, scratch, 64)
+    let end = cont_addr_ir(mut out, mut fe, buf, std.rt.CONT_SCRATCH_BYTES)
+    let start = cont_as_word(mut out, mut fe, buf)
+    let base = cont_as_word(mut out, mut fe, end)
+    let words = [base.clone(), start.clone(), base, "0", "0", start, "${std.rt.CONT_SCRATCH_BYTES}", "1"]
+    for i in 0..words.len() { cont_write_word(mut out, mut fe, scratch, i * 8, words[i]) }
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_SCRATCH, scratch)
+    let token = cont_as_word(mut out, mut fe, prompt)
+    inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PROMPT_PUSH}(i64 $token)")
+}
+
+priv fn cont_prompt_id(mut out: str, mut fe: FnEmitter, prompt: str) -> str {
+    let tls = cont_tls(mut out, mut fe)
+    let last = cont_read_word(mut out, mut fe, tls, std.rt.TLS_NEXT_PROMPT_ID)
+    let n = fresh_tmp(mut fe)
+    let id = "%prompt_id_$n"
+    inst_push(mut out, fe, "  $id = add i64 $last, 1")
+    inst_push(mut out, fe, "  %prompt_fresh_$n = icmp ne i64 $id, 0")
+    cont_require(mut out, mut fe, "%prompt_fresh_$n")
+    cont_write_word(mut out, mut fe, tls, std.rt.TLS_NEXT_PROMPT_ID, id)
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ID, id)
+    id
+}
+
+/// The runtime locates the nearest first-word candidate. Compare all four
+/// digest words and continue down the links on a collision.
+priv fn cont_find_prompt(mut out: str, mut fe: FnEmitter, effect: DefHash) -> str {
+    let n = fresh_tmp(mut fe)
+    inst_push(mut out, fe, "  %first_prompt_$n = call i64 @${RT_HOOK_CONT_PROMPT_FIND}(i64 ${effect.a})")
+    push_ir_br(mut out, fe, "effect_start_$n")
+    push_ir_label(mut out, "effect_start_$n")
+    push_ir_br(mut out, fe, "effect_find_$n")
+    push_ir_label(mut out, "effect_find_$n")
+    inst_push(mut out, fe, "  %candidate_$n = phi i64 [ %first_prompt_$n, %effect_start_$n ], [ %next_prompt_$n, %effect_next_$n ]")
+    inst_push(mut out, fe, "  %found_$n = icmp ne i64 %candidate_$n, 0")
+    cont_require(mut out, mut fe, "%found_$n")
+    let prompt = cont_as_ptr(mut out, mut fe, "%candidate_$n")
+    let parts = [effect.a, effect.b, effect.c, effect.d]
+    let ok = "true"
+    for i in 0..parts.len() {
+        let off = if i == 0 { std.rt.CONT_PROMPT_EFFECT } else { std.rt.CONT_PROMPT_DIGEST + (i - 1) * 8 }
+        let actual = cont_read_word(mut out, mut fe, prompt, off)
+        inst_push(mut out, fe, "  %part_${n}_$i = icmp eq i64 $actual, ${parts[i]}")
+        inst_push(mut out, fe, "  %match_${n}_$i = and i1 $ok, %part_${n}_$i")
+        ok = "%match_${n}_$i"
+    }
+    push_ir_cond_br(mut out, fe, ok, "effect_found_$n", "effect_next_$n")
+    push_ir_label(mut out, "effect_next_$n")
+    push_ir_load(mut out, fe, "%prev_prompt_$n", "ptr", prompt, ptr_bytes(fe.ptr_width))
+    inst_push(mut out, fe, "  %next_prompt_$n = ptrtoint ptr %prev_prompt_$n to i64")
+    push_ir_br(mut out, fe, "effect_find_$n")
+    push_ir_label(mut out, "effect_found_$n")
+    fe.looped = true
+    prompt
+}
+
+priv fn cont_transfer_prompts(mut out: str, mut fe: FnEmitter, sf: SiteFrameLayout, frame: str, action: ContTransfer) {
+    if action is .Drop { return }
+    for j in 0..sf.prompts.len() {
+        let i = if action is .Save { sf.prompts.len() - 1 - j } else { j }
+        let prompt = "%prompt_${sf.prompts[i]}"
+        let saved = cont_addr_ir(mut out, mut fe, frame, sf.prompt_offset + i * std.rt.CONT_PROMPT_BYTES)
+        if action is .Save {
+            let token = cont_as_word(mut out, mut fe, prompt)
+            inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PROMPT_POP}(i64 $token)")
+            push_memcpy(mut out, fe, saved, 8, prompt, 16, std.rt.CONT_PROMPT_BYTES)
+        } else {
+            push_memcpy(mut out, fe, prompt, 16, saved, 8, std.rt.CONT_PROMPT_BYTES)
+            cont_link_prompt(mut out, mut fe, prompt)
+        }
+    }
+}
+
+priv enum PromptThunk { Root, Dispatch }
+
+/// Erase the two closure ABIs only at their prompt boundary. The operation
+/// does not know the handler result type, and a resume has no body type.
+/// A returned event borrows this stack cell until dispatch completes.
+priv fn cont_prompt_thunk(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
+    reg: u32, abi: FnAbi, ret: u32, kind: PromptThunk,
+) fails { BodyGap } {
+    let (name, slot, code_slot, env_slot) = match kind {
+        .Root => ("root", std.rt.CONT_PROMPT_REENTER, std.rt.CONT_PROMPT_ROOT_CODE, std.rt.CONT_PROMPT_ROOT_ENV)
+        .Dispatch => ("dispatch", std.rt.CONT_PROMPT_DISPATCH, std.rt.CONT_PROMPT_CODE, std.rt.CONT_PROMPT_ENV)
+    }
+    let sym = "@cont_${name}_${memo_cb_tag(m, memo, c.f.def)?}_$reg"
+    let sa = type_size_align(m, mut memo.abi, ret)
+    if sa.align > 16 || abi.caller_site { fail BodyGap { reason: "unsupported prompt closure ABI" } }
+    let size = std.num.max(sa.size, 16u64)
+    let h = plain_frame()
+    h.ptr_width = fe.ptr_width
+    h.target = fe.target
+    h.rt_mode = fe.rt_mode
+    let body = "define private fastcc void $sym(ptr %p, ptr %out) {\nentry:\n"
+    inst_push(mut body, h, "  %returned = alloca [$size x i8], align 16")
+    let cell = if kind is .Root { "%returned" } else {
+        inst_push(mut body, h, "  %ignore = icmp eq ptr %out, null")
+        inst_push(mut body, h, "  %result = select i1 %ignore, ptr %returned, ptr %out")
+        "%result"
+    }
+    let code = cont_read_ptr(mut body, mut h, "%p", code_slot)
+    let env = cont_read_ptr(mut body, mut h, "%p", env_slot)
+    let token = cont_as_word(mut body, mut h, "%p")
+    let args = ""
+    let dest: ContResultDest = if abi.ret is .Sret { ty, size: bytes, align } {
+        args.push(render_sret_sized(mem_ty(m, mut memo, ty), bytes, align, .Blood, cell))
+        args.push(", ")
+        .Discard
+    } else { .StoreCell { cell: ContCell { ptr: cell, align: 16 } } }
+    if kind is .Dispatch {
+        if abi.params.len() != 1 || !(abi.params[0] is .Scalar { value } && llvm_value_ty(value) == "i64") {
+            fail BodyGap { reason: "handler closure must take one u64 event" }
+        }
+        args.push("i64 $token, ")
+    } else if !abi.params.is_empty() {
+        fail BodyGap { reason: "handled body must be a nullary closure" }
+    }
+    args.push("ptr $env")
+    cont_emit_resume_call_instr(mut body, h, 0, abi, code, args, dest)?
+    if kind is .Root {
+        inst_push(mut body, h, "  call void @${RT_HOOK_CONT_PROMPT_POP}(i64 $token)")
+        let hdr = cont_read_word(mut body, mut h, "%p", std.rt.CONT_PROMPT_CAPTURED)
+        let packet = cont_read_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_ARGS)
+        inst_push(mut body, h, "  %completed = icmp eq i64 $hdr, 0")
+        inst_push(mut body, h, "  %event = select i1 %completed, ptr %returned, ptr $packet")
+        cont_write_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_ARGS, "%event")
+        let dispatch = cont_read_ptr(mut body, mut h, "%p", std.rt.CONT_PROMPT_DISPATCH)
+        inst_push(mut body, h, "  call fastcc void $dispatch(ptr %p, ptr %out)")
+    }
+    body.push("  ret void\n}\n")
+    cont_push_decl_once(mut fe, text_def_row(sym, move body, true))
+    cont_write_ptr(mut out, mut fe, "%prompt_$reg", slot, sym)
+}
+
+priv fn cont_effect_cell(mut fe: FnEmitter, m: BirModule, mut memo: EmitMemo, ty: u32, name: str) -> u64 fails { BodyGap } {
+    let sa = type_size_align(m, mut memo.abi, ty)
+    if sa.align > 16 { fail BodyGap { reason: "over-aligned effect value" } }
+    c_push_entry_alloca(mut fe, name, "[${std.num.max(sa.size, 16u64)} x i8]", 16)
+    sa.size
+}
+
+priv fn cont_effect_arg(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, arg: BirCallArg, dst: str,
+) fails { BodyGap } {
+    match arg {
+        .ByValue { reg, .. } => init_value(mut out, mut fe, c, m, mut memo, reg, dst, .Move)?
+        .ByPlace { place, convention } => {
+            let (ptr, ty) = place_ptr(mut out, mut fe, c, m, mut memo, place)?
+            let sa = type_size_align(m, mut memo.abi, ty)
+            if sa.size != 0 { push_memcpy(mut out, fe, dst, sa.align, ptr, sa.align, sa.size) }
+            if !(convention is .Move) { glue_retain(mut out, mut fe, c, m, mut memo, ty, dst)? }
+        }
+    }
+}
+
+priv fn cont_handle_word(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, arg: BirCallArg,
+) -> str fails { BodyGap } {
+    let ptr = match arg {
+        .ByValue { reg, .. } => {
+            if !uses_reg_cell(m, mut memo.abi, body_reg_ty(c, reg)) { return reg_ssa(fe, reg) }
+            "%areg_$reg"
+        }
+        .ByPlace { place, .. } => {
+            let (p, _) = place_ptr(mut out, mut fe, c, m, mut memo, place)?
+            p
+        }
+    }
+    cont_read_word(mut out, mut fe, ptr, 0)
+}
+
+priv fn cont_push_prompt(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, effect: DefHash, handler: u32, flags: u32,
+) fails { BodyGap } {
+    if fe.pending_prompt is .Some { fail BodyGap { reason: "prompt has no body call" } }
+    let prompt = "%prompt_$dst"
+    cont_prompt_alloc(mut fe, prompt)
+    push_ir_store(mut out, fe, "[${std.rt.CONT_PROMPT_BYTES} x i8]", "zeroinitializer", prompt, 16)
+    let id = cont_prompt_id(mut out, mut fe, prompt)
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_EFFECT, "${effect.a}")
+    let digest = [effect.b, effect.c, effect.d]
+    for i in 0..digest.len() {
+        cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_DIGEST + i * 8, "${digest[i]}")
+    }
+    let fp = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_FLAGS)
+    push_ir_store(mut out, fe, "i32", "$flags", fp, 4)
+    let n = fresh_tmp(mut fe)
+    let width = ptr_bytes(fe.ptr_width)
+    let ep = cont_addr_ir(mut out, mut fe, "%areg_$handler", width)
+    push_ir_load(mut out, fe, "%handler_code_$n", "ptr", "%areg_$handler", width)
+    push_ir_load(mut out, fe, "%handler_env_$n", "ptr", ep, width)
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CODE, "%handler_code_$n")
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ENV, "%handler_env_$n")
+    match m.types[body_reg_ty(c, handler).to_u64()] {
+        .Fn { params, ret } | .Closure { params, ret } => {
+            let abi = for_fn_type(m, mut memo.abi, params, ret)
+            cont_prompt_thunk(mut out, mut fe, c, m, mut memo, dst, abi, ret, .Dispatch)?
+        }
+        _ => fail BodyGap { reason: "prompt handler is not callable" }
+    }
+    cont_link_prompt(mut out, mut fe, prompt)
+    push_select(mut out, fe, reg_ssa(fe, dst), "i64", id)
+    fe.pending_prompt = .Some(dst)
+}
+
+priv fn cont_pop_prompt(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, reg: u32, value: Option<u32>,
+) fails { BodyGap } {
+    let n = fresh_tmp(mut fe)
+    let tls = cont_tls(mut out, mut fe)
+    let token = cont_read_word(mut out, mut fe, tls, std.rt.TLS_PROMPT_HEAD)
+    inst_push(mut out, fe, "  %linked_$n = icmp ne i64 $token, 0")
+    cont_require(mut out, mut fe, "%linked_$n")
+    let prompt = cont_as_ptr(mut out, mut fe, token)
+    let id = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ID)
+    inst_push(mut out, fe, "  %innermost_$n = icmp eq i64 $id, ${reg_ssa(fe, reg)}")
+    cont_require(mut out, mut fe, "%innermost_$n")
+    inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PROMPT_POP}(i64 $token)")
+    if value is .Some(v) {
+        let hdr = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED)
+        inst_push(mut out, fe, "  %returned_$n = icmp eq i64 $hdr, 0")
+        push_ir_cond_br(mut out, fe, "%returned_$n", "effect_return_$n", "effect_event_$n")
+        push_ir_label(mut out, "effect_return_$n")
+        let cell = "%return_value_$n"
+        let _ = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, v), cell)?
+        init_value(mut out, mut fe, c, m, mut memo, v, cell, .Move)?
+        cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS, cell)
+        push_ir_br(mut out, fe, "effect_event_$n")
+        push_ir_label(mut out, "effect_event_$n")
+        push_select(mut out, fe, reg_ssa(fe, dst), "i64", token)
+    } else { push_select(mut out, fe, reg_ssa(fe, dst), "i64", "0") }
+}
+
+priv fn cont_perform(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
+    dst: u32, effect: DefHash, op: u32, args: Vec<BirCallArg>,
+) fails { BodyGap } {
+    let .Some(ac) = std.mem.replace(mut fe.cont_call, Option<ContActiveCall>.None) else {
+        fail BodyGap { reason: "perform lacks a verified split site" }
+    }
+    let sid = ac.state_id
+    let labels = cont_site_labels(sid)
+    let p = cont_find_prompt(mut out, mut fe, effect)
+    let prompt = "%effect_prompt_$sid"
+    inst_push(mut out, fe, "  $prompt = getelementptr i8, ptr $p, i64 0")
+    let op_ptr = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_OP)
+    push_ir_store(mut out, fe, "i32", "$op", op_ptr, 4)
+    let .Some((offsets, size)) = effect_packet_layout(m, mut memo.abi, c.f, args) else {
+        fail BodyGap { reason: "invalid effect argument packet" }
+    }
+    let packet = "%effect_args_$sid"
+    if size != 0 {
+        c_push_entry_alloca(mut fe, packet, "[$size x i8]", 16)
+        for i in 0..args.len() {
+            cont_write_word(mut out, mut fe, packet, i * 8, "${offsets[i]}")
+            let dest = cont_addr_ir(mut out, mut fe, packet, offsets[i])
+            cont_effect_arg(mut out, mut fe, c, m, mut memo, args[i], dest)?
+        }
+    }
+    let cell = "%effect_ret_$sid"
+    let bytes = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, dst), cell)?
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_RESUME_SIZE, "$bytes")
+    let tls = cont_tls(mut out, mut fe)
+    let flags = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_FLAGS)
+    push_ir_load(mut out, fe, "%flags_$sid", "i32", flags, 4)
+    inst_push(mut out, fe, "  %tail_bit_$sid = and i32 %flags_$sid, ${std.rt.PROMPT_TAIL_RESUMPTIVE}")
+    inst_push(mut out, fe, "  %tail_$sid = icmp ne i32 %tail_bit_$sid, 0")
+    push_ir_cond_br(mut out, fe, "%tail_$sid", "effect_tail_$sid", "effect_capture_$sid")
+
+    // A low-bit-tagged, stack-borrowed handle can never be a ContHdr.
+    // Clauses run outside their own handler, including on the direct path.
+    push_ir_label(mut out, "effect_tail_$sid")
+    let saved_head = cont_read_word(mut out, mut fe, tls, std.rt.TLS_PROMPT_HEAD)
+    push_ir_load(mut out, fe, "%parent_$sid", "ptr", prompt, ptr_bytes(fe.ptr_width))
+    cont_write_ptr(mut out, mut fe, tls, std.rt.TLS_PROMPT_HEAD, "%parent_$sid")
+    let token = cont_as_word(mut out, mut fe, prompt)
+    inst_push(mut out, fe, "  %direct_$sid = or i64 $token, 1")
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED, "%direct_$sid")
+    if size != 0 { cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS, packet) }
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_RESUME, cell)
+    let dispatch = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_DISPATCH)
+    inst_push(mut out, fe, "  call fastcc void $dispatch(ptr $prompt, ptr null)")
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED, "0")
+    cont_write_word(mut out, mut fe, tls, std.rt.TLS_PROMPT_HEAD, saved_head)
+    push_ir_br(mut out, fe, labels.ok)
+
+    push_ir_label(mut out, "effect_capture_$sid")
+    let id = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ID)
+    let scratch = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_SCRATCH)
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS, "0")
+    cont_write_word(mut out, mut fe, tls, std.rt.TLS_CAPTURE_TARGET_PROMPT, id)
+    cont_write_word(mut out, mut fe, tls, CONT_TLS_END_OFF, scratch)
+    cont_write_word(mut out, mut fe, tls, CONT_TLS_STATE_OFF, CONT_STATE_PARKING_IR)
+    push_ir_br(mut out, fe, labels.save)
+    push_ir_label(mut out, labels.ok)
+    push_load(mut out, fe, c, m, mut memo, dst, cell)?
+}
+
+priv fn cont_event(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
+    dst: u32, event: u32, part: BirEventPart,
+) fails { BodyGap } {
+    let prompt = cont_as_ptr(mut out, mut fe, reg_ssa(fe, event))
+    let n = fresh_tmp(mut fe)
+    match part {
+        .Tag => {
+            let hdr = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED)
+            let op = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_OP)
+            push_ir_load(mut out, fe, "%op_$n", "i32", op, 4)
+            inst_push(mut out, fe, "  %tag_$n = add i32 %op_$n, 1")
+            inst_push(mut out, fe, "  %normal_$n = icmp eq i64 $hdr, 0")
+            inst_push(mut out, fe, "  %kind_$n = select i1 %normal_$n, i32 0, i32 %tag_$n")
+            let ty = mem_ty(m, mut memo, body_reg_ty(c, dst))
+            let result = reg_ssa(fe, dst)
+            if ty == "i32" { push_select(mut out, fe, result, ty, "%kind_$n") }
+            else if ty == "i64" { inst_push(mut out, fe, "  $result = zext i32 %kind_$n to i64") }
+            else { fail BodyGap { reason: "event tag requires a 32- or 64-bit destination" } }
+        }
+        .Cont => {
+            let addr = cont_addr_ir(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED)
+            push_load(mut out, fe, c, m, mut memo, dst, addr)?
+        }
+        .Value => {
+            let cell = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS)
+            push_load(mut out, fe, c, m, mut memo, dst, cell)?
+        }
+        .Arg { index, .. } => {
+            let packet = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS)
+            let off = cont_read_word(mut out, mut fe, packet, index.to_u64() * 8)
+            inst_push(mut out, fe, "  %arg_$n = getelementptr i8, ptr $packet, i64 $off")
+            push_load(mut out, fe, c, m, mut memo, dst, "%arg_$n")?
+        }
+    }
+}
+
+priv fn cont_resume(
+    mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
+    dst: u32, k: BirCallArg, value: BirCallArg,
+) fails { BodyGap } {
+    let handle = cont_handle_word(mut out, mut fe, c, m, mut memo, k)?
+    let n = fresh_tmp(mut fe)
+    let ty = match value {
+        .ByValue { reg, .. } => body_reg_ty(c, reg)
+        .ByPlace { place, .. } => place_ty(c.f, place)
+    }
+    let arg = "%resume_arg_$n"
+    let result = "%resume_result_$n"
+    let size = cont_effect_cell(mut fe, m, mut memo, ty, arg)?
+    let bytes = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, dst), result)?
+    cont_effect_arg(mut out, mut fe, c, m, mut memo, value, arg)?
+    inst_push(mut out, fe, "  %is_direct_$n = trunc i64 $handle to i1")
+    push_ir_cond_br(mut out, fe, "%is_direct_$n", "direct_resume_$n", "deep_resume_$n")
+    push_ir_label(mut out, "direct_resume_$n")
+    inst_push(mut out, fe, "  %untag_$n = and i64 $handle, -2")
+    let direct = cont_as_ptr(mut out, mut fe, "%untag_$n")
+    let dest = cont_read_ptr(mut out, mut fe, direct, std.rt.CONT_PROMPT_RESUME)
+    if size != 0 { push_memcpy(mut out, fe, dest, 16, arg, 16, size) }
+    if bytes != 0 { push_ir_store(mut out, fe, "[$bytes x i8]", "zeroinitializer", result, 16) }
+    push_ir_br(mut out, fe, "resume_done_$n")
+
+    push_ir_label(mut out, "deep_resume_$n")
+    let hdr = cont_as_ptr(mut out, mut fe, handle)
+    let prompt = "%resumed_prompt_$n"
+    cont_prompt_alloc(mut fe, prompt)
+    let saved = cont_addr_ir(mut out, mut fe, hdr, std.rt.CONT_PROMPT_SAVED)
+    push_memcpy(mut out, fe, prompt, 16, saved, 8, std.rt.CONT_PROMPT_BYTES)
+    let _ = cont_prompt_id(mut out, mut fe, prompt)
+    cont_link_prompt(mut out, mut fe, prompt)
+    cont_write_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED, handle)
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_RESUME, arg)
+    let off = cont_read_word(mut out, mut fe, hdr, std.rt.CONT_PAYLOAD_OFF)
+    inst_push(mut out, fe, "  %payload_$n = add i64 $handle, $off")
+    let tls = cont_tls(mut out, mut fe)
+    cont_write_word(mut out, mut fe, tls, CONT_TLS_END_OFF, "%payload_$n")
+    cont_write_word(mut out, mut fe, tls, CONT_TLS_STATE_OFF, CONT_STATE_RESUMING_IR)
+    let root = cont_read_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_REENTER)
+    inst_push(mut out, fe, "  call fastcc void $root(ptr $prompt, ptr $result)")
+    push_ir_br(mut out, fe, "resume_done_$n")
+    push_ir_label(mut out, "resume_done_$n")
+    push_load(mut out, fe, c, m, mut memo, dst, result)?
+}
+
+priv fn cont_effect_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, op: BirOp) fails { BodyGap } {
+    cont_prompt_decls(mut fe, c)
+    match op {
+        .PromptPush { dst, effect, handler, multi, tail } => {
+            if multi { fail BodyGap { reason: "multi-shot prompt needs continuation cloning" } }
+            let flags = if tail { std.rt.PROMPT_TAIL_RESUMPTIVE } else { 0u32 }
+            cont_push_prompt(mut out, mut fe, c, m, mut memo, dst, effect, handler, flags)?
+        }
+        .PromptPop { dst, prompt, value } => cont_pop_prompt(mut out, mut fe, c, m, mut memo, dst, prompt, value)?
+        .EffectPerform { dst, effect, op: index, args } => cont_perform(mut out, mut fe, c, m, mut memo, dst, effect, index, args)?
+        .HandlerEvent { dst, event, part } => cont_event(mut out, mut fe, c, m, mut memo, dst, event, part)?
+        .ContResume { dst, k, value, multi, by_move } => {
+            if multi || !by_move { fail BodyGap { reason: "multi-shot resume needs continuation cloning" } }
+            cont_resume(mut out, mut fe, c, m, mut memo, dst, k, value)?
+        }
+        .ContAbort { dst, k } => {
+            let handle = cont_handle_word(mut out, mut fe, c, m, mut memo, k)?
+            inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_DROP_CHAIN}(i64 $handle)")
+            push_select(mut out, fe, reg_ssa(fe, dst), "i8", "0")
+        }
+        _ => fail BodyGap { reason: "expected a control-effect instruction" }
+    }
 }

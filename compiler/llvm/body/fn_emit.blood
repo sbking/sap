@@ -203,6 +203,8 @@ pub struct FnEmitter {
     /// Slots whose occupancy varies across a suspension edge, indexed by BIR slot.
     priv cont_occupancy: Vec<bool> = []
     priv cont_split: bool = false
+    priv cont_symbol: str = ""
+    priv pending_prompt: Option<u32> = .None
     pub cont_call: Option<ContActiveCall> = Option<ContActiveCall>.None
     priv clmul_override: ClmulOverride = .Auto
     priv clmul_twin_callees: Vec<u32> = []

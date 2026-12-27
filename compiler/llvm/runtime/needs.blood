@@ -312,7 +312,11 @@ priv fn op_places_need_bounds(op: BirOp) -> bool {
         BirOp.AtomicLoad { target, .. } | BirOp.AtomicStore { target, .. } | BirOp.AtomicRmw { target, .. } | BirOp.AtomicCmpXchg { target, .. } =>
             atom_target_needs_bounds(target)
         BirOp.BufLen { source, .. } | BirOp.BufGet { source, .. } => buf_read_needs_bounds(source)
-        BirOp.Call { args, .. } | BirOp.MakeStackFn { captures: args, .. } | BirOp.CallFn { args, .. } | BirOp.CCall { args, .. } =>
+        .ContAbort { k, .. } => k is .ByPlace { place, .. } && projs_need_bounds(place.projections)
+        .ContResume { k, value, .. } =>
+            (k is .ByPlace { place: kp, .. } && projs_need_bounds(kp.projections)) ||
+            (value is .ByPlace { place: vp, .. } && projs_need_bounds(vp.projections))
+        .EffectPerform { args, .. } | BirOp.Call { args, .. } | BirOp.MakeStackFn { captures: args, .. } | BirOp.CallFn { args, .. } | BirOp.CCall { args, .. } =>
             args_need_bounds(args)
         BirOp.Const { .. } | BirOp.LoadConstDef { .. } | BirOp.QuoteDef { .. } | BirOp.Copy { .. } | BirOp.Unary { .. } | BirOp.Binary { .. }
         | BirOp.Cast { .. } | BirOp.MathUnary { .. } | BirOp.CarryArith { .. } | BirOp.BlackBox { .. } | BirOp.LaneBinary { .. } | BirOp.LaneSplat { .. } | BirOp.LaneGet { .. }
@@ -327,7 +331,7 @@ priv fn op_places_need_bounds(op: BirOp) -> bool {
         | BirOp.RtFree { .. } | BirOp.RtAtomicLoadU64 { .. } | BirOp.RtAtomicStoreU64 { .. } | BirOp.RtAtomicAddI64 { .. } | BirOp.RtStateGet { .. } | BirOp.RtStateSet { .. }
         | BirOp.RtTrap { .. } | BirOp.RtStrParts { .. } | BirOp.RtStrFromParts { .. } | BirOp.AtomicFence { .. } | BirOp.CellLoad { .. } | BirOp.CellStore { .. }
         | .VolatileLoad | .VolatileStore | BirOp.Park { .. } | BirOp.BufIntoStr { .. } | BirOp.RtJobParts { .. } | BirOp.RtBufFromParts { .. } | BirOp.TypeSize { .. } | BirOp.RtCellAddr { .. }
-        | .PromptPush { .. } | .PromptPop { .. } | .EffectPerform { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. }
+        | .PromptPush | .PromptPop | .HandlerEvent
         | BirOp.CurrentTid { .. } | BirOp.TargetOs { .. } | BirOp.RtSlicePtr { .. } | BirOp.Crc32Ieee { .. } | BirOp.RtFreeGuarded { .. } | BirOp.CpuHas { .. } => false
     }
 }

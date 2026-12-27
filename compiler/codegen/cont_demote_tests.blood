@@ -229,3 +229,27 @@ test "cont_demote: real loop backedge, fieldless enum, duplicate operands, unrea
     let rb = cont_demote_regs(m, mut memo, f_bad, [SuspendCallSite { fn_def: d_bad, block_id: 0u32, inst_idx: 0u32 }], FrameLayoutConfig {})
     assert rb.has_errors && rb.issues[0u64].kind == FrameIssueKind.CallBoundaryBorrow
 }
+
+test "cont_demote: inserted stores and argument reloads keep the checked abort block attached to perform" {
+    let m = empty_module()
+    m.types = [ty_scalar(.U64)]
+    m.refs = [tcallee(200)]
+    let f = fl_t_fn(0, 0, [0, 0, 0], [], [], [
+        fl_t_ret(0, [fl_t_c64(0, 42), fl_t_inst(.EffectPerform { dst: 1, effect: as_def(7, 0, 0, 1), op: 0,
+            args: [.ByValue { reg: 0, convention: .Move }] }),
+            fl_t_inst(.Binary { dst: 2, lhs: 1, rhs: 0, operand_ty: 0, op: .IntAddWrap })], 2),
+        BirBlock { id: 9, label: "abort", insts: [], term: .Interrupt { origin: .None }, loop_origin: .None },
+    ], .Some(fl_t_plain_own(3, 0, [3, 0])))
+    f.abort_sites = [BirAbortSite { block: 0, inst: 1, abort_block: 9 }]
+    m.functions = [BirFunctionEntry { def: 0, function: f.clone() }]
+    let memo = abi_memo(m)
+    let dem = cont_demote_regs(m, mut memo, f, [SuspendCallSite { fn_def: 0, block_id: 0, inst_idx: 1 }], FrameLayoutConfig {})
+    assert !dem.has_errors
+    assert dem.function.abort_sites[0].inst == 3
+    assert dem.function.abort_sites[0].inst == dem.sites[0].inst_idx
+    m.functions[0].function = dem.function
+    let analysis = suspend_analysis_run(m, SuspendConfig {})
+    let layouts = frame_layouts_for_module(m, mut memo, analysis, FrameLayoutConfig {})
+    assert !layouts.has_errors && layouts.layouts[0].sites[0].kind is .Perform
+    assert layouts.layouts[0].sites[0].abort_block == .Some(9)
+}

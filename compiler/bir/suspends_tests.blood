@@ -547,3 +547,48 @@ test "suspends: arena depth cap overflow, def summaries, duplicate def first-win
     assert suspend_analysis_get(a_wired, c_wired_direct) == Option.Some(true)
     assert suspend_analysis_get(a_wired, c_wired_chain) == Option.Some(true)
 }
+
+test "suspends: a prompt discharges only its own effect inside a recursive component" {
+    let a = as_def(1, 2, 3, 4)
+    let b = as_def(1, 2, 3, 5)
+    let m = empty_module()
+    m.functions = [
+        sfn(0, [
+            BirBlock { id: 0, label: "entry", insts: [si(.PromptPush { dst: 1, handler: 0, effect: a, multi: false, tail: false })],
+                term: .Jump { target: 4 }, loop_origin: .None },
+            sret(4, [si(.Call { dst: 0, callee: 1, args: [] }), si(.PromptPop { dst: 0, prompt: 1, value: .Some(0) })]),
+        ]),
+        sfn(1, [sret(0, [si(.Call { dst: 0, callee: 0, args: [] }), si(.EffectPerform { dst: 1, effect: a, op: 0, args: [] })])]),
+        sfn(2, [sret(0, [si(.Call { dst: 0, callee: 0, args: [] })])]),
+    ]
+    let first = suspend_analysis_run(m, SuspendConfig {})
+    assert !first.may_suspend[0] && !first.may_suspend[2]
+    assert first.site_start[1] == 1 && first.suspend_sites[0].delimited
+    assert first.suspend_sites[0].site.block_id == 4 && first.suspend_sites[0].control
+    assert !first.may_suspend_park[1] && first.escaping_effects[1] == [a]
+    assert first.reasons[1] is .EffectPerform { effect } && effect == a
+    m.functions[1].function.blocks[0].insts.push(si(.EffectPerform { dst: 0, effect: b, op: 1, args: [] }))
+    let second = suspend_analysis_run(m, SuspendConfig {})
+    assert second.may_suspend == [true, true, true]
+    assert second.may_suspend_park == [false, false, false]
+    assert second.escaping_effects[0] == [b] && second.escaping_effects[2] == [b]
+    assert second.suspend_sites[0].site.block_id == 4 && second.suspend_sites[0].control && !second.suspend_sites[0].delimited
+}
+
+test "suspends: cross-unit abort rows and outlined calls carry control independently of parking" {
+    let effect = as_def(1, 0, 0, 0)
+    let m = empty_module()
+    m.functions = [
+        sfn(0, [sret(0, [si(.MakeFn { dst: 1, code: 1, captures: [] }), si(.CallFn { dst: 0, callee: 1, args: [] })])]),
+        sfn(1, [sret(0, [si(.EffectPerform { dst: 0, effect, op: 0, args: [] }), spark_wait()])]),
+        sfn(2, [sret(0, [si(.Call { dst: 0, callee: 9, args: [] })])]),
+    ]
+    m.functions[2].function.abort_sites = [BirAbortSite { block: 0, inst: 0, abort_block: 1 }]
+    let cfg = SuspendConfig { unknown_extern_suspends: false }
+    cfg.sync_only_defs.insert(1)
+    let analysis = suspend_analysis_run(m, cfg)
+    assert analysis.escaping_effects[0] == [effect] && analysis.may_suspend_park[0]
+    assert analysis.may_suspend[2] && !analysis.may_suspend_park[2]
+    assert analysis.suspend_sites[analysis.site_start[2]].reason is .AbortEdge
+    assert analysis.violations.len() == 2
+}

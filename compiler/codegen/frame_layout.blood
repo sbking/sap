@@ -75,6 +75,7 @@ pub enum FrameSiteKind {
     DirectCall,
     IndirectCall,
     DirectPark,
+    Perform,
 }
 
 /// Item stored in one [[FrameField]] of a saved callee frame.
@@ -149,6 +150,13 @@ pub struct SiteFrameLayout {
     pub kind: FrameSiteKind,
     /// Checked unwind entry, absent for scheduler calls.
     pub abort_block: Option<u32> = .None,
+    /// Stack prompts on the suspended path, outermost first. Only their fixed
+    /// metadata moves. Each re-entry has its own fresh inline scratch.
+    pub prompts: Vec<u32> = [],
+    pub prompt_offset: u64 = 0,
+    /// The packet lives inside the leaf frame until its event is consumed.
+    pub packet_offset: u64 = 0,
+    pub packet_size: u64 = 0,
     /// Total frame size including the descriptor header, rounded up to a multiple of `align`.
     pub size: u64,
     /// Frame alignment (power of two at least the target pointer alignment).
@@ -425,11 +433,31 @@ priv fn fl_type_is_borrowed_carrier(m: BirModule, ty: u32) -> bool {
     }
 }
 
+/// An index table lets a separately compiled handler read one argument
+/// without knowing the layouts of the arguments preceding it.
+priv fn effect_packet_layout(m: BirModule, mut memo: AbiMemo, f: BirFunction, args: Vec<BirCallArg>) -> Option<(Vec<u64>, u64)> {
+    let offsets: Vec<u64> = []
+    let size = args.len() * 8
+    for arg in args {
+        let ty = match arg {
+            .ByPlace { place, .. } => place_ty(f, place)
+            .ByValue { reg, .. } => f.reg_types[reg.to_u64()]
+        }
+        let .Some(layout) = type_layout(m, mut memo, ty) else { return .None }
+        if layout.align > CONT_SCRATCH_ALIGN_MAX { return .None }
+        size = align_up(size, layout.align) ?? return .None
+        offsets.push(size)
+        size = checked_add(size, layout.size) ?? return .None
+    }
+    .Some((offsets, size))
+}
+
 priv fn fl_site_kind_opt(op: BirOp) -> Option<FrameSiteKind> {
     match op {
         BirOp.Call { .. } => Option.Some(FrameSiteKind.DirectCall),
         BirOp.CallFn { .. } => Option.Some(FrameSiteKind.IndirectCall),
         BirOp.Park { op: ParkOp.Wait, .. } => Option.Some(FrameSiteKind.DirectPark),
+        .EffectPerform => .Some(.Perform),
         _ => Option.None,
     }
 }
@@ -560,7 +588,7 @@ priv fn fl_reg_transferred_by_call(op: BirOp, single_use_dead: Vec<u32>, r: u32)
             if callee == r { return false }
             fl_args_transfer_reg(args, r)
         },
-        BirOp.Call { args, .. } | BirOp.CCall { args, .. } => fl_args_transfer_reg(args, r),
+        BirOp.Call { args, .. } | BirOp.CCall { args, .. } | .EffectPerform { args, .. } => fl_args_transfer_reg(args, r),
         _ => false,
     }
 }
@@ -603,6 +631,7 @@ priv fn fl_op_count_linear_reg_consumes(op: BirOp, r: u32) -> u64 {
         BirOp.Call { args, .. }
         | BirOp.CallFn { args, .. }
         | BirOp.CCall { args, .. }
+        | .EffectPerform { args, .. }
         | BirOp.MakeStackFn { captures: args, .. } => {
             let c: u64 = 0u64
             for a in args {
@@ -610,6 +639,9 @@ priv fn fl_op_count_linear_reg_consumes(op: BirOp, r: u32) -> u64 {
             }
             c
         },
+        .ContResume { k, .. } | .ContAbort { k, .. } => {
+            if k is .ByValue { reg, convention: .Move } && reg == r { 1 } else { 0 }
+        }
         _ => 0u64,
     }
 }
@@ -1334,6 +1366,15 @@ priv fn fl_layout_run_with(
         succ_start.push(succ_buf.len())
         raw_succs.clear()
         term_push_succs(blk.term, mut raw_succs)
+        for row in f.abort_sites {
+            if row.block == blk.id {
+                if row.inst.to_u64() >= blk.insts.len() {
+                    issues.push(FrameIssue { kind: .InvalidSite, site: dummy_site, item: .None, detail: row.inst.to_u64() })
+                    return fl_empty_layout(f.def, pbytes, has_counted, cfg, move issues)
+                }
+                raw_succs.push(row.abort_block)
+            }
+        }
         for tid in raw_succs {
             let Option.Some(ti) = id_to_idx.lookup(tid) else {
                 issues.push(FrameIssue { kind: FrameIssueKind.MalformedFunction, site: dummy_site, item: FrameItemKind.None, detail: tid.to_u64() })
@@ -2086,6 +2127,7 @@ priv fn fl_layout_run_with(
     let formal_bad: Vec<bool> = Vec.new()
     let tbuf: Vec<u32> = Vec.new()
 
+    let scopes = prompt_scopes(f)
     for k in 0u64..n_sites {
         let vs = valid_sites[k]
         let sc = vs.site
@@ -2402,6 +2444,26 @@ priv fn fl_layout_run_with(
 
         let f_start: u64 = fields_out.len()
         let (p_err, sz, al) = fl_pack_fields(mut local_items, pbytes)
+        let stack = scopes.lookup(sc) ?? []
+        let prompts = [p.reg for p in stack]
+        let prompt_offset = 0u64
+        let packet_offset = 0u64
+        let packet_size = 0u64
+        if op is .EffectPerform { args, .. } && !args.is_empty() {
+            let .Some((_, bytes)) = effect_packet_layout(m, mut memo, f, args) else {
+                issues.push(FrameIssue { kind: .InvalidAlignment, site: sc, item: .None, detail: 0 })
+                continue
+            }
+            al = CONT_SCRATCH_ALIGN_MAX
+            packet_offset = align_up(sz, al) ?? std.u32.MAX.to_u64()
+            packet_size = bytes
+            sz = align_up(checked_add(packet_offset, bytes) ?? std.u32.MAX.to_u64(), al) ?? std.u32.MAX.to_u64()
+        }
+        if !prompts.is_empty() {
+            if al < 8 { al = 8 }
+            prompt_offset = align_up(sz, al) ?? std.u32.MAX.to_u64()
+            sz = prompt_offset + prompts.len() * std.rt.CONT_PROMPT_BYTES
+        }
         if p_err == 0u8 {
             let df_off: u64 = 0u64
             for fi in 0u64..local_items.len() {
@@ -2424,6 +2486,9 @@ priv fn fl_layout_run_with(
                 site: sc,
                 state_id: (k + 1u64).to_u16(),
                 kind: vs.kind,
+                abort_block: suspend_abort_site(f, sc),
+                prompts, prompt_offset,
+                packet_offset, packet_size,
                 size: sz,
                 align: al,
                 payload_bytes: sz - cont_header_bytes(pbytes),
@@ -2474,38 +2539,8 @@ priv fn fl_layout_run_with(
     }
 }
 
-/// Runs [[frame_layout_run]] for every `may_suspend` function in `m` using `analysis.site_start`,
-/// returning explicit validation issues on malformed `analysis` tables or duplicate `def` IDs
-/// (matching [[suspend_analysis_run]]'s first-wins policy).
-priv fn frame_layouts_for_module(
-    m: BirModule,
-    mut memo: AbiMemo,
-    analysis: SuspendAnalysis,
-    cfg: FrameLayoutConfig,
-) -> ModuleFrameLayouts {
-    let n: u64 = m.functions.len()
-    let issues: Vec<FrameIssue> = Vec.new()
-    let dummy = SuspendCallSite { fn_def: 0u32, block_id: 0u32, inst_idx: 0u32 }
-    if analysis.may_suspend.len() != n || analysis.site_start.len() != n + 1u64 {
-        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 1u64 })
-        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
-    }
-    if analysis.site_start[0u64] != 0u64 {
-        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 2u64 })
-        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
-    }
-    for i in 0u64..n {
-        let lo: u64 = analysis.site_start[i]
-        let hi: u64 = analysis.site_start[i + 1u64]
-        if hi < lo || hi > analysis.suspend_sites.len() || (!analysis.may_suspend[i] && hi != lo) {
-            issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: i })
-            return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
-        }
-    }
-    if analysis.site_start[n] != analysis.suspend_sites.len() {
-        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 3u64 })
-        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
-    }
+priv fn fl_clean_returns(m: BirModule, memo: AbiMemo) -> Set<u32> {
+    let n = m.functions.len()
     // Compute optimistic-to-fixed-point intra-module clean return provenance summaries: a non-stub
     // function is clean iff it has a non-borrow return type, no direct raw-addr/TLS/raw-mem sources,
     // no indirect CallFn calls, and calls only clean callees (seeded with cfg.clean_return_defs).
@@ -2559,7 +2594,59 @@ priv fn frame_layouts_for_module(
     }
     let clean_defs: Set<u32> = Set.new()
     for i in 0u64..n { if is_clean[i] { clean_defs.insert(m.functions[i].def) } }
+    clean_defs
+}
 
+/// Runs [[frame_layout_run]] for every `may_suspend` function in `m` using `analysis.site_start`,
+/// returning explicit validation issues on malformed `analysis` tables or duplicate `def` IDs
+/// (matching [[suspend_analysis_run]]'s first-wins policy).
+priv fn frame_layouts_for_module(
+    m: BirModule,
+    mut memo: AbiMemo,
+    analysis: SuspendAnalysis,
+    cfg: FrameLayoutConfig,
+    demoted: Option<ContDemoteResult> = .None,
+) -> ModuleFrameLayouts {
+    let n: u64 = m.functions.len()
+    let issues: Vec<FrameIssue> = Vec.new()
+    let dummy = SuspendCallSite { fn_def: 0u32, block_id: 0u32, inst_idx: 0u32 }
+    if analysis.may_suspend.len() != n || analysis.site_start.len() != n + 1u64 {
+        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 1u64 })
+        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+    }
+    if analysis.site_start[0u64] != 0u64 {
+        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 2u64 })
+        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+    }
+    for i in 0u64..n {
+        let lo: u64 = analysis.site_start[i]
+        let hi: u64 = analysis.site_start[i + 1u64]
+        if hi < lo || hi > analysis.suspend_sites.len() {
+            issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: i })
+            return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+        }
+        if !analysis.may_suspend[i] {
+            for k in lo..hi {
+                if !analysis.suspend_sites[k].delimited {
+                    issues.push(FrameIssue { kind: .MalformedAnalysis, site: dummy, item: .None, detail: i })
+                    return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+                }
+            }
+        }
+    }
+    if analysis.site_start[n] != analysis.suspend_sites.len() {
+        issues.push(FrameIssue { kind: FrameIssueKind.MalformedAnalysis, site: dummy, item: FrameItemKind.None, detail: 3u64 })
+        return ModuleFrameLayouts { layouts: [], issues: move issues, has_errors: true }
+    }
+    // A unit owns just this rewritten body. Keep its callee table and the
+    // module's clean-return proofs from demotion in cfg.clean_return_defs.
+    if demoted is .Some(dem) {
+        let layout = frame_layout_run(m, mut memo, dem.function, dem.sites.view_of(), cfg)
+        let has_errors = layout.has_errors
+        return ModuleFrameLayouts { layouts: [layout], issues: [], has_errors }
+    }
+
+    let clean_defs = fl_clean_returns(m, memo)
     let seen_defs: Set<u32> = Set.new()
     let out: Vec<FnFrameLayout> = Vec.new()
     let any_err: bool = false
@@ -2577,8 +2664,17 @@ priv fn frame_layouts_for_module(
         let hi: u64 = analysis.site_start[i + 1u64]
         if lo == hi { continue }
         slice_sites.clear()
-        for k in lo..hi { slice_sites.push(analysis.suspend_sites[k].site) }
-        let lay = fl_layout_run_with(m, mut memo, m.functions[i].function, slice_sites.view_of(), cfg, clean_defs)
+        let control = false
+        for k in lo..hi {
+            let point = analysis.suspend_sites[k]
+            if point.delimited { continue }
+            slice_sites.push(point.site)
+            if point.control { control = true }
+        }
+        if slice_sites.is_empty() { continue }
+        let local = cfg.clone()
+        if control { local.allow_external_borrows = true }
+        let lay = fl_layout_run_with(m, mut memo, m.functions[i].function, slice_sites.view_of(), local, clean_defs)
         if lay.has_errors { any_err = true }
         out.push(move lay)
     }

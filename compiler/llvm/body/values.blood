@@ -1022,6 +1022,12 @@ pub fn push_call_fn(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, dst:
                 emit_ir1(mut e.out, fe, "  store ptr %fct_~n, ptr ~0, align ~p\n", n, ac.resume_slot_ptr)
             }
             let abi = for_fn_type(m, mut e.memo.abi, params, ret)
+            if std.mem.replace(mut fe.pending_prompt, Option<u32>.None) is .Some(reg) {
+                let prompt = "%prompt_$reg"
+                cont_write_ptr(mut e.out, mut fe, prompt, std.rt.CONT_PROMPT_ROOT_CODE, "%fct_$n")
+                cont_write_ptr(mut e.out, mut fe, prompt, std.rt.CONT_PROMPT_ROOT_ENV, "%fce_$n")
+                cont_prompt_thunk(mut e.out, mut fe, c, m, mut e.memo, reg, abi, ret, .Root)?
+            }
             let param_tys: Vec<u32> = [p.ty for p in params]
             let env = Option<ClosureArg>.Some(ClosureArg { reg: callee, ptr: ir_id("%fce_", n) })
             push_blood_call(mut e, mut fe, c, m, dst, ir_id("%fct_", n), abi, param_tys, args, env)?

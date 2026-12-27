@@ -76,6 +76,26 @@ pub struct ContFrameDesc {
 }
 
 pub const PROMPT_TAIL_RESUMPTIVE: u32 = 1
+/// Prompt fields are eight-byte lanes on both targets except the compact link,
+/// op and flags. The two-word closure pairs hold target addresses widened to u64.
+pub const CONT_PROMPT_BYTES: u64 = 144
+pub const CONT_PROMPT_SAVED: u64 = CONT_HDR_BYTES + WAIT_ROUND_BYTES
+pub const CONT_PROMPT_EFFECT: u64 = 8
+pub const CONT_PROMPT_ID: u64 = 16
+pub const CONT_PROMPT_OP: u64 = 24
+pub const CONT_PROMPT_FLAGS: u64 = 28
+pub const CONT_PROMPT_ARGS: u64 = 32
+pub const CONT_PROMPT_RESUME: u64 = 40
+pub const CONT_PROMPT_RESUME_SIZE: u64 = 48
+pub const CONT_PROMPT_DISPATCH: u64 = 56
+pub const CONT_PROMPT_ENV: u64 = 64
+pub const CONT_PROMPT_CAPTURED: u64 = 72
+pub const CONT_PROMPT_SCRATCH: u64 = 80
+pub const CONT_PROMPT_CODE: u64 = 88
+pub const CONT_PROMPT_ROOT_CODE: u64 = 96
+pub const CONT_PROMPT_ROOT_ENV: u64 = 104
+pub const CONT_PROMPT_REENTER: u64 = 112
+pub const CONT_PROMPT_DIGEST: u64 = 120
 
 /// Stack-pinned while linked. The handler owns its scratch and any detached capture.
 @repr(C)
@@ -86,13 +106,18 @@ pub struct EffectPrompt {
     pub prompt_id: u64,
     pub op_idx: u32,
     pub flags: u32,
-    pub args_ptr: std.ffi.MutPtr<u8>,
-    pub resume_ptr: std.ffi.MutPtr<u8>,
+    pub args_ptr: u64,
+    pub resume_ptr: u64,
     pub resume_size: u64,
-    pub fast_dispatch: std.ffi.CFn<fn(std.ffi.MutPtr<u8>, u32, std.ffi.MutPtr<u8>, std.ffi.MutPtr<u8>) -> ()>,
-    pub env_ptr: std.ffi.MutPtr<u8>,
-    pub captured: std.ffi.MutPtr<u8>,
-    pub scratch: std.ffi.MutPtr<ContScratch>,
+    pub fast_dispatch: u64,
+    pub env_ptr: u64,
+    pub captured: u64,
+    pub scratch: u64,
+    pub handler_code: u64,
+    pub root_code: u64,
+    pub root_env: u64,
+    pub reenter: u64,
+    pub effect_digest: [u64; 3],
 }
 
 /// C record pointers are compact on wasm32 even though TLS and scratch words are u64.
@@ -115,6 +140,7 @@ pub fn cont_prompt_push(prompt: u64) {
         return
     }
     cont_ptr_store(prompt, head)
+    rt_store_u64(prompt, CONT_PROMPT_CAPTURED, 0)
     tls_set(TLS_PROMPT_HEAD, prompt)
 }
 
@@ -127,6 +153,32 @@ pub fn cont_prompt_pop(prompt: u64) {
     }
     tls_set(TLS_PROMPT_HEAD, cont_ptr_load(prompt))
     cont_ptr_store(prompt, 0)
+    // On re-entry all saved cells have moved out of the old header by the
+    // time we return here. A second perform owns a separate, fresh scratch.
+    let prior = rt_load_u64(prompt, CONT_PROMPT_CAPTURED)
+    if prior != 0 {
+        wait_round_retire(cont_frame_round(prior))
+        cont_frame_free(prior)
+        rt_store_u64(prompt, CONT_PROMPT_CAPTURED, 0)
+    }
+    let target = tls_get(TLS_CAPTURE_TARGET_PROMPT)
+    if target != 0 && interrupt_state_get() == CONT_STATE_PARKING && rt_load_u64(prompt, CONT_PROMPT_ID) == target {
+        let scratch = cont_read_scratch(rt_load_u64(prompt, CONT_PROMPT_SCRATCH))
+        let hdr = cont_scratch_materialize(mut scratch, ContFrameInit {
+            root_code: rt_load_u64(prompt, CONT_PROMPT_ROOT_CODE),
+            root_env: rt_load_u64(prompt, CONT_PROMPT_ROOT_ENV),
+            arm_count: 0, prompt,
+        })
+        cont_scratch_drop(move scratch)
+        // Argument offsets are relative to the high end of the scratch. A grow
+        // or materialization may move that whole extent before the handler runs.
+        let end = cont_frame_payload_ptr(hdr) + cont_frame_payload_bytes(hdr)
+        rt_store_u64(prompt, CONT_PROMPT_ARGS, end - rt_load_u64(prompt, CONT_PROMPT_ARGS))
+        rt_store_u64(prompt, CONT_PROMPT_CAPTURED, hdr)
+        tls_set(TLS_CONT_END, 0)
+        tls_set(TLS_CAPTURE_TARGET_PROMPT, 0)
+        interrupt_state_set(CONT_STATE_RUNNING)
+    }
 }
 
 /// Returns the nearest installed handler for this effect, or zero if unhandled.
@@ -200,6 +252,8 @@ pub fn cont_drop_chain(hdr: u64) {
 /// Initial header metadata for [[cont_frame_alloc]] and [[cont_scratch_materialize]].
 @derive(Copy)
 pub struct ContFrameInit {
+    /// Optional effect metadata between the round and the aligned frame chain.
+    pub prompt: u64 = 0,
     pub root_code: u64 = 0u64,
     pub root_env: u64 = 0u64,
     pub mask_depth: u64 = 0u64,
@@ -207,6 +261,10 @@ pub struct ContFrameInit {
     pub home_worker: u16 = 0u16,
     pub arm_count: u16 = 1u16,
     pub gen: u64 = 1u64,
+}
+
+priv fn cont_init_offset(init: ContFrameInit) -> u64 {
+    cont_frame_payload_offset(init.arm_count.to_u32()) + (if init.prompt == 0 { 0u64 } else { CONT_PROMPT_BYTES })
 }
 
 @inline(always)
@@ -312,7 +370,7 @@ pub fn cont_block_free(hdr: u64, total_bytes: u64) {
 @overflow(wrap)
 pub fn cont_frame_init(hdr: u64, init: ContFrameInit, payload_bytes: u64, payload_off: u64) {
     let arms: u32 = init.arm_count.to_u32()
-    let expected_off: u64 = CONT_HDR_BYTES + WAIT_ROUND_BYTES + init.arm_count.to_u64() * WAIT_ARM_BYTES
+    let expected_off = cont_init_offset(init)
     let lead_pad: u64 = if payload_off >= expected_off { payload_off - expected_off } else { CONT_SCRATCH_MAX_ALIGN }
     if hdr == 0u64 || (hdr & (CONT_FRAME_ALIGN - 1u64)) != 0u64 || arms > WAIT_ROUND_MAX_ARMS || payload_bytes > CONT_U32_MASK || init.gen == 0u64 || init.gen > WAIT_GEN_MAX || lead_pad >= CONT_SCRATCH_MAX_ALIGN || (lead_pad + payload_bytes) > CONT_U32_MASK {
         rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0u64)
@@ -320,6 +378,9 @@ pub fn cont_frame_init(hdr: u64, init: ContFrameInit, payload_bytes: u64, payloa
     }
     rt_store_u64(hdr, CONT_ROOT_CODE, init.root_code)
     rt_store_u64(hdr, CONT_ROOT_ENV, init.root_env)
+    if init.prompt != 0 {
+        rt_memcpy(hdr, expected_off - CONT_PROMPT_BYTES, init.prompt, 0, CONT_PROMPT_BYTES)
+    }
     atomic_store_at<u64>(hdr + CONT_QUEUE_NEXT, 0u64, std.sync.Ordering.Relaxed)
     rt_store_u64(hdr, CONT_MASK_DEPTH, init.mask_depth)
     let layout: u64 = payload_bytes | (init.arm_count.to_u64() << CONT_ARM_SHIFT) | (init.home_worker.to_u64() << CONT_HOME_SHIFT)
@@ -361,7 +422,7 @@ pub fn cont_frame_alloc(init: ContFrameInit, payload_bytes: u64, zero_payload: b
         rt_trap(TRAP_INTEGER_OVERFLOW | TRAP_FLAG_FATAL, 0u64)
         return 0u64
     }
-    let off: u64 = CONT_HDR_BYTES + WAIT_ROUND_BYTES + init.arm_count.to_u64() * WAIT_ARM_BYTES
+    let off = cont_init_offset(init)
     let hdr: u64 = cont_block_alloc(off + payload_bytes)
     cont_frame_init(hdr, init, payload_bytes, off)
     if zero_payload {
@@ -648,7 +709,14 @@ pub fn cont_scratch_reserve_c(scratch_ptr: u64, bytes: u64, align: u64, state_id
         rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0u64)
         return 0u64
     }
-    let s = ContScratch {
+    let s = cont_read_scratch(scratch_ptr)
+    let frame = cont_scratch_reserve_frame(mut s, bytes, align, state_id)
+    cont_write_scratch(scratch_ptr, move s)
+    frame
+}
+
+priv fn cont_read_scratch(scratch_ptr: u64) -> ContScratch {
+    ContScratch {
         base: rt_load_u64(scratch_ptr, 0u64),
         limit: rt_load_u64(scratch_ptr, 8u64),
         cursor: rt_load_u64(scratch_ptr, 16u64),
@@ -658,7 +726,9 @@ pub fn cont_scratch_reserve_c(scratch_ptr: u64, bytes: u64, align: u64, state_id
         inline_cap: rt_load_u64(scratch_ptr, 48u64),
         max_align: rt_load_u64(scratch_ptr, 56u64),
     }
-    let frame: u64 = cont_scratch_reserve_frame(mut s, bytes, align, state_id)
+}
+
+priv fn cont_write_scratch(scratch_ptr: u64, move s: ContScratch) {
     let ContScratch { base, limit, cursor, is_heap, heap_raw, inline_buf, inline_cap, max_align } = move s
     rt_store_u64(scratch_ptr, 0u64, base)
     rt_store_u64(scratch_ptr, 8u64, limit)
@@ -668,7 +738,6 @@ pub fn cont_scratch_reserve_c(scratch_ptr: u64, bytes: u64, align: u64, state_id
     rt_store_u64(scratch_ptr, 40u64, inline_buf)
     rt_store_u64(scratch_ptr, 48u64, inline_cap)
     rt_store_u64(scratch_ptr, 56u64, max_align)
-    frame
 }
 
 /// Materializes `ContHdr + WaitRound + arm_count arms + payload`, copying `[cursor, base)` with
@@ -688,7 +757,7 @@ pub fn cont_scratch_materialize(mut s: ContScratch, init: ContFrameInit) -> u64 
         rt_trap(TRAP_INTEGER_OVERFLOW | TRAP_FLAG_FATAL, 0u64)
         return 0u64
     }
-    let off: u64 = CONT_HDR_BYTES + WAIT_ROUND_BYTES + init.arm_count.to_u64() * WAIT_ARM_BYTES
+    let off = cont_init_offset(init)
     let hdr: u64 = cont_block_alloc(off + total)
     // Store `off + pad` in CONT_PAYLOAD_OFF and `used` in CONT_LAYOUT so `cont_frame_payload_ptr`
     // points directly at the first aligned saved frame while `cont_frame_free` still frees

@@ -389,6 +389,7 @@ pub const TLS_PROF_STATE: u64 = 136u64;
 /// - word 45 (`360`): [[TLS_CONTRACT_STEPS]]
 /// - word 46 (`368`): [[TLS_PROMPT_HEAD]]
 /// - word 47 (`376`): [[TLS_CAPTURE_TARGET_PROMPT]]
+/// - word 48 (`384`): [[TLS_NEXT_PROMPT_ID]]
 pub const TLS_LOCKDEP: u64 = 240u64;
 /// Address of this thread's [[DetTlsSlot]] while it runs as a deterministic worker (word 32,
 /// `std/rt/det/runtime.blood`), else `0`. Read it through [[det_sched_slot]].
@@ -450,6 +451,8 @@ pub const TLS_CONTRACT_STEPS: u64 = 360
 pub const TLS_PROMPT_HEAD: u64 = 368
 /// Nonzero prompt id while unwinding into that delimiter's scratch.
 pub const TLS_CAPTURE_TARGET_PROMPT: u64 = 376
+/// Never restored across a nested job. Prompts are scoped to one thread.
+pub const TLS_NEXT_PROMPT_ID: u64 = 384
 /// Bit of [[TLS_JOB_ID]] marking a job forked inline (bit 63), never part of an id.
 pub const JOB_INLINE_BIT: u64 = 0x8000_0000_0000_0000u64;
 /// The id bits of [[TLS_JOB_ID]] (bits 0..62), and so the largest job id.

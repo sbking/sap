@@ -189,6 +189,13 @@ pub fn prune_target_blocks(mut f: BirFunction, types: Vec<BirTypeNode>, on: Llvm
 /// Empties every block `live` leaves out into a trap, with its ownership rows.
 priv fn prune_cut_blocks(mut f: BirFunction, live: Vec<bool>) {
     let nb = f.blocks.len()
+    if !f.abort_sites.is_empty() {
+        let rows: Vec<BirAbortSite> = []
+        for row in f.abort_sites {
+            if row.block.to_u64() < nb && live[row.block.to_u64()] { rows.push(row) }
+        }
+        f.abort_sites = move rows
+    }
     for bi in 0..nb {
         if !live[bi] {
             f.blocks[bi].insts = []
@@ -223,6 +230,9 @@ priv fn prune_live_blocks(f: BirFunction) -> Vec<bool> {
         if b >= f.blocks.len() || live[b] { continue }
         live[b] = true
         for s in successors(f.blocks[b].term) { work.push(s.to_u64()) }
+        for row in f.abort_sites {
+            if row.block == f.blocks[b].id { work.push(row.abort_block.to_u64()) }
+        }
     }
     live
 }

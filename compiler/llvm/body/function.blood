@@ -210,6 +210,7 @@ pub fn prepare_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef f
         clmul_override: run.clmul_override, clmul_twin_callees: run.clmul_twin_callees.clone(),
     }
     fe.cont_split = has_cont_req
+    if has_cont_req { fe.cont_symbol = memo_cb_tag(m, e.memo, f.def)? }
     if !has_cont_req && !target_is_wasm(c.target) { fe.divisions = loop_divisions(f, m, ops, blocks) }
     run.state = fe
     let homes = home_function(m, mut e.memo, c, ops)
@@ -674,7 +675,7 @@ pub fn emit_function_blocks(mut e: Emit, mut run: FnEmit, m: BirModule, abort_bl
                             let ac = cont_make_active_call(m, run.ctx, cplan, run.ops[next], csi)
                             cont_hit_sid = ac.state_id
                             cont_hit_park = run.ops[next] is BirOp.Park { op: ParkOp.Wait, .. }
-                            if cplan.site_dst_slots[csi] is Option.Some { cont_skip_j = j + 1u64 }
+                            if cplan.site_dst_slots[csi] is Option.Some && !(run.ops[next] is .EffectPerform) { cont_skip_j = j + 1u64 }
                             run.state.cont_call = Option.Some(move ac)
                         }
                     }
@@ -854,6 +855,7 @@ pub fn push_walk_op(mut e: Emit, mut run: FnEmit, m: BirModule, at: u64) fails {
 /// whether the body loops are fields, so the shard that takes it never reads its text back.
 /// The body moves out of `e.out`, which is left empty.
 pub fn emit_function(mut e: Emit, mut run: FnEmit, m: BirModule) -> IrFnDef fails { BodyGap } {
+    if run.cont_req is .None { cont_prepare_production(mut e, mut run, m)? }
     let def = prepare_function(mut e, mut run, m)?
     emit_function_blocks(mut e, mut run, m, [])?
     if run.cont_plan is .Some { cont_emit_drop_helpers(mut e, mut run, m)? }

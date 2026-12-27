@@ -111,7 +111,8 @@ pub fn push_core_op(mut e: Emit, mut fe: FnEmitter, c: FnCtx, scan: CheckScan, m
         | BirOp.AtomicFence { .. } | BirOp.AtomicAddr { .. } | BirOp.CellLoad { .. } | BirOp.CellStore { .. }
         | .VolatileLoad | .VolatileStore | BirOp.Park { .. } =>
             push_runtime_op(mut e.out, mut fe, c, m, mut e.memo, op)?
-        .PromptPush { .. } | .PromptPop { .. } | .EffectPerform { .. } | .HandlerEvent { .. } | .ContResume { .. } | .ContAbort { .. } => fail BodyGap { reason: "control-effect ops (`handle`, `resume`, `abort`) do not lower to LLVM yet" }
+        .PromptPush | .PromptPop | .EffectPerform | .HandlerEvent | .ContResume | .ContAbort =>
+            cont_effect_op(mut e.out, mut fe, c, m, mut e.memo, op)?
         BirOp.StrLen { .. } | BirOp.StrSlice { .. } | BirOp.StrEq { .. } | BirOp.StrByte { .. }
         | BirOp.StrConcat { .. } | BirOp.StrPush { .. } | BirOp.StrFromChar { .. } | BirOp.StrFromUtf8Unchecked { .. }
         | BirOp.LoadLe { .. } | BirOp.StoreLe { .. } | BirOp.VolatileZero { .. } | BirOp.SliceSub { .. } | BirOp.BufIntoStr { .. } =>

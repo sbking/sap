@@ -258,6 +258,12 @@ priv fn cont_demote_regs(
     let new_own_blocks: Vec<BlockOwnership> = if has_counted { Vec.with_capacity(nb) } else { [] }
     let new_blocks: Vec<BirBlock> = Vec.with_capacity(nb)
     let remapped_sites: Vec<SuspendCallSite> = sorted_sites.clone()
+    let abort_sites = f.abort_sites.clone()
+    let abort_rows = Map.new<u64, u64>()
+    for i in 0..abort_sites.len() {
+        let row = abort_sites[i]
+        abort_rows.insert((row.block.to_u64() << 32) | row.inst.to_u64(), i)
+    }
 
     let id_map = BirIdMap {
         regs: cont_identity_vec(nr_orig),
@@ -294,6 +300,9 @@ priv fn cont_demote_regs(
             }
 
             let new_ii: u64 = out_insts.len()
+            if abort_rows.lookup((blk.id.to_u64() << 32) | ii) is .Some(row) {
+                abort_sites[row].inst = new_ii.to_u32()
+            }
             let key: u64 = (bi << 32u64) | ii
             if site_key_to_idx.lookup(key) is Option.Some(si) {
                 remapped_sites[si] = SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: new_ii.to_u32() }
@@ -448,6 +457,7 @@ priv fn cont_demote_regs(
     out_fn.reg_types = move new_reg_types
     out_fn.blocks = move new_blocks
     out_fn.counted = move new_counted
+    out_fn.abort_sites = move abort_sites
 
     ContDemoteResult {
         function: move out_fn,
