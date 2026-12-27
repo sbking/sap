@@ -672,6 +672,27 @@ priv fn cst_handle(def: u32, body: u32, handler: u32, effect: DefHash, kind: Cst
     fl_t_fn(def, 1, [6, fn_ty, 1, body_ty, 1, 1], [], [], [block], .Some(fl_t_plain_own(6, 0, [6])))
 }
 
+/// A handle site for `effect` whose body call is a suspend site: its abort edge closes the prompt
+/// (`PromptPop` with no value), then calls `marker`. The site answers the handler's result.
+priv fn cst_closing_handle(def: u32, body: u32, handler: u32, effect: DefHash, marker: u32) -> BirFunction {
+    let site = fl_t_ret(0, [
+        fl_t_inst(.MakeFn { dst: 0, code: handler, captures: [] }),
+        fl_t_inst(.MakeFn { dst: 1, code: body, captures: [] }),
+        fl_t_inst(.PromptPush { dst: 2, effect, handler: 0, multi: false, tail: false }),
+        fl_t_inst(.CallFn { dst: 3, callee: 1, args: [] }),
+    ], 0)
+    site.term = .Jump { target: 1 }
+    let done = fl_t_ret(1, [
+        fl_t_inst(.PromptPop { dst: 4, prompt: 2, value: .Some(3) }),
+        fl_t_inst(.CallFn { dst: 5, callee: 0, args: [cst_arg(4)] }),
+    ], 5)
+    let closing = fl_t_ret(2, [fl_t_inst(.PromptPop { dst: 6, prompt: 2, value: .None }), fl_t_inst(.Call { dst: 7, callee: marker, args: [] })], 0)
+    closing.term = .Interrupt { origin: .None }
+    let f = fl_t_fn(def, 1, [6, 7, 1, 0, 1, 1, 1, 0], [], [], [site, done, closing], .Some(fl_t_plain_own(8, 0, [4, 2, 2])))
+    f.abort_sites = [BirAbortSite { block: 0, inst: 3, abort_block: 2 }]
+    f
+}
+
 priv fn cst_loop(effect: DefHash) -> BirFunction {
     let counter = BirPlace { root: 0, projections: [] }
     let start = fl_t_ret(0, [fl_t_c64(0, 0), fl_t_inst(.StorePlace { place: counter.clone(), src: 0 })], 0)
@@ -818,6 +839,12 @@ priv fn cst_effect_module() -> BirModule {
     for f in [cst_handle(39, 40, 22, choose, .Branch), cst_handle(40, 41, 42, b, .Reenter), reentry, cst_handler(42, .Reenter)] {
         m.functions.push(BirFunctionEntry { def: f.def, function: f.clone() })
     }
+    // The outer handler for `a` aborts while the body still holds `b`'s prompt, which the
+    // suspended site unlinked on save. Its drop then closes that prompt after the inner frames.
+    for i in 43u64..45u64 { m.refs.push(tcallee(0xD100 + i)) }
+    for f in [cst_handle(43, 44, 10, a, .Resume), cst_closing_handle(44, 7, 10, b, 5)] {
+        m.functions.push(BirFunctionEntry { def: f.def, function: f.clone() })
+    }
     m
 }
 
@@ -893,8 +920,9 @@ priv fn cst_effect_ir(target: LlvmTarget, triple: str) -> str needs { std.r#test
         }
         if i == 22 { assert body.split("call i64 @blood_rt_cont_clone(").len() == 2 }
         if i == 26 { assert body.contains("ptr @cont_clone_") && body.contains("ptr null, i32") }
+        if i == 44 { assert body.contains("define private void @cont_drop_") }
         ir.push(body)
-        if i == 19 || (f.blocks[0].insts.any({ inst => inst.op is .PromptPush }) && i != 17 && i != 27 && i != 40) {
+        if i == 19 || (f.blocks[0].insts.any({ inst => inst.op is .PromptPush }) && i != 17 && i != 27 && i != 40 && i != 44) {
             ir.push("define i64 @probe_$i() {\n  %v = call fastcc i64 ${def.sym}()\n  ret i64 %v\n}\n")
         } else if i != 6 {
             let thunk = memo_closure_thunk_symbol(m, memo, i)?
@@ -918,7 +946,7 @@ priv fn cst_judge() -> str {
     typedef unsigned long long word;
     typedef unsigned char byte;
     extern word probe_9(void), probe_11(void), probe_14(void), probe_16(void), probe_19(void);
-    extern word probe_20(void), probe_23(void), probe_25(void), probe_28(void), probe_31(void), probe_39(void);
+    extern word probe_20(void), probe_23(void), probe_25(void), probe_28(void), probe_31(void), probe_39(void), probe_43(void);
     static unsigned mask, trace, live, copies;
     int enabled(word id) { return (mask & id) != 0; }
     void *acquire(word id) { byte *p = malloc(1); *p = id; ++live; return p; }
@@ -963,11 +991,14 @@ priv fn cst_judge() -> str {
         if (probe_39() != 223) return 9;
         const unsigned want[] = {34, 314, 342, 3142};
         const unsigned both[] = {3434, 314314, 342342, 31423142};
+        const unsigned closed[] = {343, 3143, 3423, 31423};
         for (mask = 0; mask < 4; ++mask) {
             copies = trace = 0;
             if (probe_9() != 73 || trace != want[mask] || live || copies) return 10 + mask;
             trace = 0;
             if (probe_28() != 83 || trace != both[mask] || live || copies != (mask & 1) + (mask >> 1)) return 20 + mask;
+            copies = trace = 0;
+            if (probe_43() != 73 || trace != closed[mask] || live || copies) return 30 + mask;
         }
         return 0;
     }

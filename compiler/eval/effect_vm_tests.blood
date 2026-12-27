@@ -550,6 +550,51 @@ test "multi-shot and one-shot handlers nest inside each other" {
     assert effvm_run(outer_multi)? == 1727
 }
 
+/// `A` outer, `B` inner, both installed by handle sites whose body calls are suspend sites; `log`
+/// starts at 9. The performer `f` (1) sits under the inner body (2), under the `B` site (3). An
+/// `A` clause that aborts unwinds all three innermost first, and the `B` site's abort edge closes
+/// a prompt the abort's splice already left out; one that resumes re-installs `B`'s prompt, whose
+/// return clause (`x + 1000`) answers the body.
+test "an outer abort unwinds through a suspended inner prompt innermost first" {
+    let ea = effvm_effect(1)
+    let eb = effvm_effect(2)
+    let closing: Vec<compiler.BirOp> = [compiler.BirOp.PromptPop { dst: 5, prompt: 1, value: .None }]
+    for o in effvm_digit(6, 3) { closing.push(o.clone()) }
+    let site = effvm_fn(1, [
+        interp_block(0, [
+            compiler.BirOp.MakeFn { dst: 0, code: 5, captures: [] },
+            compiler.BirOp.PromptPush { dst: 1, effect: eb, handler: 0, multi: false, tail: false },
+            compiler.BirOp.Call { dst: 2, callee: 2, args: [effvm_at(0)] },
+        ], .Jump(1)),
+        interp_block(1, [
+            compiler.BirOp.PromptPop { dst: 3, prompt: 1, value: .Some(2) },
+            compiler.BirOp.CallFn { dst: 4, callee: 0, args: [compiler.BirCallArg.ByValue { reg: 3, convention: .Read }] },
+        ], interp_ret(4)),
+        interp_block(2, closing, .Interrupt { origin: .None }),
+    ], 11, [], 1, [effvm_param(0, .Inout)], [compiler.BirAbortSite { block: 0, inst: 2, abort_block: 2 }])
+    let body = effvm_fn(2, [
+        interp_block(0, [compiler.BirOp.Call { dst: 0, callee: 3, args: [effvm_at(0)] }], .Jump(1)),
+        interp_block(1, [interp_u(1, 0)], interp_ret(1)),
+        interp_block(2, effvm_digit(2, 2), .Interrupt { origin: .None }),
+    ], 7, [], 1, [effvm_param(0, .Inout)], [compiler.BirAbortSite { block: 0, inst: 0, abort_block: 2 }])
+    let f = effvm_fn(3, [
+        interp_block(0, [compiler.BirOp.EffectPerform { dst: 0, effect: ea, op: 0, args: [] }], .Jump(1)),
+        interp_block(1, [interp_u(1, 0)], interp_ret(1)),
+        interp_block(2, effvm_digit(2, 1), .Interrupt { origin: .None }),
+    ], 7, [], 1, [effvm_param(0, .Inout)], [compiler.BirAbortSite { block: 0, inst: 0, abort_block: 2 }])
+    let aborting: Vec<compiler.BirOp> = [
+        compiler.BirOp.HandlerEvent { dst: 8, event: 0, part: .Cont { op: 0 } },
+        compiler.BirOp.ContAbort { dst: 9, k: effvm_val(8) },
+        interp_u(10, 7),
+    ]
+    let inner = effvm_handler(5, 1000, effvm_resume_with([interp_u(9, 3)]), interp_ret(10), [], 11, [], 1)
+    let abort_outer = effvm_handler(4, 0, aborting, interp_ret(10), [], 11, [], 1)
+    let m = effvm_module([effvm_logged_main(ea, 4, 1, false, 9, 100), site.clone(), body.clone(), f.clone(), abort_outer, inner.clone()])
+    assert effvm_run(m)? == 912307
+    let resume_outer = effvm_handler(4, 0, effvm_resume_with([interp_u(9, 5)]), interp_ret(10), [], 11, [], 1)
+    assert effvm_run(effvm_module([effvm_logged_main(ea, 4, 1, false, 9, 100), site, body, f, resume_outer, inner]))? == 1900
+}
+
 test "control effects are refused in constant evaluation" {
     let e = effvm_effect(1)
     let push = compiler.BirOp.PromptPush { dst: 1, effect: e, handler: 0, multi: false, tail: false }

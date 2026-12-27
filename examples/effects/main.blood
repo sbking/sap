@@ -115,6 +115,40 @@ priv fn unwind(keep: bool, cancel: bool) -> u64 {
     log * 10 + result
 }
 
+// The inner body captures nothing: its caller stays suspended at the call into it.
+priv fn ask_then_yield() -> u64 needs { Ask, Yield } {
+    let fd = File { raw: 5 }
+    defer close(move fd)
+    let values: Vec<u64> = [1, 2, 3]
+    defer discard(move values)
+    let value = Ask.ask()
+    Yield.yield(value)
+    value
+}
+
+priv fn yield_around(mut log: u64) -> u64 needs { Ask } {
+    defer record(mut log, 1)
+    errdefer record(mut log, 2)
+    let label = "a heap-backed owner beside the suspended inner prompt"
+    label.push("!")
+    defer discard(move label)
+    let total: u64 = handle { ask_then_yield() } with Yield {
+        yield(i, k) => i + resume(move k, ())
+    }
+    record(mut log, 3)
+    total
+}
+
+// `Ask` aborts while the `Yield` prompt inside its body is suspended. The inner body's owners
+// go first, then the frame that installed the prompt runs its errdefer and defer in reverse.
+priv fn nested_abort() -> u64 {
+    let log: u64 = 0
+    let result: u64 = handle { yield_around(mut log) } with Ask {
+        ask(k) => { abort(move k); 9 }
+    }
+    log * 100 + result
+}
+
 priv fn borrow(cancel: bool) -> u64 {
     let v: Vec<u64> = [10, 20]
     let result: u64 = handle {
@@ -167,5 +201,13 @@ pub fn main() -> u8 {
     if outer_choice() != 33 { return 16 }
     if inner_choice() != 33 { return 17 }
     if final_shot() != 0 { return 18 }
+    if nested_abort() != 2109 { return 19 }
+    if pruned() != 20 { return 20 }
+    if constant() != 42 { return 21 }
+    if lookups() != 42 { return 22 }
+    if !named() { return 23 }
+    if forwarded() != 2040 { return 24 }
+    if single_shot() != 2 { return 25 }
+    if cancelled() != 7 { return 26 }
     0
 }

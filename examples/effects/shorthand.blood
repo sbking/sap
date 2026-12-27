@@ -1,0 +1,80 @@
+namespace effects
+
+pub effect Lookup {
+    fn get(key: u64) -> u64
+    fn name(key: u64) -> str
+    fn list(n: u64) -> Vec<u64>
+}
+
+// A clause that binds no continuation resumes the body with its value.
+priv fn constant() -> u64 {
+    handle { Ask.ask() + 1 } with Ask {
+        ask() => 41
+    }
+}
+
+// Shorthand arms beside an explicit one, two of them handing over owned results.
+priv fn lookups() -> u64 {
+    handle {
+        let doubled = Lookup.get(15)
+        let label = Lookup.name(7)
+        let items = Lookup.list(2)
+        doubled + label.len() + items.len() + items[2]
+    } with Lookup {
+        get(key, k) => resume(move k, key * 2)
+        name(key) => if key == 7 { "seven" } else { "other" }
+        list(n) => [n, n + 1, n + 2]
+    }
+}
+
+// The shorthand checks its value as the operation's result (`str`), while `return` turns the
+// body's value (`u64`) into the handle's (`bool`).
+priv fn named() -> bool {
+    handle {
+        let label = Lookup.name(7)
+        label.len()
+    } with Lookup {
+        get(key) => key
+        name(key) => if key == 7 { "seven" } else { "other" }
+        list(_) => []
+        return(len) => len == 5
+    }
+}
+
+// A shorthand arm that performs an outer effect runs on a captured continuation, so the outer
+// handler captures through it on each perform.
+priv fn forwarded() -> u64 {
+    handle {
+        handle { Lookup.get(1) + Lookup.get(2) } with Lookup {
+            get(key) => key * 10 + Ask.ask()
+            name(_) => "unused"
+            list(_) => []
+        }
+    } with Ask {
+        ask(k) => resume(move k, 5) + 1000
+    }
+}
+
+// If the outer handler aborts instead, the shorthand's own continuation is aborted with it and
+// the body's owned values drop.
+priv fn cancelled() -> u64 {
+    handle {
+        handle {
+            let items: Vec<u64> = [1, 2, 3]
+            items.len() + Lookup.get(1)
+        } with Lookup {
+            get(key) => key + Ask.ask()
+            name(_) => "unused"
+            list(_) => []
+        }
+    } with Ask {
+        ask(k) => { abort(move k); 7 }
+    }
+}
+
+// A multi-shot shorthand resumes its only shot by move.
+priv fn single_shot() -> u64 {
+    handle { digit() } with Choice {
+        flip() => true
+    }
+}

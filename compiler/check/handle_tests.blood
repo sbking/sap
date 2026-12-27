@@ -41,9 +41,10 @@ test "handle refuses a handler that leaves an operation uncovered" {
     assert ht_refusal(ht_handle("        put(v, k) => 0u64\n")) is Option.Some(blood.Code.MissingEffectClause)
 }
 
-test "handle refuses a clause without its continuation binder" {
-    assert ht_refusal(ht_handle("        put(v) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
+test "handle refuses a clause binding fewer than its parameters or more than its parameters and k" {
+    assert ht_refusal(ht_handle("        put() => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
     assert ht_refusal(ht_handle("        put(v, w, k) => 0u64\n        stop(k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
+    assert ht_refusal(ht_handle("        put(v, k) => 0u64\n        stop(j, k) => 0u64\n")) is Option.Some(blood.Code.EffectClauseArity)
 }
 
 test "a handle whose clauses name no continuation op refuses the unconsumed k" {
@@ -432,4 +433,95 @@ pub fn entry() -> u64 {
     }
     assert found
     assert check_k2_run(files, src, "ht.entry", 200000)? == 42
+}
+
+/// The linked, verified module of `source` over `HT_STD` run in the eval VM.
+priv fn ht_run(source: str) -> u64 fails { blood.drive.CloseFault, NotFound, blood.Unsupported, blood.Rejected, blood.eval.Gap, blood.eval.Trap } {
+    check_k2_run([("effect.blood", HT_STD), ("rt.blood", FX_STD_RT), ("cont.blood", HT_RT)], source, "ht.entry", 200000)?
+}
+
+priv const HT_ASK_ENTRY: str = "namespace ht\neffect Ask {\n    fn ask() -> u64\n}\n"
+
+test "a zero-argument shorthand clause resumes in tail form with its value" {
+    let c = ht_counts(ht_source("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() + 1u64 } with Ask {\n        ask() => 41u64\n    }\n}\n")?.cfg)
+    assert c.push == 1u64 && c.pop == 1u64 && c.tail_pushes == 1u64
+    assert c.resumes == 1u64 && c.moved_resumes == 1u64 && c.multi_resumes == 0u64 && c.aborts == 0u64
+    // The tag, the body's value, and `ask`'s continuation.
+    assert c.events == 3u64
+    let src = "${HT_ASK_ENTRY}pub fn entry() -> u64 {\n    handle { Ask.ask() + 1 } with Ask {\n        ask() => 41\n    }\n}\n"
+    assert ht_bir_status(src)? == "ok push=1 resumes=1"
+    assert ht_run(src)? == 42
+}
+
+test "shorthand and explicit clauses mix in one handle, and a shorthand binder named k is an argument" {
+    let gen = "namespace ht\neffect Gen {\n    fn put(v: u64) -> u64\n    fn stop() -> ()\n}\n"
+    let body = "    handle {\n        let a = Gen.put(20)\n        Gen.stop()\n        a + Gen.put(1)\n    } with Gen {\n"
+    for clauses in [
+        "        put(k) => k * 2\n        stop(k) => resume(move k, ())\n",
+        "        put(v, k) => resume(move k, v * 2)\n        stop() => ()\n",
+    ] {
+        let src = "${gen}pub fn entry() -> u64 {\n$body$clauses    }\n}\n"
+        assert ht_bir_status(src)? == "ok push=1 resumes=2"
+        assert ht_counts(ht_source(src)?.cfg).tail_pushes == 1u64
+        assert ht_run(src)? == 42
+    }
+}
+
+test "a shorthand clause resumes through a k that no local named resume or k reaches" {
+    let src = "${HT_ASK_ENTRY}pub fn entry() -> u64 {\n    let resume: u64 = 40\n    let k: u64 = 1\n    handle { Ask.ask() + k } with Ask {\n        ask() => resume + k\n    }\n}\n"
+    assert ht_run(src)? == 42
+    // The shorthand binds no continuation, so its body cannot name one.
+    assert ht_std_refusal("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() } with Ask {\n        ask() => resume(move k, 1u64)\n    }\n}\n") is Option.Some
+}
+
+test "a shorthand clause checks its value as T while return maps the body's A to the handle's R" {
+    let src = "${HT_ASK_ENTRY}pub fn entry() -> u32 {\n    handle { Ask.ask() == 2 } with Ask {\n        ask() => 2\n        return(x) => if x { 42u32 } else { 0u32 }\n    }\n}\n"
+    assert ht_run(src)? == 42
+    assert ht_std_refusal("${HT_ASK}fn run() -> u64 {\n    handle { Ask.ask() } with Ask {\n        ask() => true\n    }\n}\n") is Option.Some(blood.Code.TypeMismatch)
+}
+
+test "a shorthand clause hands over an owned result and refuses to move a borrowed one" {
+    let name = "namespace t;\neffect Name {\n    fn name(n: u64) -> str\n}\nfn run() -> u64 {\n    handle { let _ = Name.name(1u64); 7u64 } with Name {\n        name(n) => \"fresh\"\n    }\n}\n"
+    assert ht_status(name) == "ok"
+    // Like `resume(move k, s)`, the shorthand moves its value: a borrowed argument is refused.
+    for clause in ["echo(s) => s", "echo(s, k) => resume(move k, s)"] {
+        let src = "namespace t;\neffect Echo {\n    fn echo(s: str) -> str\n}\nfn run() -> u64 {\n    handle { let _ = Echo.echo(\"a\"); 7u64 } with Echo {\n        $clause\n    }\n}\n"
+        assert ht_std_refusal(src) is Option.Some(blood.Code.ConventionMismatch)
+    }
+    let owned = "namespace t;\neffect Echo {\n    fn echo(move s: str) -> str\n}\nfn run() -> u64 {\n    handle { let _ = Echo.echo(\"a\"); 7u64 } with Echo {\n        echo(s) => s\n    }\n}\n"
+    assert ht_status(owned) == "ok"
+}
+
+/// `Ask` inside `Log`, its clause performing `Log`: the clause written as the shorthand or as an
+/// explicit tail `resume`.
+priv fn ht_forwarding(clause: str, log: str) -> str {
+    "namespace ht\neffect Ask {\n    fn ask() -> u64\n}\neffect Log {\n    fn get() -> u64\n}\npub fn entry() -> u64 {\n    handle {\n        handle { Ask.ask() + Ask.ask() } with Ask {\n            $clause\n        }\n    } with Log {\n        $log\n    }\n}\n"
+}
+
+test "a clause that may suspend for an outer handler keeps its prompt off the tail path" {
+    for clause in ["ask() => Log.get()", "ask(k) => resume(move k, Log.get())"] {
+        // Only `Log`'s handler, whose clause never suspends, resumes in place.
+        let c = ht_counts(ht_source(ht_forwarding(clause, "get() => 21"))?.cfg)
+        assert c.push == 2u64 && c.tail_pushes == 1u64
+    }
+    // The explicit clause leaves `k` unconsumed if `Log`'s handler aborts it; the shorthand
+    // aborts its own `k` then.
+    let explicit = ht_forwarding("ask(k) => resume(move k, Log.get())", "get() => 21")
+    assert ht_bir_status(explicit)? == "rej:linear_not_consumed@ht.entry"
+    let tail = ht_forwarding("ask() => Log.get()", "get() => 21")
+    assert ht_bir_status(tail)? == "ok push=2 resumes=2"
+    assert ht_run(tail)? == 42
+    // `Log`'s handler captures through the suspended `Ask` clause on each perform, or aborts it.
+    assert ht_run(ht_forwarding("ask() => Log.get()", "get(k) => resume(move k, 20) + 1000"))? == 2040
+    assert ht_run(ht_forwarding("ask() => Log.get()", "get(k) => { abort(move k); 7 }"))? == 7
+    // A `return` clause runs once the body is done, so one that performs `Log` keeps the tail path.
+    let ret = ht_forwarding("ask() => 1\n            return(x) => x + Log.get()", "get() => 40")
+    assert ht_counts(ht_source(ret)?.cfg).tail_pushes == 2u64
+    assert ht_run(ret)? == 42
+}
+
+test "a multi-shot shorthand clause resumes its final shot by move" {
+    let c = ht_counts(ht_source("namespace t;\nmultishot effect Pick {\n    fn pick() -> u64\n}\nfn run() -> u64 {\n    handle { Pick.pick() + 1u64 } with Pick {\n        pick() => 41u64\n    }\n}\n")?.cfg)
+    assert c.multi_pushes == 1u64 && c.resumes == 1u64 && c.multi_resumes == 1u64 && c.moved_resumes == 1u64
+    assert ht_run("namespace ht\nmultishot effect Pick {\n    fn pick() -> u64\n}\npub fn entry() -> u64 {\n    handle { Pick.pick() + 1 } with Pick {\n        pick() => 41\n    }\n}\n")? == 42
 }

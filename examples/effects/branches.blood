@@ -101,6 +101,30 @@ priv fn inner_choice() -> u64 {
     }
 }
 
+priv fn flip_then_yield() -> u64 needs { Choice } {
+    let values: Vec<u64> = [1, 2]
+    let total: u64 = handle {
+        let n: u64 = if flip() { 20 } else { 10 }
+        Yield.yield(n)
+        n
+    } with Yield {
+        yield(i, k) => i + resume(move k, ())
+    }
+    values.push(total)
+    values[2]
+}
+
+// Pruning the base after its first shot unwinds through the suspended `Yield` prompt.
+priv fn pruned() -> u64 {
+    handle { flip_then_yield() } with Choice {
+        flip(k) => {
+            let left = resume(mut k, false)
+            abort(move k)
+            left
+        }
+    }
+}
+
 // A non-tail final shot exercises the ordinary resume loop without cloning.
 pub fn final_shot() -> u8 {
     let result: u64 = handle { digit() } with Choice {

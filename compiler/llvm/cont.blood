@@ -1070,9 +1070,17 @@ priv fn cont_push_prompt(
     fe.pending_prompt = .Some(dst)
 }
 
+/// `PromptPop` with the body's value unlinks the innermost prompt and hands its event on. Without
+/// a value it is the first op of an abort edge, which only a frame's drop helper runs: the frame's
+/// save already unlinked the prompt (`cont_transfer_prompts`) and a drop never links it again, so
+/// the prompt is gone, while every outer prompt is the aborting handler's.
 priv fn cont_pop_prompt(
     mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, dst: u32, reg: u32, value: Option<u32>,
 ) fails { BodyGap } {
+    let .Some(v) = value else {
+        push_select(mut out, fe, reg_ssa(fe, dst), "i64", "0")
+        return
+    }
     let n = fresh_tmp(mut fe)
     let tls = cont_tls(mut out, mut fe)
     let token = cont_read_word(mut out, mut fe, tls, std.rt.TLS_PROMPT_HEAD)
@@ -1083,19 +1091,17 @@ priv fn cont_pop_prompt(
     inst_push(mut out, fe, "  %innermost_$n = icmp eq i64 $id, ${reg_ssa(fe, reg)}")
     cont_require(mut out, mut fe, "%innermost_$n")
     inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PROMPT_POP}(i64 $token)")
-    if value is .Some(v) {
-        let hdr = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED)
-        inst_push(mut out, fe, "  %returned_$n = icmp eq i64 $hdr, 0")
-        push_ir_cond_br(mut out, fe, "%returned_$n", "effect_return_$n", "effect_event_$n")
-        push_ir_label(mut out, "effect_return_$n")
-        let cell = "%return_value_$n"
-        let _ = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, v), cell)?
-        init_value(mut out, mut fe, c, m, mut memo, v, cell, .Move)?
-        cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS, cell)
-        push_ir_br(mut out, fe, "effect_event_$n")
-        push_ir_label(mut out, "effect_event_$n")
-        push_select(mut out, fe, reg_ssa(fe, dst), "i64", token)
-    } else { push_select(mut out, fe, reg_ssa(fe, dst), "i64", "0") }
+    let hdr = cont_read_word(mut out, mut fe, prompt, std.rt.CONT_PROMPT_CAPTURED)
+    inst_push(mut out, fe, "  %returned_$n = icmp eq i64 $hdr, 0")
+    push_ir_cond_br(mut out, fe, "%returned_$n", "effect_return_$n", "effect_event_$n")
+    push_ir_label(mut out, "effect_return_$n")
+    let cell = "%return_value_$n"
+    let _ = cont_effect_cell(mut fe, m, mut memo, body_reg_ty(c, v), cell)?
+    init_value(mut out, mut fe, c, m, mut memo, v, cell, .Move)?
+    cont_write_ptr(mut out, mut fe, prompt, std.rt.CONT_PROMPT_ARGS, cell)
+    push_ir_br(mut out, fe, "effect_event_$n")
+    push_ir_label(mut out, "effect_event_$n")
+    push_select(mut out, fe, reg_ssa(fe, dst), "i64", token)
 }
 
 priv fn cont_perform(

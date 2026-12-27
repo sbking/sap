@@ -12,7 +12,8 @@
 /// prompt for the same handler (deep handlers): when the body returns, or performs again, that
 /// landing record pops the prompt and calls the handler, whose result is the resume's.
 /// `abort(move k)` splices the frames back and runs each one's `BirFunction.abort_sites` block,
-/// innermost first, until its `BirTerminator.Interrupt`.
+/// innermost first, until its `BirTerminator.Interrupt`. The splice leaves the body's inner
+/// prompts out, so an abort edge that closes one (`PromptPop` with no value) finds it gone.
 ///
 /// A multi-shot `resume(mut k, v)` splices a copy of the frames and leaves the entry for the next
 /// shot; `resume(move k, v)` and `abort(move k)` take the entry itself, as for one shot. VM values
@@ -331,18 +332,21 @@ priv fn eff_step_in(m: compiler.BirModule, fn_: compiler.BirFunction, mut bc: By
         }
         .PromptPop { dst, prompt, value } => {
             let id = eval_bits(eval_reg(f, prompt)?)?
+            // Without a value this is the first op of an abort edge, which only an aborting frame
+            // runs, and the abort's splice left the body's inner prompts uninstalled: the prompt
+            // this edge closes is already gone.
+            let .Some(r) = value else {
+                if !eff_aborting(fib, f) { fail eff_gap("a prompt closed outside an abort unwind") }
+                if fib.eff.cur.prompts.any({ p => p.prompt_id == id }) { fail eff_gap("an abort unwind past a live prompt") }
+                eval_set(mut f, dst, move Val.Bits { bits: 0 })?
+                return
+            }
             let n = fib.eff.cur.prompts.len()
             if n == 0 || fib.eff.cur.prompts[n - 1].prompt_id != id { fail eff_gap("a prompt popped out of order") }
             let top = fib.eff.cur.prompts.pop() ?? fail eff_gap("a prompt popped out of order")
             let ev: u64 = match top.pending_event {
-                .Some(e) => {
-                    if value is .None { fail eff_gap("a failure unwind past a performed operation") }
-                    e
-                }
-                .None => match value {
-                    .Some(r) => eff_event_new(mut fib.eff, .Return { value: eval_reg(f, r)? })
-                    .None => 0
-                }
+                .Some(e) => e
+                .None => eff_event_new(mut fib.eff, .Return { value: eval_reg(f, r)? })
             }
             eval_set(mut f, dst, move Val.Bits { bits: ev })?
         }
