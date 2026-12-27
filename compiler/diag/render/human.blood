@@ -1501,6 +1501,8 @@ pub fn guide_topic_for_code(code: blood.Code) -> str {
         blood.Code.UseAfterMove
         | blood.Code.LinearCopy
         | blood.Code.LinearNotConsumed
+        | blood.Code.ContinuationEscapes
+        | blood.Code.BorrowAcrossSuspend
         | blood.Code.CannotMutateImmutableBorrow
         | blood.Code.LiveView
         | blood.Code.CallAliases

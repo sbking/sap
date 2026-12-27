@@ -391,11 +391,9 @@ priv fn own_temp_defs(g: blood.cfg.Cfg, mode: TempDefMode) -> Vec<Option<blood.c
     let out = Vec.filled(g.temps.rows.len(), Option<blood.cfg.OpId>.None)
     let twice = Vec.filled(if mode is TempDefMode.Unique { g.temps.rows.len() } else { 0 }, false)
     for i in 0..g.ops.rows.len() {
-        let ti_opt: Option<u64> = match g.ops.rows[i] {
-            blood.cfg.Op.Read { dst, .. } | blood.cfg.Op.Make { dst, .. } | blood.cfg.Op.Call { dst, .. } | blood.cfg.Op.Intrinsic { dst, .. } | blood.cfg.Op.Pure { dst, .. } | blood.cfg.Op.Closure { dst, .. } => Option.Some(blood.Ordinal.index(dst))
-            _ => Option.None
-        }
-        if ti_opt is Option.Some(ti) && ti < out.len() {
+        let .Some(dst) = g.ops.rows[i].defined_temp() else { continue }
+        let ti = blood.Ordinal.index(dst)
+        if ti < out.len() {
             if mode is TempDefMode.Unique && out[ti] is Option.Some { twice[ti] = true }
             out[ti] = Option.Some(blood.Ordinal.of(i))
         }

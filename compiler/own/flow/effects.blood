@@ -1,0 +1,86 @@
+/// The call immediately under a prompt runs the handled body. Its captures
+/// are the places a suspended continuation can still access.
+namespace blood.own
+
+priv struct PromptCaptures {
+    priv push: blood.cfg.OpId
+    priv token: blood.cfg.TempId
+    priv handler: Option<blood.ClosureId>
+    priv state: Vec<blood.cfg.UseId>
+    priv body: Vec<blood.cfg.UseId>
+}
+
+priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>) -> Vec<PromptCaptures> {
+    if !ctx.g.ops.rows.any({ op => op is .PromptPush }) { return [] }
+    let caps = sg_closure_caps(ctx.g)
+    let prompts: Vec<PromptCaptures> = []
+    for bid in ctx.m.rpo.order {
+        let ops = ctx.g.blocks.rows[blood.Ordinal.index(bid)].ops
+        for pos in 0..ops.len() {
+            let push = ops[pos]
+            let .PromptPush { dst, handler } = ctx.g.op_view(push) else { continue }
+            if pos + 1 >= ops.len() { continue }
+            let call = blood.Ordinal.index(ops[pos + 1])
+            let cl = cx_worker_closure(ctx.g, defs, handler)
+            let state = if cl is .Some(c) && blood.Ordinal.index(c) < caps.len() { caps[blood.Ordinal.index(c)].clone() } else { Vec.new<blood.cfg.UseId>() }
+            let body = if call < ctx.oracle.call_captures.len() { ctx.oracle.call_captures[call].clone() } else { Vec.new<blood.cfg.UseId>() }
+            prompts.push(PromptCaptures { push, token: dst, handler: cl, state, body })
+        }
+    }
+    prompts
+}
+
+/// In the outlined handler only captures shared with the body are even
+/// addressable. Capture i becomes parameter i in check_closure_input_ordered.
+priv fn flow_handler_inputs(ctx: CheckBodyCtx, ci: u64) -> Vec<(u32, blood.LoanKind)> {
+    let inputs: Vec<(u32, blood.LoanKind)> = []
+    for frame in ctx.flow.loans.prompts {
+        if !(frame.handler is .Some(cl) && blood.Ordinal.index(cl) == ci) { continue }
+        for i in 0..frame.state.len() {
+            let p = flow_path(ctx.g, ctx.domains, ctx.g.use_site(frame.state[i]).place)
+            for site in frame.body {
+                let u = ctx.g.use_site(site)
+                if u.how == .Move || !own_path_overlaps(ctx.domains.tree, p, flow_path(ctx.g, ctx.domains, u.place)) { continue }
+                inputs.push((i.to_u32(), if u.how == .Mut { blood.LoanKind.Mut } else { blood.LoanKind.View }))
+            }
+        }
+    }
+    inputs
+}
+
+priv fn flow_continuation_loans(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>, holders: FlowHolders, id: blood.cfg.OpId, dst: blood.cfg.TempId, event: blood.cfg.TempId, mut loans: LoanTable) {
+    let holder = holders.temps[blood.Ordinal.index(dst)]
+    let paths: Vec<(OwnPathId, blood.LoanKind)> = []
+    if defs[blood.Ordinal.index(event)] is .Some(pop) && ctx.g.op_view(pop) is .PromptPop { prompt } {
+        for frame in loans.prompts {
+            if frame.token != prompt { continue }
+            for site in frame.body {
+                let u = ctx.g.use_site(site)
+                if u.how == .Move { continue }
+                let path = flow_path(ctx.g, ctx.d, u.place)
+                paths.push((path, if u.how == .Mut { blood.LoanKind.Mut } else { blood.LoanKind.View }))
+            }
+        }
+    } else {
+        for (input, kind) in ctx.oracle.handler_inputs {
+            if flow_root(ctx.d, .Local { local: blood.Ordinal.of(input.to_u64()) }) is .Some(path) { paths.push((path, kind)) }
+        }
+    }
+    for (path, kind) in paths {
+        let _ = flow_mint(mut loans, holder, [path], kind, id, .AfterOp(id), flow_source(ctx.g, ctx.d, ctx.m, path), .Result)
+    }
+}
+
+/// Only a result that can contain a borrow may carry a captured loan past
+/// resume. Include any loan the operation's resumed value contributes too.
+priv fn flow_resume(ctx: FlowStepCtx, mut cur: StateCursor, dst: blood.cfg.TempId, k: blood.cfg.Arg, value: blood.cfg.Arg) {
+    if !sg_may_borrow(ctx.d, ctx.g.temp_ty(dst)) { return }
+    let .Some(into) = flow_root(ctx.d, .Temp { temp: dst }) else { return }
+    flow_path_clear(ctx.d, mut cur.origins, into)
+    for arg in [k, value] {
+        if flow_arg_path(ctx.g, ctx.d, arg) is .Some(p) {
+            let held = flow_path_words(ctx.d, cur.origins, p, true)
+            flow_path_add_tree(ctx.d, mut cur.origins, into, held)
+        }
+    }
+}

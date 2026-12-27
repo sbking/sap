@@ -399,11 +399,17 @@ priv fn diag_slice_loan(
     diag_tag(mut args, "slice_view", kind)
 }
 
-/// A judged body's rejections, rendered: crossing's, then its rules'. A job that may not cross
-/// to another thread is refused for that first; what it does once there is moot.
+/// Report a continuation escaping its clause at the capture itself, even
+/// when the destination would independently refuse a pinned worker input.
+/// Otherwise crossing errors take precedence over the job's body rules.
 priv fn own_judged_diags(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, rules: Vec<CheckDiag>, crossing: Vec<CheckDiag>) -> Vec<blood.Diag> {
-    let out = [render_diag(g, d) for d in crossing]
+    let out: Vec<blood.Diag> = []
+    if crossing.len() > 0 {
+        for d in rules { if d.code is .ContinuationEscapes { out.push(render_diag(g, d)) } }
+        for d in crossing { out.push(render_diag(g, d)) }
+    }
     for d in rules {
+        if crossing.len() > 0 && d.code is .ContinuationEscapes { continue }
         let diag = render_diag(g, d)
         diag_generic_borrow(g, env, domains, d, mut diag.args)
         diag_slice_loan(g, domains, d, mut diag.args)

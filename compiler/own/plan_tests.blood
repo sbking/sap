@@ -520,7 +520,8 @@ priv fn pt_def_run(c: PtDefCase) -> (bool, bool) {
     let env = pt_view_env(g)
     env.header.slots.push(compiler.BirSlot { id: 1, name: "y", ty: c.y_ty.to_u32(), kind: compiler.BirSlotKind.Local })
     let defs = own_temp_defs(g, TempDefMode.Unique)
-    (plan_view_def_loans_safe(env, g, [], defs, t0), check_view_def_loans_safe(g, defs, t0))
+    let sigs = blood.Sigs { slot: [], defs: [], sigs: [], edges: [] }
+    (plan_view_def_loans_safe(env, g, [], defs, t0), check_view_def_loans_safe(g, sigs, defs, t0))
 }
 
 /// 1 when the planner admits `c`'s call, 0 when it refuses it, and 2 when the checker admits

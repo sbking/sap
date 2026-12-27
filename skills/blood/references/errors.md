@@ -60,6 +60,8 @@ The parser can report a specific code such as `unclosed_delimiter` or fall back 
 | `convention_mismatch` | a parameter's read/`mut`/`move` convention and the argument's disagree | write `mut x`/`move x` at the call, or drop it |
 | `linear_copy` | copying a `linear` value | move it, and sink it exactly once |
 | `linear_not_consumed` | a `linear` value that is never consumed | pass it on, or close it |
+| `continuation_escapes_handler` | a handler clause stores, returns, captures, or passes its continuation | consume it inside the clause with `resume(move k, value)` or `abort(move k)` |
+| `borrow_across_suspend` | a borrow of a frame local could outlive its stack address | finish the borrow before suspending, move an owned value, or borrow from outside `handle` |
 | `service_wiring` | a `provide` whose capability the function cannot hold, or a call with no provider | list it in `needs`, or provide it at a root (`main`, test) |
 | `layer_service_mismatch` | a layer provided for a different service | provide a layer of that service |
 | `layer_captures_borrow` | a `provide` wiring captures a borrow | give the layer an owned value |

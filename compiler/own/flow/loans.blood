@@ -1198,6 +1198,7 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
     flow_seed_param_behind(ctx, mut loans)
     flow_seed_use_loans(ctx, holders, mut loans)
     let defs = own_temp_defs(g, TempDefMode.Last)
+    loans.prompts = flow_prompt_captures(ctx, defs)
     let has_cl_own = body_has_closure(d) || d.type_own.any(|o| is_closure_own_root(o))
     let unique_defs: Vec<Option<blood.cfg.OpId>> = if oracle.closure_keeps.len() > 0 { own_temp_defs(g, .Unique) } else { [] }
     // Lazily memoizes `sg_ty_may_borrow` per `TyId` for callable `mut` sinks, non-lent takes,
@@ -1214,6 +1215,7 @@ priv fn flow_loans(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, m: ModeRes
     for oi in 0..g.ops.rows.len() {
         let id: blood.cfg.OpId = blood.Ordinal.of(oi)
         let op = g.ops.rows[oi]
+        if op is .HandlerEvent { dst, event, part: .Cont } { flow_continuation_loans(ctx, defs, holders, id, dst, event, mut loans) }
         if op is .Call { callee: .Local(local), conventions, .. }
             && local < g.header.param_count
             && conventions.any({ c => c is .Mut }) {

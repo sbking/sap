@@ -1,0 +1,340 @@
+namespace blood.own
+
+test "effect handles use the canonical standard library origins" {
+    for name in ["Resume", "MultiResume"] {
+        let origin = tt_derived_origin("std.effect", name)
+        assert continuation_mode(origin).is_some()
+        assert nominal_crossing(origin) is .Pinned
+        assert continuation_mode(tt_derived_origin("app", name)).is_none()
+    }
+}
+
+priv const EFFECT_SOURCE: str = """
+namespace app
+struct Pair { a: u64, b: u64 }
+linear struct File { raw: u64 }
+effect Pause {
+    fn stop() -> ()
+    fn read(v: Pair) -> ()
+    fn open() -> File
+}
+fn close(move file: File) { let File { .. } = move file }
+fn wait() needs { Pause } { Pause.stop() }
+fn open() -> File needs { Pause } { Pause.open() }
+fn forward(p: Pair) needs { Pause } { Pause.read(p) }
+fn change(mut p: Pair) needs { Pause } { Pause.stop(); p.a = 1 }
+fn use(v: view Pair) -> u64 { v.a }
+fn borrowed(v: view Pair) needs { Pause } { Pause.stop(); let _ = use(v) }
+fn take(move p: Pair) needs { Pause } { Pause.stop(); let _ = p.a }
+fn number(n: u64) needs { Pause } { Pause.stop(); let _ = n }
+
+"""
+
+priv fn effect_probe(source: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    compile_probe_closed("${EFFECT_SOURCE}${source}", ".run")?
+}
+
+test "a perform or a suspending call can abort before the normal close" {
+    for suspend in ["Pause.stop()", "wait()"] {
+        let prefix = "fn run() needs { Pause } { let file = File { raw: 1 }"
+        let leaked = effect_probe("$prefix; $suspend; close(move file) }")?
+        assert leaked.cfg.blocks.rows.any({ b => b.term is .Abort })
+        assert leaked.verdict == "linear_not_consumed"
+        let guarded = effect_probe("$prefix; defer close(move file); $suspend }")?
+        assert guarded.cfg.blocks.rows.any({ b => b.term is .Abort })
+        assert guarded.verdict == "accepted"
+    }
+}
+
+test "a linear suspend result is owed only on the normal edge" {
+    for make in ["Pause.open()", "open()"] {
+        let p = effect_probe("fn run() needs { Pause } { close($make) }")?
+        assert p.verdict == "accepted"
+        let bad = effect_probe("fn run() needs { Pause } { let file = $make }")?
+        assert bad.verdict == "linear_not_consumed"
+        let planted = false
+        for b in p.cfg.blocks.rows {
+            let .Fallible { abort: .Some(abort) } = b.term else { continue }
+            let op = p.cfg.op_view(b.ops[b.ops.len() - 1])
+            let .Some(value) = op.defined_temp() else { fail NotFound {} }
+            let edge = p.cfg.blocks.rows[blood.Ordinal.index(abort)].clone()
+            edge.term = .Return { value }
+            blood.put(mut p.cfg.blocks, abort, move edge)?
+            planted = true
+            break
+        }
+        assert planted
+        assert probe_actual(p) == "use_after_move"
+    }
+}
+
+test "suspension rejects live local views and borrowed arguments" {
+    for body in [
+        "let v: view Pair = pair; Pause.stop(); let _ = use(v)",
+        "let v: view Pair = pair; wait(); let _ = use(v)",
+        "let v: view Pair = pair; borrowed(v)",
+        "forward(pair)", "change(mut pair)", "Pause.read(pair)",
+    ] {
+        let p = effect_probe("fn run() needs { Pause } { let pair = Pair { a: 1, b: 2 }; $body }")?
+        assert p.cfg.blocks.rows.any({ b => b.term is .Abort })
+        assert p.verdict == "borrow_across_suspend"
+    }
+    let moved = effect_probe("fn run(move pair: Pair) needs { Pause } { forward(pair) }")?
+    assert moved.verdict == "borrow_across_suspend"
+}
+
+test "suspension allows outer storage and local borrows that have ended" {
+    for code in [
+        "fn run(pair: Pair) needs { Pause } { let v: view Pair = pair; Pause.stop(); let _ = use(v) }",
+        "fn run(mut pair: Pair) needs { Pause } { change(mut pair) }",
+        "fn run(pair: Pair) needs { Pause } { forward(pair); Pause.read(pair) }",
+        "fn run(pair: Pair) needs { Pause } { let v: view Pair = pair; borrowed(v) }",
+        "fn run() needs { Pause } { let pair = Pair { a: 1, b: 2 }; number(pair.a); take(move pair) }",
+        "fn run() needs { Pause } { let s: view str = \"static\"; Pause.stop(); let _ = s.len }",
+        "fn run() needs { Pause } { let pair = Pair { a: 1, b: 2 }; let v: view Pair = pair; let _ = use(v); Pause.stop() }",
+    ] {
+        let p = effect_probe(code)?
+        assert p.cfg.blocks.rows.any({ b => b.term is .Abort })
+        assert p.verdict == "accepted"
+    }
+}
+
+/// Give the fixture the standard nominal identities. Keep the front end's
+/// actual moves, captures and unwind chains, replacing only the placeholder
+/// operation calls with the corresponding control-effect operations.
+priv fn handler_probe(handle: str, source: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let kty = "std.effect.$handle<u64, ()>"
+    let p = compile_probe_closed("""
+namespace std
+trait Discard {}
+struct Box<T> { item: T }
+fn lin_push<T: ?Discard>(mut b: buf<T>, move x: T) = @intrinsic("buf_push")
+namespace std.effect
+linear struct $handle<T, R> { raw: u64 }
+namespace app
+fn event(tag: u64) -> $kty { $kty { raw: tag } }
+fn cancel(move k: $kty) { let std.effect.$handle { .. } = move k }
+fn send(move k: $kty, move x: u64) { let std.effect.$handle { .. } = move k }
+fn again(mut k: $kty, move x: u64) {}
+fn resumed_view(move k: $kty, move x: u64) -> view u64 { let std.effect.$handle { .. } = move k; x }
+fn pass<U: ?Discard>(move x: U) -> U { x }
+fn hold(f: () -> u64) -> u64 { f() }
+fn inspect(k: $kty) -> u64 { 1 }
+fn observe(v: view u64) -> u64 { 1 }
+linear struct Stored { inner: $kty }
+linear enum Wrapped { Some { inner: $kty } }
+$source
+""", ".run")?
+    assert p.cfg.blocks.rows.len() > 0
+    let d = build_body_domains_with(p.cfg, p.env, p.callees)?
+    let seen = false
+    for oi in 0..p.cfg.ops.rows.len() {
+        let .Call { dst, args, type_args, conventions } = p.cfg.ops.rows[oi] else { continue }
+        if type_args.len() > 0 { continue }
+        let id: blood.cfg.OpId = blood.Ordinal.of(oi)
+        if !seen && args.len() == 1 && args[0] is .Temp { temp } && continuation_type(d, p.cfg.temp_ty(dst)) {
+            blood.put(mut p.cfg.ops, id, .HandlerEvent { dst, event: temp, part: .Cont { op: 0 } })?
+            seen = true
+        } else if seen && args.len() == 1 && continuation_type(d, sg_arg_ty(p.cfg, args[0])) && conventions[0] is .Move {
+            blood.put(mut p.cfg.ops, id, .ContAbort { dst, k: args[0] })?
+        } else if seen && args.len() == 2 && continuation_type(d, sg_arg_ty(p.cfg, args[0])) {
+            blood.put(mut p.cfg.ops, id, .ContResume { dst, k: args[0], value: args[1], multi: handle == "MultiResume", by_move: conventions[0] is .Move })?
+        }
+    }
+    assert seen
+    // Unwind templates mark calls for failure suppression. A replaced abort
+    // is infallible and no longer a Call, just as in a native handler CFG.
+    p.cfg.suppressed_calls = [id for id in p.cfg.suppressed_calls if p.cfg.op_view(id) is .Call]
+    p.cfg.validate()?
+    p
+}
+
+test "handler continuation must be consumed once on every structured path" {
+    for name in ["Resume", "MultiResume"] {
+        for tail in ["", "if flag { return }; cancel(move k)", "cancel(move k)", "send(move k, 0)", "defer cancel(move k); if flag { return }"] {
+            let p = handler_probe(name, "fn run(flag: bool) { let k = event(1); $tail }")?
+            let actual = probe_actual(p)
+            assert actual == (if tail == "" || tail.starts_with("if") { "linear_not_consumed" } else { "accepted" })
+        }
+    }
+}
+
+test "continuations cannot become results, fields or generic arguments" {
+    for name in ["Resume", "MultiResume"] {
+        let kty = "std.effect.$name<u64, ()>"
+        for code in [
+            "fn run() -> $kty { event(1) }",
+            "fn run() -> Stored { Stored { inner: event(1) } }",
+            "fn run() -> Wrapped { Wrapped.Some { inner: event(1) } }",
+            "fn run() -> ($kty, u64) { (event(1), 0) }",
+            "fn run() -> [$kty; 1] { [event(1)] }",
+            "fn run() -> std.Box<$kty> { std.Box<$kty> { item: event(1) } }",
+            "fn run(mut dst: std.Vec<$kty>) { std.lin_push<$kty>(mut dst.items, event(1)) }",
+            "fn run() { let k = event(1); let _ = inspect(k); cancel(move k) }",
+            "fn run() { let k = event(1); let _ = hold(|| inspect(k)); cancel(move k) }",
+            "fn run(mut outer: $kty) { outer = event(1) }",
+            "fn run() -> $kty { pass<$kty>(event(1)) }",
+        ] {
+            let p = handler_probe(name, code)?
+            let actual = probe_actual(p)
+            assert actual == "continuation_escapes_handler"
+        }
+    }
+}
+
+test "mutable multi-shot resume borrows the handle and leaves one obligation" {
+    let p = handler_probe("MultiResume", "fn run() { let k = event(1); again(mut k, 1); cancel(move k) }")?
+    assert p.cfg.ops.rows.any({ op => op is .ContResume { by_move: false } })
+    assert probe_actual(p) == "accepted"
+    let leaked = handler_probe("MultiResume", "fn run() { let k = event(1); again(mut k, 1) }")?
+    assert probe_actual(leaked) == "linear_not_consumed"
+}
+
+test "a direct event temporary cannot be aborted twice" {
+    let p = handler_probe("Resume", "fn run() { cancel(event(1)) }")?
+    assert probe_actual(p) == "accepted"
+    let block = p.cfg.blocks.rows[blood.Ordinal.index(p.cfg.entry)].clone()
+    let take = for op in p.cfg.ops.rows {
+        if op is .ContAbort { k: .Temp } { break op.clone() }
+    } else { fail NotFound {} }
+    let .ContAbort { k, dst } = take else { fail NotFound {} }
+    let unit: blood.cfg.TempId = blood.Ordinal.of(p.cfg.temps.rows.len())
+    p.cfg.temps.append(p.cfg.temp_ty(dst))
+    block.ops.push(blood.Ordinal.of(p.cfg.ops.rows.len()))
+    p.cfg.ops.append(.ContAbort { dst: unit, k })
+    p.cfg.spans.append(.None)
+    blood.put(mut p.cfg.blocks, p.cfg.entry, move block)?
+    assert probe_actual(p) == "use_after_move"
+}
+
+/// Spell the prompt around the closure call explicitly so this probe is
+/// independent of the surface syntax and lowering for handle.
+priv fn prompt_probe(body: str, handler: str, clause: str) -> ProbeBody fails { std.Malformed, NotFound, blood.Rejected, blood.Unsupported } {
+    let p = handler_probe("Resume", """
+fn invoke(body: () -> (), handler: (u64) -> ()) { body() }
+fn run(mut x: u64, mut y: u64) {
+    invoke(|| { $body }, |tag: u64| { $handler })
+    let k = event(1)
+    $clause
+}
+""")?
+    let call: blood.cfg.OpId = for oi in 0..p.cfg.ops.rows.len() {
+        if p.cfg.ops.rows[oi] is .Call { break blood.Ordinal.of(oi) }
+    } else { fail NotFound {} }
+    let .Call { dst, args } = p.cfg.op(call) else { fail NotFound {} }
+    let .Temp { temp: closure } = args[0] else { fail NotFound {} }
+    let li = p.cfg.locals.rows.len()
+    let ty = p.cfg.temp_ty(closure)
+    p.cfg.locals.append(blood.cfg.CfgLocal { ty, binder: .View })
+    let place = add_local_place(mut p.cfg, li, blood.Ordinal.index(ty))
+    let fill: blood.cfg.OpId = blood.Ordinal.of(p.cfg.ops.rows.len())
+    p.cfg.ops.append(.Fill { dst: place, src: closure })
+    p.cfg.spans.append(.None)
+    let callee = blood.Callee.Local { local: li.to_u32() }
+    let token: blood.cfg.TempId = for op in p.cfg.ops.rows {
+        if op is .HandlerEvent { event } { break event }
+    } else { fail NotFound {} }
+    let defs = own_temp_defs(p.cfg, .Unique)
+    let pop = defs[blood.Ordinal.index(token)] ?? fail NotFound {}
+    let prompt: blood.cfg.TempId = blood.Ordinal.of(p.cfg.temps.rows.len())
+    p.cfg.temps.append(p.cfg.temp_ty(token))
+    let push: blood.cfg.OpId = blood.Ordinal.of(p.cfg.ops.rows.len())
+    p.cfg.ops.append(.PromptPush { dst: prompt, handler: args[1], effect: blood.SlotPath { slots: [0] }, multi: false, tail: false })
+    p.cfg.spans.append(.None)
+    blood.put(mut p.cfg.ops, call, .Call { dst, callee, args: [], type_args: [], evidence: [], conventions: [] })?
+    blood.put(mut p.cfg.ops, pop, .PromptPop { dst: token, prompt, value: .Some(dst) })?
+    for bi in 0..p.cfg.blocks.rows.len() {
+        let block = p.cfg.blocks.rows[bi].clone()
+        let ops: Vec<blood.cfg.OpId> = []
+        for id in block.ops {
+            if id == call { ops.push(fill); ops.push(push) }
+            ops.push(id)
+        }
+        block.ops = ops
+        blood.put(mut p.cfg.blocks, blood.Ordinal.of(bi), move block)?
+    }
+    p.cfg.validate()?
+    p
+}
+
+test "a live continuation holds the body captures until abort or resume" {
+    for consume in ["cancel(move k)", "send(move k, 0)"] {
+        let before = prompt_probe("let _ = x", "y = tag", "x = 2; $consume")?
+        let v = probe_actual(before)
+        assert v == "live_view" || v == "aliased_borrow"
+        let after = prompt_probe("let _ = x", "y = tag", "$consume; x = 2")?
+        let a = probe_actual(after)
+        assert a == "accepted"
+        let f = probe_flow(after)?
+        assert f.loans.metas.any({ loan => loan.role == .Result && loan.holder.is_some() && after.cfg.op_view(loan.site) is .HandlerEvent { part: .Cont } })
+    }
+}
+
+test "mutable handler state is exclusive even when a clause aborts immediately" {
+    for body in ["let _ = x", "x = 1"] {
+        let p = prompt_probe(body, "x = tag", "cancel(move k)")?
+        let v = probe_actual(p)
+        assert v == "live_view" || v == "aliased_borrow"
+    }
+}
+
+test "a borrowed resume result keeps the captured lender locked" {
+    let p = prompt_probe("let _ = x", "y = tag", "let v = resumed_view(move k, 0); x = 1; let _ = observe(v)")?
+    assert probe_actual(p) == "live_view"
+}
+
+test "failure and abort edges have no result and still owe pre-call linear locals" {
+    for guarded in [true, false] {
+        let p = effect_probe("""
+fn peek(p: Pair, flag: bool) -> view Pair fails { std.NotFound } {
+    if flag { fail std.NotFound {} }
+    p
+}
+fn run(pair: Pair, flag: bool) -> u64 needs { Pause } fails { std.NotFound } {
+    let file = File { raw: 1 }
+    defer close(move file)
+    wait()
+    let v = peek(pair, flag)?
+    use(v)
+}
+""")?
+        assert p.verdict == "accepted"
+        let bi = for i in 0..p.cfg.blocks.rows.len() {
+            if p.cfg.blocks.rows[i].term is .Fallible { failures } && failures.len() > 0 { break i }
+        } else { fail NotFound {} }
+        let block = p.cfg.blocks.rows[bi].clone()
+        let .Fallible { ok, failures } = block.term else { fail NotFound {} }
+        let .Call { dst } = p.cfg.op_view(block.ops[block.ops.len() - 1]) else { fail NotFound {} }
+        let failure = failures[0].to
+        // Start with the real unwind. Plant a bug on only this call's
+        // abort edge, leaving normal, failure and wait cleanups intact.
+        let abort: blood.cfg.BlockId = for b in p.cfg.blocks.rows {
+            if b.term is .Fallible { abort: .Some(saved) } { break saved }
+        } else { fail NotFound {} }
+        if !guarded {
+            abort = blood.Ordinal.of(p.cfg.blocks.rows.len())
+            p.cfg.blocks.append(blood.cfg.Block { ops: [], term: .Abort, loop_head: .None })
+        }
+        block.term = .Fallible { ok, failures: failures.clone(), abort: .Some(abort) }
+        blood.put(mut p.cfg.blocks, blood.Ordinal.of(bi), move block)?
+        let actual = probe_actual(p)
+        assert actual == (if guarded { "accepted" } else { "linear_not_consumed" })
+        let d = build_body_domains_with(p.cfg, p.env, p.callees)?
+        let f = probe_flow(p)?
+        let path = flow_root(d, .Temp { temp: dst }) ?? fail NotFound {}
+        for bid in [ok, abort, failure] {
+            let cur = flow_cursor(p.cfg, d, f.slabs, bid)
+            assert flow_path_any(d, cur.origins, path, true) == (bid == ok)
+        }
+    }
+}
+
+test "a failing clause and a suspending clause owe k on unwind" {
+    let head = "effect Pause { fn stop() -> () }\nfn run() needs { Pause } fails { std.NotFound } { let k = event(1)"
+    for arm in ["fail std.NotFound {}", "Pause.stop(); cancel(move k)"] {
+        let p = handler_probe("Resume", "$head; $arm }")?
+        assert probe_actual(p) == "linear_not_consumed"
+    }
+    let guarded = handler_probe("Resume", "$head; defer cancel(move k); Pause.stop(); fail std.NotFound {} }")?
+    assert probe_actual(guarded) == "accepted"
+}

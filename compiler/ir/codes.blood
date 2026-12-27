@@ -101,6 +101,8 @@ pub enum Code {
     UnknownEffectOp
     EffectClauseArity
     HandleNeedsEffect
+    @blood.Name(text: "continuation_escapes_handler") ContinuationEscapes
+    BorrowAcrossSuspend
 }
 
 /// Stable oracle spelling, from the same registry as Code.

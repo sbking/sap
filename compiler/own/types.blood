@@ -69,6 +69,14 @@ pub const STD_MEM_ARENA_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0
 priv const STD_SYS_STDIO_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x96c0c0c5ad132f6e, b: 0xdbf795a2838987dd }
 pub const STD_OS_BORROWED_FD_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0xfc65663b48b52dfe, b: 0x487ee790e2bdcda9 }
 pub const STD_PINNED_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x69351f3208b27126, b: 0xe363590e5ba7d2fd }
+priv const RESUME_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x0dcd78300dc6c0f9, b: 0x34e51c9f3fe1af1c }
+priv const MULTI_RESUME_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x69f6f7280845b56e, b: 0x156beb5c1d031044 }
+
+priv fn continuation_mode(origin: blood.NominalOrigin) -> Option<blood.ServiceMode> {
+    if origin == RESUME_ORIGIN { .Some(.OneShot) }
+    else if origin == MULTI_RESUME_ORIGIN { .Some(.MultiShot) }
+    else { .None }
+}
 priv const OBJC_RAW_EXCEPTION_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0xb8219dbe81b9077e, b: 0xd4a52c06d2b86bab }
 priv const STD_PERF_HW_COUNTERS_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x72f78eb70e764105, b: 0x511eac9ee58bd4ba }
 priv const STD_PERF_SPAN_ORIGIN: blood.NominalOrigin = blood.NominalOrigin { a: 0x08f83c1e4354ae95, b: 0x3624dd5017396f6c }
@@ -93,7 +101,7 @@ pub fn nominal_crossing(origin: blood.NominalOrigin) -> NominalCrossing {
         || origin == blood.OBJC_BLOCK_ORIGIN || origin == blood.OBJC_ONCE_BLOCK_ORIGIN
         || origin == blood.OBJC_ARC_RAW_ORIGIN || origin == blood.OBJC_ID_ORIGIN || origin == blood.OBJC_RETAINED_ORIGIN
         || origin == OBJC_RAW_EXCEPTION_ORIGIN
-        || origin == STD_PINNED_ORIGIN || origin == STD_PERF_HW_COUNTERS_ORIGIN
+        || origin == STD_PINNED_ORIGIN || continuation_mode(origin).is_some() || origin == STD_PERF_HW_COUNTERS_ORIGIN
         || origin == STD_PERF_SPAN_ORIGIN || origin == STD_PERF_SAMPLER_ORIGIN { NominalCrossing.Pinned }
     else { NominalCrossing.Structural }
 }
@@ -333,6 +341,7 @@ pub struct TypeOwn {
     is_task: bool
     is_cancel_token: bool = false
     is_borrowed_fd: bool = false
+    priv continuation: Option<blood.ServiceMode> = .None
     is_linear_nominal: bool
     is_linear_enum: bool = false
     /// An enum's variant count (0 for every other type): a switch's default arm is the one left.

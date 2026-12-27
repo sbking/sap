@@ -359,6 +359,8 @@ pub fn diag_fix(d: Diag) -> str {
         }
         Code.LinearCopy => fix_unless_site(d, "a `linear` value cannot be copied: `move` it, and sink it exactly once (`close(move x)`, `send(move x)`)")
         Code.LinearNotConsumed => fix_unless_site(d, "a `linear` value must be consumed exactly once: pass it on to the function that consumes it (`close(move x)`, `send(move x)`), or return it")
+        Code.ContinuationEscapes => fix_unless_site(d, "a continuation belongs to its handler clause. Use `resume(move k, value)` or `abort(move k)` there. You can also write `defer abort(move k)`")
+        Code.BorrowAcrossSuspend => fix_unless_site(d, "suspension can move this local while it is borrowed. Finish the borrow before the effect, pass an owned value, or borrow from outside `handle`")
         Code.ServiceWiring => fix_unless_site(d, "a `provide` cannot hand this capability here, or this call has no provider: list the service in `needs { S }`, or supply a layer or an `extern service` at the root (`main`, a test)")
         Code.LayerServiceMismatch => fix_unless_site(d, "the layer provides a different service: `provide { S = L }` needs a layer of `S` itself, so declare `layer L: S` or name `S`'s own layer")
         Code.LayerCapturesBorrow => fix_unless_site(d, "a `provide` wiring captures a borrow: give the layer an owned value (`.clone()` or `.to_owned()` before the `provide`)")

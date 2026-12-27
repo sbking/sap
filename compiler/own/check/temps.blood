@@ -913,7 +913,7 @@ priv fn check_staged_view_read(g: blood.cfg.Cfg, env: blood.Sigs, mut m: TypeMem
     let sig = env.sig_view(r)
     let width = match sig.node { blood.SigNode.Struct { fields, .. } => fields.len(), _ => return false }
     if n == 2 && !(place.steps[1] is blood.cfg.Step.Field { index } && index.to_u64() < width) { return false }
-    !check_projects_temp(g, dst) && check_view_def_loans_safe(g, defs, temp)
+    !check_projects_temp(g, dst) && check_view_def_loans_safe(g, env, defs, temp)
 }
 /// Whether some `Read` or `Bind` projects a field out of `temp` with no `Deref` or `Element`
 /// (an unstaged `ExtractField`, `plan_extracting_temps`), counted or not.
@@ -931,16 +931,16 @@ priv fn check_projects_temp(g: blood.cfg.Cfg, temp: blood.cfg.TempId) -> bool {
 }
 /// `plan_view_def_loans_safe` narrowed to what the checker knows: `temp` is defined once, by a
 /// direct call that is neither a service op (a foreign one is an extern call) nor the call
-/// ending a `Term.Fallible` block (lowering reads that one's result out of its payload,
+/// returning a failure row (lowering reads that one's result out of its payload,
 /// `lower_payload`, so the planner never sees it defined by a call), with no evidence, and every
 /// argument is a plain number passed other than `mut` or a place `check_site_lends_seen` admits.
-priv fn check_view_def_loans_safe(g: blood.cfg.Cfg, defs: Vec<Option<blood.cfg.OpId>>, temp: blood.cfg.TempId) -> bool {
+priv fn check_view_def_loans_safe(g: blood.cfg.Cfg, env: blood.Sigs, defs: Vec<Option<blood.cfg.OpId>>, temp: blood.cfg.TempId) -> bool {
     let ti = blood.Ordinal.index(temp)
     if ti >= defs.len() { return false }
     let def_oi = defs[ti] ?? return false
     let blood.cfg.Op.Call { callee, args, evidence, conventions } = g.op_view(def_oi) else { return false }
     if callee is blood.Callee.Local || callee is blood.Callee.Op || evidence.len() > 0 || conventions.len() != args.len() { return false }
-    if check_ends_fallible(g, def_oi) { return false }
+    if check_call_wraps_result(g, env, def_oi, callee) { return false }
     for j in 0..args.len() {
         let ok = match args[j] {
             blood.cfg.Arg.Temp { temp: arg } => !(conventions[j] is blood.Binder.Mut) && check_plain_number(g, g.temp_ty(arg))
@@ -950,16 +950,13 @@ priv fn check_view_def_loans_safe(g: blood.cfg.Cfg, defs: Vec<Option<blood.cfg.O
     }
     true
 }
-/// Whether `oi` is the call ending a block that ends in `Term.Fallible` (always that block's last op).
-priv fn check_ends_fallible(g: blood.cfg.Cfg, oi: blood.cfg.OpId) -> bool {
-    for blk in g.blocks.rows {
-        if blk.term is blood.cfg.Term.Fallible && blk.ops.len() > 0 && blk.ops[blk.ops.len() - 1] == oi { return true }
-    }
-    false
-}
-/// Whether `lower_failures_with_owner` wraps a call's `dst` in `ResultOf` / `CallbackResult`.
+/// Only failure rows and forwarding callees wrap the result. A suspend-only
+/// `Fallible` defines the ordinary result on `ok` and nothing on `abort`.
 priv fn check_call_wraps_result(g: blood.cfg.Cfg, env: blood.Sigs, oi: blood.cfg.OpId, callee: blood.Callee) -> bool {
-    check_ends_fallible(g, oi) || g.callee_forwards(env, callee)
+    for blk in g.blocks.rows {
+        if blk.term is .Fallible { failures } && failures.len() > 0 && blk.ops.len() > 0 && blk.ops[blk.ops.len() - 1] == oi { return true }
+    }
+    g.callee_forwards(env, callee)
 }
 /// Whether `ty` is a plain integer, float or unit, which lowers to a BIR `Scalar` or `Unit`
 /// (`plan_loan_free_bits`). Never a `bool`: the verifier tracks a `bool` register.

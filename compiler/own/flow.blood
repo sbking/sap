@@ -98,6 +98,7 @@ priv enum ParamTake {
 }
 
 pub struct LoanTable {
+    priv prompts: Vec<PromptCaptures> = []
     op_loans: Vec<Vec<blood.cfg.LoanId>> = []
     copy_loans: Vec<blood.cfg.LoanId> = []
     metas: Vec<LoanMeta>
@@ -260,6 +261,7 @@ priv struct ClosureKeeps {
     priv keeps: Vec<bool>
 }
 pub struct CalleeOracle {
+    priv handler_inputs: Vec<(u32, blood.LoanKind)> = []
     /// Lazily populated only when a body has an `Op.Call` with closure captures (`op_args[oi]`
     /// holds prepended capture sites followed by call actuals); empty otherwise.
     op_args: Vec<Vec<blood.cfg.Arg>> = []

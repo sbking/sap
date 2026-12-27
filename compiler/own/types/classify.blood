@@ -830,6 +830,7 @@ priv fn type_own_range(g: TypeGrants, types: blood.Types, env: blood.Sigs, mut m
         let is_task = false
         let is_cancel_token = false
         let is_borrowed_fd = false
+        let continuation: Option<blood.ServiceMode> = .None
         let is_linear_nominal = false
         let is_linear_enum = false
         let variant_count: u32 = 0
@@ -855,6 +856,7 @@ priv fn type_own_range(g: TypeGrants, types: blood.Types, env: blood.Sigs, mut m
                     }
                     let nr = follow_refined_row(env, r)
                     let sig = env.sig_view(nr)
+                    if sig_origin(sig) is .Some(origin) { continuation = continuation_mode(origin) }
                     match sig.node {
                         blood.SigNode.Struct { ownership: blood.DeclOwnership.Linear, .. } => { is_linear_nominal = true }
                         blood.SigNode.Enum { ownership, variants, .. } => {
@@ -876,7 +878,7 @@ priv fn type_own_range(g: TypeGrants, types: blood.Types, env: blood.Sigs, mut m
             _ => ()
         }
 
-        out.push(TypeOwn { kind, kind_refused, has_closure, copyable, implicit_copy, inline_cell, linear, holds_ref, reaches_fn, has_str, owns_str, owns_non_text, owns_elements, refined_scalar, value_nominal, may_be_value_nominal, refined_view, has_param, is_str, is_scope_frame, is_task, is_cancel_token, is_borrowed_fd, is_linear_nominal, is_linear_enum, variant_count })
+        out.push(TypeOwn { kind, kind_refused, has_closure, copyable, implicit_copy, inline_cell, linear, holds_ref, reaches_fn, has_str, owns_str, owns_non_text, owns_elements, refined_scalar, value_nominal, may_be_value_nominal, refined_view, has_param, is_str, is_scope_frame, is_task, is_cancel_token, is_borrowed_fd, continuation, is_linear_nominal, is_linear_enum, variant_count })
     }
     out
 }

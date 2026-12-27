@@ -1,0 +1,244 @@
+/// A suspended frame can move. Only addresses into the frame itself become
+/// invalid. Reborrows inherit the storage of their transitive parent loans.
+namespace blood.own
+
+priv fn moves_with_frame(source: LoanSource) -> bool {
+    source is .FrameLocal | .MoveParamStorage
+}
+
+priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, mut out: CheckResult) {
+    let oi = blood.Ordinal.index(id)
+    let stride = ctx.live.loan_stride.to_u64()
+    let loans = ctx.flow.loans
+    // A loan born on normal return or dead before the call never crosses it.
+    if check_live_row_base(ctx.live.before_op_active, oi, stride) is .Some(base)
+        && check_live_row_base(ctx.live.after_op_active, oi, stride).is_some() {
+        for li in 0..loans.metas.len() {
+            if own_bit(ctx.live.before_op_active, base, li) && own_bit(ctx.live.after_op_active, base, li)
+                && moves_with_frame(loans.metas[li].source) {
+                let lender = check_loan_lender(ctx.domains, loans, li)
+                let why = Why.Loan {
+                    local: lender, lender: .None, view_holder: .None, borrow_op: .Some(loans.metas[li].site),
+                }
+                out.diags.push(CheckDiag { code: .BorrowAcrossSuspend, site: ctx.g.op_site(id), why })
+                return
+            }
+        }
+    }
+    // Even a last use can lend a stack address to the suspended callee.
+    match ctx.g.ops.rows[oi] {
+        .Call { args } | .EffectPerform { args } | .Intrinsic { args } => {
+            let actuals = oracle_call_args(ctx.oracle, oi, args)
+            for ai in 0..actuals.len() {
+                let arg = actuals[ai]
+                let path = flow_arg_path(ctx.g, ctx.domains, arg)
+                let binder = check_arg_binder(ctx.g, ctx.oracle, id, ai, actuals.len())
+                if suspend_arg_moves(ctx, cur, arg, path, binder, flow_slot_arg(loans, id, ai)) {
+                    check_note(ctx.g, mut out, id, .BorrowAcrossSuspend, path, ctx.domains)
+                    return
+                }
+            }
+        }
+        .ContResume { k, value, by_move } => {
+            for arg in [k, value] {
+                let path = flow_arg_path(ctx.g, ctx.domains, arg)
+                let binder = if !by_move && arg == k { blood.Binder.Mut } else { blood.Binder.Move }
+                if suspend_arg_moves(ctx, cur, arg, path, binder, .None) {
+                    check_note(ctx.g, mut out, id, .BorrowAcrossSuspend, path, ctx.domains)
+                    return
+                }
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn suspend_arg_moves(ctx: CheckBodyCtx, cur: StateCursor, arg: blood.cfg.Arg, path: Option<OwnPathId>, binder: blood.Binder, slot: Option<blood.cfg.LoanId>) -> bool {
+    let ty = sg_arg_ty(ctx.g, arg)
+    let by_address = binder is .Mut || (binder is .View && !flow_by_value(ctx.g, ctx.domains, ty))
+    let .Some(p) = path else { return by_address }
+    if slot is .Some(lid) && moves_with_frame(ctx.flow.loans.metas[blood.Ordinal.index(lid)].source) { return true }
+    if by_address {
+        let source = if binder is .Mut { flow_slot_source(ctx.g, ctx.domains, ctx.mode, p) }
+            else { flow_source(ctx.g, ctx.domains, ctx.mode, p) }
+        if moves_with_frame(source) { return true }
+    }
+    if !by_address && !sg_may_borrow(ctx.domains, ty) && !continuation_type(ctx.domains, ty) { return false }
+    let held = flow_inherited_words(ctx.domains, cur.origins, p)
+    flow_path_or_into(ctx.domains, cur.origins, p, true, mut held)
+    live_expand(ctx.flow.loans, mut held)
+    for li in own_bits(held, ctx.flow.loans.metas.len()) {
+        if moves_with_frame(ctx.flow.loans.metas[li].source) { return true }
+    }
+    false
+}
+
+priv fn continuation_type(d: BodyDomains, ty: blood.TyId) -> bool {
+    d.type_own[blood.Ordinal.index(ty)].continuation.is_some()
+}
+
+/// A projection out of a continuation would expose the private runtime token.
+priv fn continuation_place(ctx: CheckBodyCtx, place: blood.cfg.PlaceId) -> bool {
+    let p = ctx.g.place_view(place)
+    continuation_type(ctx.domains, p.ty) || (flow_root_ty(ctx.g, p.root) is .Some(ty) && continuation_type(ctx.domains, ty))
+}
+
+priv fn continuation_operand(ctx: CheckBodyCtx, operand: blood.cfg.Operand) -> bool {
+    match operand {
+        .Site { site } => continuation_place(ctx, ctx.g.use_site(site).place)
+        .Place { place } => continuation_place(ctx, place)
+        .Temp { temp } => continuation_type(ctx.domains, ctx.g.temp_ty(temp))
+        .Local { local } => continuation_type(ctx.domains, ctx.g.locals.rows[blood.Ordinal.index(local)].ty)
+    }
+}
+
+/// The event binder is the only local slot a handler may initialize with k.
+/// In particular a mutable capture in an outlined clause is an input.
+priv fn continuation_binder(ctx: CheckBodyCtx, defs: Vec<Option<blood.cfg.OpId>>, local: blood.LocalId, src: blood.cfg.TempId) -> bool {
+    let li = blood.Ordinal.index(local)
+    if li < ctx.g.header.param_count.to_u64() || ctx.domains.local_root_cap[li] != .Owned { return false }
+    let .Some(def) = defs[blood.Ordinal.index(src)] else { return false }
+    ctx.g.op_view(def) is .HandlerEvent { part: .Cont } && ctx.g.locals.rows[li].ty == ctx.g.temp_ty(src)
+}
+
+priv fn continuation_argument(ctx: CheckBodyCtx, k: blood.cfg.Arg, by_move: bool) -> bool {
+    if !continuation_type(ctx.domains, sg_arg_ty(ctx.g, k)) { return false }
+    let .Site { site } = k else { return true }
+    let u = ctx.g.use_site(site)
+    if ctx.g.place_view(u.place).steps.len() != 0 { return false }
+    if by_move { ctx.mode.releases[blood.Ordinal.index(site)] is .Take } else { u.how is .Mut }
+}
+
+priv fn continuation_allowed(ctx: CheckBodyCtx, defs: Vec<Option<blood.cfg.OpId>>, oi: u64) -> bool {
+    match ctx.g.ops.rows[oi] {
+        .HandlerEvent { part: .Cont } => true
+        .Fill { dst, src } => {
+            let p = ctx.g.place_view(dst)
+            p.steps.len() == 0 && p.root is .Local { local } && continuation_binder(ctx, defs, local, src)
+        }
+        .Bind { local, site } => {
+            let p = ctx.g.place_view(ctx.g.use_site(site).place)
+            p.steps.len() == 0 && p.root is .Temp { temp } && continuation_binder(ctx, defs, local, temp)
+        }
+        .Read { dst, site } => {
+            let u = ctx.g.use_site(site)
+            ctx.g.place_view(u.place).steps.len() == 0 && continuation_type(ctx.domains, ctx.g.temp_ty(dst))
+                && (u.how is .Move | .Value || ctx.mode.rpo.use_consumer[blood.Ordinal.index(site)] != u.op)
+        }
+        .ContAbort { k } => continuation_argument(ctx, k, true)
+        .ContResume { k, value, by_move, multi } => {
+            let kind = ctx.domains.type_own[blood.Ordinal.index(sg_arg_ty(ctx.g, k))].continuation
+            continuation_argument(ctx, k, by_move) && (by_move || (multi && kind is .Some(.MultiShot)))
+                && !continuation_type(ctx.domains, sg_arg_ty(ctx.g, value))
+        }
+        _ => false
+    }
+}
+
+/// Reject every user of a handle outside the event-to-binder-to-eliminator
+/// chain, including calls regardless of how a generic formal is instantiated.
+priv fn check_continuations(ctx: CheckBodyCtx, mut out: CheckResult) {
+    if !ctx.domains.type_own.any({ own => own.continuation.is_some() }) { return }
+    let defs = own_temp_defs(ctx.g, .Unique)
+    let w = ctx.mode.live_val.word_stride.to_u64()
+    for bid in ctx.mode.rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        let block = ctx.g.blocks.rows[bi]
+        let live = ctx.mode.live_val.exit_words.slice(bi * w, (bi + 1) * w)
+        mode_term_gen(ctx.g, block, mut live)
+        let pos = block.ops.len()
+        while pos > 0 {
+            pos -= 1
+            let id = block.ops[pos]
+            let oi = blood.Ordinal.index(id)
+            for ti in ctx.domains.op_touch_off[oi].to_u64()..ctx.domains.op_touch_off[oi + 1].to_u64() {
+                let operand = ctx.domains.op_touches[ti].operand
+                if !continuation_operand(ctx, operand) { continue }
+                if !continuation_allowed(ctx, defs, oi) {
+                    check_note(ctx.g, mut out, id, .ContinuationEscapes, live_operand_path(ctx.g, ctx.domains, operand), ctx.domains)
+                } else if operand is .Temp { temp } {
+                    // A direct event temp has no local standing bits. A take
+                    // must be its final use, and a loan cannot be its last.
+                    let later = own_bit(live, 0, ctx.g.locals.rows.len() + blood.Ordinal.index(temp))
+                    let access = ctx.domains.op_touches[ti].access
+                    if access is .Consume && later { check_note(ctx.g, mut out, id, .UseAfterMove, .None, ctx.domains) }
+                    if access is .Hold && !later { check_note(ctx.g, mut out, id, .LinearNotConsumed, .None, ctx.domains) }
+                }
+                break
+            }
+            mode_reverse_op_id(ctx.g, ctx.domains, id, mut live)
+        }
+        match block.term {
+            .Return { value } | .Raise { value } | .Nonlocal { value: .Some(value) } => {
+                if continuation_type(ctx.domains, ctx.g.temp_ty(value)) {
+                    check_note_at(mut out, own_point_site(ctx.g, .BeforeTerm { block: bid }), .ContinuationEscapes, .None, ctx.domains)
+                }
+            }
+            _ => ()
+        }
+        for e in block.edge_args {
+            for temp in e.args {
+                if continuation_type(ctx.domains, ctx.g.temp_ty(temp)) {
+                    check_note_at(mut out, own_point_site(ctx.g, .BeforeTerm { block: bid }), .ContinuationEscapes, .None, ctx.domains)
+                }
+            }
+        }
+    }
+}
+
+/// A register temporary has no local drop slot. Check the obligations that
+/// cross a branch on each edge, including the pre-suspension temporaries on
+/// unwind. A result born only on success cannot discharge an older obligation.
+priv fn check_effect_edges(ctx: CheckBodyCtx, mut out: CheckResult) {
+    let has_k = ctx.domains.type_own.any({ own => own.continuation.is_some() })
+    if !has_k && !ctx.g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return }
+    let live = ctx.mode.live_val
+    let w = live.word_stride.to_u64()
+    let nl = ctx.g.locals.rows.len()
+    let traps = live_unreachable_blocks(ctx.g, ctx.mode)
+    for bid in ctx.mode.rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        let blk = ctx.g.blocks.rows[bi]
+        let suspend = blk.term is .Fallible { abort: .Some }
+        if !suspend && (!has_k || ctx.mode.rpo.succs[bi].len() < 2) { continue }
+        let dst = if suspend && blk.ops.len() > 0 {
+            ctx.domains.op_def_temp[blood.Ordinal.index(blk.ops[blk.ops.len() - 1])]
+        } else { std.u32.MAX }
+        for ti in 0..ctx.g.temps.rows.len() {
+            if !own_bit(live.exit_words, bi * w, nl + ti) { continue }
+            let ty = ctx.domains.type_own[blood.Ordinal.index(ctx.g.temps.rows[ti])]
+            let obligation = ctx.mode.temp_mode[ti] == .Own && ty.linear && (suspend || ty.continuation.is_some())
+            if !obligation && ti != dst.to_u64() { continue }
+            for succ in ctx.mode.rpo.succs[bi] {
+                let si = blood.Ordinal.index(succ)
+                let used = own_bit(live.entry_words, si * w, nl + ti)
+                if ti == dst.to_u64() && blk.term is .Fallible { ok } && succ != ok {
+                    if used { check_note_at(mut out, own_point_site(ctx.g, .BeforeTerm { block: bid }), .UseAfterMove, .None, ctx.domains) }
+                } else if obligation && !used && !(si < traps.len() && traps[si]) {
+                    check_note_at(mut out, own_point_site(ctx.g, .BeforeTerm { block: bid }), .LinearNotConsumed, .None, ctx.domains)
+                    break
+                }
+            }
+        }
+    }
+}
+
+/// Handler state is exclusively borrowed for the entire dynamic extent
+/// of handle, including the body's execution before its first perform.
+priv fn check_prompt(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, mut out: CheckResult) {
+    for frame in ctx.flow.loans.prompts {
+        if frame.push != id { continue }
+        for site in frame.state {
+            let u = ctx.g.use_site(site)
+            if u.how != .Mut { continue }
+            let state = flow_path(ctx.g, ctx.domains, u.place)
+            for captured in frame.body {
+                let body = flow_path(ctx.g, ctx.domains, ctx.g.use_site(captured).place)
+                if check_mut_paths_overlap(ctx.g, ctx.env, ctx.domains, ctx.flow, cur, state, body) {
+                    check_note(ctx.g, mut out, id, .LiveView, .Some(state), ctx.domains)
+                    return
+                }
+            }
+        }
+    }
+}

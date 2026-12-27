@@ -37,7 +37,7 @@ priv fn mode_admit_temp(g: blood.cfg.Cfg, domains: BodyDomains, temp: blood.cfg.
 priv fn mode_fails_site(g: blood.cfg.Cfg) -> blood.Site {
     for b in 0..g.blocks.rows.len() {
         let term = g.blocks.rows[b].term
-        if term is blood.cfg.Term.Raise || term is blood.cfg.Term.Fallible { return own_point_site(g, blood.cfg.Point.BeforeTerm { block: blood.Ordinal.of(b) }) }
+        if term is .Raise || (term is .Fallible { failures } && failures.len() > 0) { return own_point_site(g, blood.cfg.Point.BeforeTerm { block: blood.Ordinal.of(b) }) }
     }
     own_point_site(g, blood.cfg.Point.BlockEntry { block: g.entry })
 }
@@ -166,7 +166,7 @@ priv fn mode_viewed_temps(g: blood.cfg.Cfg) -> Vec<bool> {
     let saw_oob = false
     for op in g.ops.rows {
         match op {
-            blood.cfg.Op.Call { args, conventions } => {
+            .Call { args, conventions } | .EffectPerform { args, conventions } => {
                 for ai in 0..args.len() {
                     if args[ai] is blood.cfg.Arg.Temp { temp } {
                         if ai < conventions.len() && conventions[ai] != blood.Binder.Move {
@@ -192,6 +192,12 @@ priv fn mode_viewed_temps(g: blood.cfg.Cfg) -> Vec<bool> {
             blood.cfg.Op.Assert { cond } => mode_mark_temp(mut uses, cond, TempUseKind.Viewed, mut saw_oob)
             blood.cfg.Op.Fill { src } => mode_mark_temp(mut uses, src, TempUseKind.Owned, mut saw_oob)
             blood.cfg.Op.Make { parts } => { for p in parts { mode_mark_temp(mut uses, p, TempUseKind.Owned, mut saw_oob) } }
+            .ContResume { k, value, by_move } => {
+                if k is .Temp { temp } { mode_mark_temp(mut uses, temp, if by_move { TempUseKind.Owned } else { TempUseKind.Viewed }, mut saw_oob) }
+                if value is .Temp { temp } { mode_mark_temp(mut uses, temp, .Owned, mut saw_oob) }
+            }
+            .ContAbort { k: .Temp { temp } } | .PromptPop { value: .Some(temp) } => mode_mark_temp(mut uses, temp, .Owned, mut saw_oob)
+            .PromptPush { handler: .Temp { temp } } => mode_mark_temp(mut uses, temp, .Viewed, mut saw_oob)
             _ => ()
         }
     }
@@ -338,13 +344,18 @@ priv fn mode_scan_demands(g: blood.cfg.Cfg, domains: BodyDomains, rpo: RpoCfg, c
                     if needs_owned_move(domains.type_own[blood.Ordinal.index(g.temps.rows[pti])]) { want_own[pti] = true }
                 }
             }
-            blood.cfg.Op.Call { args, conventions, .. } => {
+            .Call { args, conventions } | .EffectPerform { args, conventions } => {
                 for ai in 0..args.len() {
                     if ai < conventions.len() && conventions[ai] == blood.Binder.Move && args[ai] is blood.cfg.Arg.Temp { temp } {
                         want_own[blood.Ordinal.index(temp)] = true
                     }
                 }
             }
+            .ContResume { k, value, by_move } => {
+                if by_move && k is .Temp { temp } { want_own[blood.Ordinal.index(temp)] = true }
+                if value is .Temp { temp } { want_own[blood.Ordinal.index(temp)] = true }
+            }
+            .ContAbort { k: .Temp { temp } } | .PromptPop { value: .Some(temp) } => { want_own[blood.Ordinal.index(temp)] = true }
             blood.cfg.Op.Intrinsic { row, args, .. } => {
                 let alen = args.len()
                 for ai in 0..alen {
@@ -677,12 +688,7 @@ priv fn mode_propagate_ops(g: blood.cfg.Cfg, domains: BodyDomains, oracle: Calle
                 }
                 if mode_raise(mut state.temp_mode, ti, value) { changed = true }
             }
-            blood.cfg.Op.Make { dst, .. } => {
-                let ti = blood.Ordinal.index(dst)
-                let value = mode_owned_result(domains.type_own[blood.Ordinal.index(g.temps.rows[ti])])
-                if mode_raise(mut state.temp_mode, ti, value) { changed = true }
-            }
-            blood.cfg.Op.Closure { dst, .. } => {
+            .Make { dst } | .Closure { dst } | .EffectPerform { dst } | .HandlerEvent { dst } | .ContResume { dst } => {
                 let ti = blood.Ordinal.index(dst)
                 let value = mode_owned_result(domains.type_own[blood.Ordinal.index(g.temps.rows[ti])])
                 if mode_raise(mut state.temp_mode, ti, value) { changed = true }

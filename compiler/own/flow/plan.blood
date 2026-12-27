@@ -247,7 +247,7 @@ priv fn flow_plan_op_active(
             let .Some(into) = flow_root(d, blood.cfg.Root.Local { local }) else { return false }
             flow_slot_hit(slot_reach, into)
         }
-        blood.cfg.Op.Make { dst, .. } | blood.cfg.Op.Closure { dst, .. } => {
+        blood.cfg.Op.ContResume { dst } | blood.cfg.Op.Make { dst, .. } | blood.cfg.Op.Closure { dst, .. } => {
             if w == 0 { return false }
             let .Some(into) = flow_root(d, blood.cfg.Root.Temp { temp: dst }) else { return false }
             flow_slot_hit(slot_reach, into)
@@ -330,6 +330,30 @@ priv fn flow_plan_build(
         if state_w > 0 {
             leaf_gk.base = b * state_w
             for id in g.blocks.rows[b].ops { flow_step_standing_op(g, d, m, id, mut leaf_gk) }
+        }
+        // The suspend site's result exists only on success. Remove its origins
+        // on unwind, preserving every pre-existing slot and its standing.
+        if slot_w > 0 && g.blocks.rows[b].term is .Fallible { ok, abort: .Some }
+            && g.blocks.rows[b].ops.len() > 0 {
+            let last = g.blocks.rows[b].ops[g.blocks.rows[b].ops.len() - 1]
+            let dt = d.op_def_temp[blood.Ordinal.index(last)]
+            let off: Option<u32> = .None
+            for vi in 0..d.view_slots.len() {
+                if !d.view_slot_cross_block[vi] { continue }
+                let .Temp { temp } = d.tree.paths[blood.Ordinal.index(d.view_slots[vi])].root else { continue }
+                if blood.Ordinal.index(temp) != dt.to_u64() { continue }
+                let base = flow_alloc_narrow_row(g, bid, mut narrow_slot_kill, slot_w, off)?
+                off = .Some(base)
+                own_set(mut narrow_slot_kill, base.to_u64(), vi)
+            }
+            if off is .Some(base) {
+                let nid = flow_switch_narrow_off(g, bid, narrow_leaf_off.len())?
+                narrow_leaf_off.push(std.u32.MAX)
+                narrow_slot_off.push(base)
+                for k in 0..m.rpo.succs[b].len() {
+                    if m.rpo.succs[b][k] != ok { edge_narrow[edge_off[b].to_u64() + k] = nid }
+                }
+            }
         }
         if g.blocks.rows[b].term is blood.cfg.Term.Switch { on, arms, default } {
             if flow_switch_subject(g, d, bid, on) is .Some(subject) {

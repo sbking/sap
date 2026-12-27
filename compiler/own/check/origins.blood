@@ -1050,7 +1050,7 @@ priv fn check_arg_binder(g: blood.cfg.Cfg, oracle: CalleeOracle, id: blood.cfg.O
     } else {
         let at = arg - cap_len
         match g.ops.rows[oi] {
-            blood.cfg.Op.Call { conventions, .. } => if at < conventions.len() { conventions[at] } else { blood.Binder.View }
+            blood.cfg.Op.Call { conventions, .. } | blood.cfg.Op.EffectPerform { conventions, .. } => if at < conventions.len() { conventions[at] } else { blood.Binder.View }
             blood.cfg.Op.Intrinsic { row, args, .. } => if at < args.len() && intrinsic_arg_is_mut(g, row, args[at]) { blood.Binder.Mut } else { blood.intrinsics.binder_at(row, count, at) }
             _ => blood.Binder.View
         }
