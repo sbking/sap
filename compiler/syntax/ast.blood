@@ -110,11 +110,8 @@ pub enum Binder {
     Move { ty: Type }
 }
 
-/// The type of a closure parameter, `|..| -> R`, with an optional `fails`.
-///
-/// It names no services: a closure literal is checked against the `needs` of the scope that
-/// writes it and binds those services lexically, so a helper never declares `needs` for its
-/// callback services (E42).
+/// A closure parameter can require control effects, discharged or forwarded
+/// where the helper invokes it. Ordinary services are bound lexically.
 @derive(syntax.Canon)
 pub struct ClosureType {
     /// One input binder per parameter, each carrying its type.
@@ -124,6 +121,7 @@ pub struct ClosureType {
     /// row of the call that passes it, through the helper (`walk(t, f) -> u64 fails E`).
     /// `false` takes only closures that cannot fail.
     pub forwards_fails: bool
+    pub needs: Vec<Type> = []
 }
 
 /// A stored function value's type, `fn(A, mut B) -> R`: a capture-free, first-class `Copy`

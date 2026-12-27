@@ -124,7 +124,8 @@ priv fn dispatch_step_ty(
         | std.meta.TyNode.ClosureFrom { ty, .. } => {
             let p_oob = dispatch_push_binders(ty.params, n, mut seen, mut work)
             let r_oob = dispatch_push_ty(ty.ret.id, n, mut seen, mut work)
-            (p_oob || r_oob) && want_param
+            let needs_oob = dispatch_push_tys(ty.needs, n, mut seen, mut work)
+            (p_oob || r_oob || needs_oob) && want_param
         },
         std.meta.TyNode.Fn { ty } => {
             let p_oob = dispatch_push_binders(ty.params, n, mut seen, mut work)

@@ -90,7 +90,8 @@ priv fn schema_params_used(d: blood.Def, n: u64, mut work: u64) -> Vec<bool> fai
                 schema_push_visit(mut stack, mut visited, ty.ret.id)
             }
             std.meta.TyNode.Closure { ty } | std.meta.TyNode.ClosureFrom { ty, .. } => {
-                schema_impl_charge(mut work, ty.params.len())?
+                schema_impl_charge(mut work, ty.params.len() + ty.needs.len())?
+                for e in ty.needs { schema_push_visit(mut stack, mut visited, e.id) }
                 for p in ty.params { schema_push_visit(mut stack, mut visited, schema_binder_ty(p).id) }
                 schema_push_visit(mut stack, mut visited, ty.ret.id)
             }
@@ -572,13 +573,13 @@ priv fn schema_impl_match_enter(d: blood.Def, h: blood.Hash, pat_id: u64, s: Sch
             }
         }
         std.meta.TyNode.Closure { ty: pc } => {
-            if s.types[ty_id] is std.meta.TyNode.Closure { ty: tc } && pc.forwards_fails == tc.forwards_fails && pc.params.len() == tc.params.len() {
+            if s.types[ty_id] is std.meta.TyNode.Closure { ty: tc } && pc.forwards_fails == tc.forwards_fails && pc.needs.len() == tc.needs.len() && pc.params.len() == tc.params.len() {
                 stack.push(ImplMatchFrame { pat_id, ty_id })
                 return ImplMatchStep.Push
             }
         }
         std.meta.TyNode.ClosureFrom { ty: pc, from: pfr } => {
-            if s.types[ty_id] is std.meta.TyNode.ClosureFrom { ty: tc, from: tfr } && pc.forwards_fails == tc.forwards_fails && schema_from_eq(pfr, tfr, mut work)? && pc.params.len() == tc.params.len() {
+            if s.types[ty_id] is std.meta.TyNode.ClosureFrom { ty: tc, from: tfr } && pc.forwards_fails == tc.forwards_fails && pc.needs.len() == tc.needs.len() && schema_from_eq(pfr, tfr, mut work)? && pc.params.len() == tc.params.len() {
                 stack.push(ImplMatchFrame { pat_id, ty_id })
                 return ImplMatchStep.Push
             }
@@ -650,11 +651,11 @@ priv fn schema_impl_match_next(d: blood.Def, s: SchemaBuild, fr: ImplMatchFrame)
             _ => ImplMatchChild.Mismatch
         }
         std.meta.TyNode.Closure { ty: pc } => match s.types[fr.ty_id] {
-            std.meta.TyNode.Closure { ty: tc } => schema_impl_callable_child(pc.params, pc.ret, tc.params, tc.ret, fr.idx)
+            std.meta.TyNode.Closure { ty: tc } => schema_impl_closure_child(pc, tc, fr.idx)
             _ => ImplMatchChild.Mismatch
         }
         std.meta.TyNode.ClosureFrom { ty: pc, .. } => match s.types[fr.ty_id] {
-            std.meta.TyNode.ClosureFrom { ty: tc, .. } => schema_impl_callable_child(pc.params, pc.ret, tc.params, tc.ret, fr.idx)
+            std.meta.TyNode.ClosureFrom { ty: tc, .. } => schema_impl_closure_child(pc, tc, fr.idx)
             _ => ImplMatchChild.Mismatch
         }
         _ => ImplMatchChild.Mismatch
@@ -663,6 +664,12 @@ priv fn schema_impl_match_next(d: blood.Def, s: SchemaBuild, fr: ImplMatchFrame)
 
 priv fn schema_impl_match_elem_child(p: std.meta.Ty, t: std.meta.Ty, idx: u64) -> ImplMatchChild {
     if idx == 0u64 { ImplMatchChild.Next { pat_id: p.id, ty_id: t.id } } else { ImplMatchChild.Finished }
+}
+
+priv fn schema_impl_closure_child(p: std.meta.ClosureType, t: std.meta.ClosureType, idx: u64) -> ImplMatchChild {
+    if idx <= p.params.len() { return schema_impl_callable_child(p.params, p.ret, t.params, t.ret, idx) }
+    let i = idx - p.params.len() - 1
+    if i < p.needs.len() { .Next { pat_id: p.needs[i].id, ty_id: t.needs[i].id } } else { .Finished }
 }
 
 priv fn schema_impl_callable_child(p_params: Vec<std.meta.Binder>, p_ret: std.meta.Ty, t_params: Vec<std.meta.Binder>, t_ret: std.meta.Ty, idx: u64) -> ImplMatchChild {

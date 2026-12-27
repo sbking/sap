@@ -252,7 +252,21 @@ priv fn sig_wf_default_param_scope(types: blood.Types, dty: blood.TyId, param_id
 
 pub fn sig_wf_header(d: blood.Def, deps: blood.Sigs, types: blood.Types, generics: Vec<blood.SigGeneric>, node: blood.SigNode, siblings: Vec<blood.Def>, ids: Vec<blood.Hash>) fails { blood.Rejected, blood.Unsupported } {
     // A sealed signature never holds a checker inference variable (`TyNode.Infer`, build-time only).
-    for n in types.nodes { if n is blood.TyNode.Infer { fail missing(blood.Site.Whole, blood.Construct.TypeForm) } }
+    for n in types.nodes {
+        if n is blood.TyNode.Infer { fail missing(.Whole, .TypeForm) }
+        if n is .Closure { needs } {
+            for label in needs {
+                let row = blood.row_at(deps, label) ?? fail sig_gap(.UnsignedDep)
+                let sig = deps.sig_view(row.to_u64())
+                if !(sig.node is .Service { mode } && mode.is_control()) {
+                    fail sn_kind_mismatch(label, "a closure's `needs` row accepts only `effect` or `multishot effect` declarations")
+                }
+                if label.effect_args.len() != sig.generics.len() {
+                    fail reject(.Whole, .TypeArgument, [.Num(sig.generics.len()), .Num(label.effect_args.len())])
+                }
+            }
+        }
+    }
     let names = sig_wf_names(types, sig_wf_roots(d, deps, node, generics, siblings, ids))?
     let id_ix = if names.len() > 8 || generics.len() > 8 { sig_wf_hash_index(ids) } else { Map.new<blood.Hash, u64>() }
     for id in names {

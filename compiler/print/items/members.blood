@@ -193,7 +193,7 @@ priv fn item_params_ptr(d: blood.Def, p: blood.Presentation, xs: Vec<blood.Param
         put(mut o, param_binder_name(p, param_base + i, level_base + i)); put(mut o, "${punct_text(blood.Punct.Colon)} ")
         let ty = binder_ty(param.binder)
         if ty.id < d.types.len() && d.types[ty.id] is std.meta.TyNode.ClosureFrom { ty: ct, from } {
-            closure_head(d, p, ct, true, mut o)?; print_ceiling(p, from, param_base, level_base, xs.len(), mut o)?; closure_fails(ct, mut o)
+            closure_head(d, p, ct, true, mut o)?; print_ceiling(p, from, param_base, level_base, xs.len(), mut o)?; closure_rows(d, p, ct, mut o)?
         } else { print_type(d, p, ty, mut o)? }
         put_default_expr(d, p, param.default, mut o)?
     }; put(mut o, punct_text(blood.Punct.RParen))

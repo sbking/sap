@@ -84,7 +84,7 @@ pub enum TyNode {
     Simd { lane: TyId, width: u32 }
     Buf { elem: TyId }
     Fn { params: Vec<SigParam>, ret: TyId }
-    Closure { params: Vec<SigParam>, ret: TyId, forwards_fails: bool }
+    Closure { params: Vec<SigParam>, ret: TyId, forwards_fails: bool, needs: Vec<SlotPath> = [] }
     View { elem: TyId }
     Mut { elem: TyId }
     Variant { slot: SlotPath, variant: u32 }
@@ -165,8 +165,7 @@ pub fn ty_kid(t: Types, id: TyId, i: u64) -> TyId {
     match t.nodes[at] {
         TyNode.Tuple { items } => if i < items.len() { items[i] } else { ty_absent() }
         TyNode.Named { args, .. } => if i < args.len() { args[i] } else { ty_absent() }
-        TyNode.Fn { params, ret } | TyNode.Closure { params, ret, .. } =>
-            if i < params.len() { params[i].ty } else if i == params.len() { ret } else { ty_absent() }
+        TyNode.Fn | TyNode.Closure => ty_child_at(t.nodes[at], i) ?? ty_absent()
         _ => ty_absent()
     }
 }
@@ -176,6 +175,22 @@ priv fn ty_binders_same(ps: Vec<SigParam>, qs: Vec<SigParam>) -> bool {
     if ps.len() != qs.len() { false } else {
         for i in 0..ps.len() { if !ps[i].binder.eq(qs[i].binder) { break false } } else { true }
     }
+}
+
+/// Child ids in a closure follow the parameter types and result with
+/// each applied label's arguments, in canonical row order.
+pub fn closure_arg_count(needs: Vec<SlotPath>) -> u64 {
+    let count: u64 = 0
+    for need in needs { count += need.effect_args.len() }
+    count
+}
+
+priv fn closure_labels_same(a: Vec<SlotPath>, b: Vec<SlotPath>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].slots != b[i].slots || a[i].forwarded != b[i].forwarded || a[i].effect_args.len() != b[i].effect_args.len() { return false }
+    }
+    true
 }
 
 /// The nodes with no child types. Same is reserved for these; a child-carrying variant without
@@ -214,8 +229,8 @@ pub fn ty_step(a: Types, x: TyId, b: Types, y: TyId, rule: ViewRule) -> TyStep {
             (TyNode.Tuple { items: xs }, TyNode.Tuple { items: ys }) => if xs.len() == ys.len() { TyStep.Kids { count: xs.len() } } else { TyStep.Differ }
             (TyNode.Fn { params: ps, .. }, TyNode.Fn { params: qs, .. }) =>
                 if ty_binders_same(ps, qs) { TyStep.Kids { count: ps.len() + 1 } } else { TyStep.Differ }
-            (TyNode.Closure { params: ps, forwards_fails: f, .. }, TyNode.Closure { params: qs, forwards_fails: g, .. }) =>
-                if f == g && ty_binders_same(ps, qs) { TyStep.Kids { count: ps.len() + 1 } } else { TyStep.Differ }
+            (TyNode.Closure { params: ps, forwards_fails: f, needs: ns, .. }, TyNode.Closure { params: qs, forwards_fails: g, needs: ms, .. }) =>
+                if f == g && ty_binders_same(ps, qs) && closure_labels_same(ns, ms) { TyStep.Kids { count: ps.len() + 1 + closure_arg_count(ns) } } else { TyStep.Differ }
             (l, r) => if l.eq(r) && ty_leaf(l) { TyStep.Same } else { TyStep.Differ }
         }
     }
@@ -275,7 +290,11 @@ pub fn ty_node_hash(node: TyNode) -> u64 {
         TyNode.Simd { lane, width } => fnv_mix_u64(fnv_mix_u64(fnv_mix_u64(b, 12u64), Ordinal.index(lane)), width.to_u64())
         TyNode.Buf { elem } => fnv_mix_u64(fnv_mix_u64(b, 13u64), Ordinal.index(elem))
         TyNode.Fn { params, ret } => fnv_mix_u64(ty_hash_params(fnv_mix_u64(b, 14u64), params), Ordinal.index(ret))
-        TyNode.Closure { params, ret, forwards_fails } => fnv_mix_u64(fnv_mix_u64(ty_hash_params(fnv_mix_u64(b, 15u64), params), Ordinal.index(ret)), if forwards_fails { 1u64 } else { 0u64 })
+        TyNode.Closure { params, ret, forwards_fails, needs } => {
+            let h = fnv_mix_u64(fnv_mix_u64(ty_hash_params(fnv_mix_u64(b, 15u64), params), Ordinal.index(ret)), if forwards_fails { 1u64 } else { 0u64 })
+            for need in needs { h = ty_hash_ids(ty_hash_slot(h, need), need.effect_args) }
+            h
+        }
         TyNode.View { elem } => fnv_mix_u64(fnv_mix_u64(b, 16u64), Ordinal.index(elem))
         TyNode.Mut { elem } => fnv_mix_u64(fnv_mix_u64(b, 17u64), Ordinal.index(elem))
         TyNode.Variant { slot, variant } => fnv_mix_u64(ty_hash_slot(fnv_mix_u64(b, 18u64), slot), variant.to_u64())
@@ -540,6 +559,12 @@ priv fn detach_push_kids(pool: Types, at: u64, mut stack: Vec<DetachFrame>) {
             while i > 0 { i = i - 1; stack.push(DetachFrame { at: Ordinal.index(items[i]), exit: false }) }
         }
         TyNode.Fn { params, ret } | TyNode.Closure { params, ret, .. } => {
+            if pool.nodes[at] is .Closure { needs } {
+                for k in 0..needs.len() {
+                    let args = needs[needs.len() - k - 1].effect_args
+                    for j in 0..args.len() { stack.push(DetachFrame { at: Ordinal.index(args[args.len() - j - 1]), exit: false }) }
+                }
+            }
             stack.push(DetachFrame { at: Ordinal.index(ret), exit: false })
             let i = params.len()
             while i > 0 { i = i - 1; stack.push(DetachFrame { at: Ordinal.index(params[i].ty), exit: false }) }
@@ -560,9 +585,7 @@ priv fn detach_rebuild(pool: Types, memo: DetachMemo, at: u64) -> TyNode {
         TyNode.View { elem } => TyNode.View { elem: detach_remap(memo, elem) }
         TyNode.Mut { elem } => TyNode.Mut { elem: detach_remap(memo, elem) }
         TyNode.Fn { params, ret } => TyNode.Fn { params: [SigParam { binder: p.binder, ty: detach_remap(memo, p.ty) } for p in params], ret: detach_remap(memo, ret) }
-        TyNode.Closure { params, ret, forwards_fails } => TyNode.Closure {
-            params: [SigParam { binder: p.binder, ty: detach_remap(memo, p.ty) } for p in params],
-            ret: detach_remap(memo, ret), forwards_fails }
+        TyNode.Closure => ty_with_children(pool.nodes[at], [detach_remap(memo, t) for t in ty_children(pool.nodes[at])])
         leaf => leaf.clone()
     }
 }
@@ -605,7 +628,7 @@ pub fn lossless_int_cast_tys(types: Types, src: TyId, dst: TyId) -> bool {
 }
 
 /// Child `i` in signature order, without materializing a vector. A function
-/// or closure visits its parameters first, then its result.
+/// or closure visits parameters, result, then control-effect arguments.
 pub fn ty_child_at(n: TyNode, i: u64) -> Option<TyId> {
     match n {
         TyNode.Named { args } | TyNode.Tuple { items: args } => if i < args.len() { .Some(args[i]) } else { .None }
@@ -613,7 +636,16 @@ pub fn ty_child_at(n: TyNode, i: u64) -> Option<TyId> {
         | TyNode.View { elem } | TyNode.Mut { elem } | TyNode.Simd { lane: elem } =>
             if i == 0 { .Some(elem) } else { .None }
         TyNode.Fn { params, ret } | TyNode.Closure { params, ret } => {
-            if i < params.len() { .Some(params[i].ty) } else if i == params.len() { .Some(ret) } else { .None }
+            if i < params.len() { return .Some(params[i].ty) }
+            if i == params.len() { return .Some(ret) }
+            if n is .Closure { needs } {
+                let k = i - params.len() - 1
+                for label in needs {
+                    if k < label.effect_args.len() { return .Some(label.effect_args[k]) }
+                    k -= label.effect_args.len()
+                }
+            }
+            .None
         }
         TyNode.Unit | TyNode.Never | TyNode.Bool | TyNode.Int | TyNode.Float
         | TyNode.Str | TyNode.Param | TyNode.Variant | TyNode.Infer => .None
@@ -643,7 +675,14 @@ pub fn ty_with_children(n: TyNode, kids: Vec<TyId>) -> TyNode {
         TyNode.Mut => TyNode.Mut { elem: kids[0] }
         TyNode.Simd { width, .. } => TyNode.Simd { lane: kids[0], width }
         TyNode.Fn { params, .. } => TyNode.Fn { params: [SigParam { binder: params[i].binder, ty: kids[i] } for i in 0..params.len()], ret: kids[params.len()] }
-        TyNode.Closure { params, forwards_fails, .. } => TyNode.Closure { params: [SigParam { binder: params[i].binder, ty: kids[i] } for i in 0..params.len()], ret: kids[params.len()], forwards_fails }
+        TyNode.Closure { params, forwards_fails, needs, .. } => {
+            let row = needs.clone()
+            let k = params.len() + 1
+            for label in mut row {
+                for arg in mut label.effect_args { arg = kids[k]; k += 1 }
+            }
+            TyNode.Closure { params: [SigParam { binder: params[i].binder, ty: kids[i] } for i in 0..params.len()], ret: kids[params.len()], forwards_fails, needs: row }
+        }
         TyNode.Unit | TyNode.Never | TyNode.Bool | TyNode.Int | TyNode.Float | TyNode.Str | TyNode.Param | TyNode.Variant | TyNode.Infer => n.clone()
     }
 }

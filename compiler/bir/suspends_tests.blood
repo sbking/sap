@@ -629,14 +629,16 @@ test "suspends: a sealed abort row identifies replayable sites without a prompt 
         si(.Call { dst: 1, callee: 9, args: [] }),
         si(.ContResume { dst: 2, k: k.clone(), value: k, multi: false, by_move: true }),
         si(.Call { dst: 3, callee: 10, args: [] }),
+        si(.CallFn { dst: 4, callee: 3, args: [] }),
     ])])
-    for inst in 0u32..4u32 {
+    for inst in 0u32..5u32 {
         f.function.abort_sites.push(BirAbortSite { block: 0, inst, abort_block: 1, multi: inst != 3 })
     }
     m.functions = [f]
     let a = suspend_analysis_run(m, SuspendConfig { unknown_extern_suspends: false })
     assert a.may_suspend_multishot == [true] && a.may_suspend_park == [false]
-    assert [s.multishot for s in a.suspend_sites] == [true, true, true, false]
+    assert [s.multishot for s in a.suspend_sites] == [true, true, true, false, true]
+    assert a.suspend_sites[4].control && !a.suspend_sites[4].delimited
 }
 
 test "suspends: a direct perform follows the nearest prompt even with another mode in the same function" {

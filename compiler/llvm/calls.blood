@@ -1035,6 +1035,18 @@ priv fn render_call_args_ref(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirMod
         let stg: view str = if i < staged.len() { staged[i] } else { "" }
         // Direct calls rely on the callee's `declare`/`define` attributes; indirect calls emit
         // `PtrAlias.Shared` for staged and unstaged arguments alike (`call_ptr_param_attr`).
+        if fe.cont_call is .Some(active) && !active.callbacks.is_empty() {
+            let literal: Option<u32> = for (index, reg) in active.callbacks {
+                if index.to_u64() == i { break .Some(reg) }
+            } else { .None }
+            if literal is .Some(reg) {
+                let cell = cont_callback_slot(active.state_id, i.to_u32())
+                let pair = cont_pin_callback(mut e, mut fe, c, m, reg, args[i], cell)?
+                push_arg_sep(mut list)
+                list.push("${call_ptr_param_attr(kind, pa)} $pair")
+                continue
+            }
+        }
         let slot = CallArgSlot { idx: i, kind, want, stg }
         match args[i] {
             BirCallArg.ByValue { reg, convention } => {

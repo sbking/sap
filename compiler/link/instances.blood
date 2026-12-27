@@ -391,11 +391,17 @@ priv fn close_type_expand(mut k: CanonInstKey, ctx: CloseTypeCtx, idx: u64, dept
             if rch + 1u32 > ht { ht = rch + 1u32 }
             blood.TyNode.Fn { params: ps, ret: rty }
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
             let ps = close_type_params(mut k, ctx, params, depth + 1, mut ix, mut memo, mut ht)?
             let (rty, rch) = close_type_memo(mut k, ctx, ret, depth + 1, mut ix, mut memo, true)?
             if rch + 1u32 > ht { ht = rch + 1u32 }
-            blood.TyNode.Closure { params: ps, ret: rty, forwards_fails }
+            let row: Vec<blood.SlotPath> = []
+            for need in needs {
+                let label = close_type_slot(mut k, ctx.source, need)?
+                label.effect_args = close_type_list(mut k, ctx, need.effect_args, depth + 1, mut ix, mut memo, mut ht)?
+                row.push(label)
+            }
+            blood.TyNode.Closure { params: ps, ret: rty, forwards_fails, needs: row }
         }
         blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int { .. }
         | blood.TyNode.Float { .. } | blood.TyNode.Str => t.clone()
@@ -896,7 +902,17 @@ priv fn canon_ok_ty(k: CanonInstKey, id: blood.TyId, depth: u32, mut nd: u64, mu
             canon_ok_def(k, slot.slots[0].to_u64(), mut nd)
         blood.TyNode.Slice { elem } | blood.TyNode.Array { elem, .. } | blood.TyNode.Buf { elem } | blood.TyNode.View { elem } | blood.TyNode.Mut { elem } | blood.TyNode.Simd { lane: elem, .. } => self(k, elem, depth + 1, mut nd, mut nt)
         blood.TyNode.Tuple { items } => for a in items { if !self(k, a, depth + 1, mut nd, mut nt) { break false } } else { true }
-        blood.TyNode.Fn { params, ret } | blood.TyNode.Closure { params, ret, .. } => (for p in params { if !self(k, p.ty, depth + 1, mut nd, mut nt) { break false } } else { true }) && self(k, ret, depth + 1, mut nd, mut nt)
+        blood.TyNode.Fn { params, ret } | blood.TyNode.Closure { params, ret, .. } => {
+            for p in params { if !self(k, p.ty, depth + 1, mut nd, mut nt) { return false } }
+            if !self(k, ret, depth + 1, mut nd, mut nt) { return false }
+            if k.types.nodes[idx] is .Closure { needs } {
+                for need in needs {
+                    if need.forwarded || need.slots.len() != 1 || !canon_ok_def(k, need.slots[0].to_u64(), mut nd) { return false }
+                    for a in need.effect_args { if !self(k, a, depth + 1, mut nd, mut nt) { return false } }
+                }
+            }
+            true
+        }
         blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int { .. }
         | blood.TyNode.Float { .. } | blood.TyNode.Str => true
     }

@@ -1019,7 +1019,7 @@ pub fn push_call_fn(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, dst:
             let n = fresh_tmp(mut fe)
             emit_ir1(mut e.out, fe, "  %fcv_~n = load { ptr, ptr }, ptr ~0, align ~p\n  %fct_~n = extractvalue { ptr, ptr } %fcv_~n, 0\n  %fce_~n = extractvalue { ptr, ptr } %fcv_~n, 1\n", n, ir_id("%areg_", callee.to_u64()))
             if fe.cont_call is Option.Some(ac) && ac.resume_slot_ptr.len() > 0u64 {
-                emit_ir1(mut e.out, fe, "  store ptr %fct_~n, ptr ~0, align ~p\n", n, ac.resume_slot_ptr)
+                emit_ir1(mut e.out, fe, "  store { ptr, ptr } %fcv_~n, ptr ~0, align ~p\n", n, ac.resume_slot_ptr)
             }
             let abi = for_fn_type(m, mut e.memo.abi, params, ret)
             if std.mem.replace(mut fe.pending_prompt, Option<u32>.None) is .Some(reg) {

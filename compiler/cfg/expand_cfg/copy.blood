@@ -127,10 +127,16 @@ priv fn x_import_ty_node(mut x: XOut, m: XMap, mut c: XRefinedCtx, mode: XTyImpo
             let Option.Some { value: ret_out } = x_step_ty(mut x, m, mut c, mode, ret, site)? else { return Option.None }
             blood.TyNode.Fn { params: ps_out, ret: ret_out }
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
             let Option.Some { value: ps_out } = x_step_params(mut x, m, mut c, mode, params, site)? else { return Option.None }
             let Option.Some { value: ret_out } = x_step_ty(mut x, m, mut c, mode, ret, site)? else { return Option.None }
-            blood.TyNode.Closure { params: ps_out, ret: ret_out, forwards_fails }
+            let row: Vec<blood.SlotPath> = []
+            for need in needs {
+                let label = x_step_path(mut x, m, mut c, mode, need, site)? ?? return .None
+                label.effect_args = x_step_tys(mut x, m, mut c, mode, need.effect_args, site)? ?? return .None
+                row.push(label)
+            }
+            blood.TyNode.Closure { params: ps_out, ret: ret_out, forwards_fails, needs: row }
         }
         blood.TyNode.View { elem } => {
             let Option.Some { value: elem_out } = x_step_ty(mut x, m, mut c, mode, elem, site)? else { return Option.None }

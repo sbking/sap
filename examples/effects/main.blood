@@ -233,5 +233,14 @@ pub fn main() -> u8 {
     if typed_prefix(indices, false) != 42 || typed_prefix(indices, true) != 20 { return 38 }
     if typed_abort() != 21 { return 39 }
     if picked(xs) != 4 { return 40 }
+    if !all_choices() { return 41 }
+    if captures(3) != 1234 { return 42 }
+    if through_choice() != 42 { return 43 }
+    if through_pick(xs) != 12 { return 44 }
+    if inside_ask() != 42 { return 45 }
+    if prune_callback() != 12349 { return 46 }
+    if forward_captures(6) != 4212 { return 47 }
+    if repeated_calls() != 66 { return 48 }
+    if borrowed_table(6) != 128 { return 49 }
     0
 }

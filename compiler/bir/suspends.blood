@@ -557,6 +557,30 @@ pub fn BirFunction.abort_site(f: BirFunction, block: u32, inst: u64) -> Option<v
     .None
 }
 
+/// A callback literal at a suspending call is either the original register
+/// or a whole temporary staged by the CFG writer immediately before the call.
+pub fn callback_literal(f: BirFunction, block: BirBlock, ii: u64, arg: BirCallArg) -> Option<u32> {
+    let reg = match arg {
+        .ByValue { reg, convention: .Read } => reg
+        .ByPlace { place, convention: .Read } if place.projections.is_empty()
+            && place.root.to_u64() < f.slots.len() && f.slots[place.root.to_u64()].kind is .Temp => {
+            let src: Option<u32> = for i in 0..ii {
+                let op = block.insts[ii - 1 - i].op
+                if op is .StorePlace { place: dst, src } && dst.root == place.root && dst.projections.is_empty() {
+                    break .Some(src)
+                }
+                if !(op is .StorePlace | .LoadPlace) { break .None }
+            } else { .None }
+            src ?? return .None
+        }
+        _ => return .None
+    }
+    for b in f.blocks {
+        for inst in b.insts { if inst.op is .MakeStackFn { dst } && dst == reg { return .Some(reg) } }
+    }
+    .None
+}
+
 /// Resolve a statically constructed closure even when the outlined body is called
 /// indirectly. Unknown closure calls retain the existing parking fallback.
 priv fn suspend_closures(f: BirFunction) -> KnownClosures {
@@ -742,7 +766,7 @@ priv fn suspend_analysis_run(m: BirModule, cfg: SuspendConfig) -> SuspendAnalysi
                             edge_targets.push(dst)
                             edge_masks.push(scopes.lookup(site) ?? [])
                             edge_sites.push(site)
-                        } else if !cfg.sync_call_sites.contains(site) && !may_suspend[i] {
+                        } else if !controls.contains(site) && !cfg.sync_call_sites.contains(site) && !may_suspend[i] {
                             may_suspend[i] = true
                             reasons[i] = SuspendReason.IndirectCall
                         }

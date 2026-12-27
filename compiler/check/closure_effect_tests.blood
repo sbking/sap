@@ -251,3 +251,116 @@ fn run<T>(move value: T) -> T needs { Choice } {
 """, ".run")?
     assert p.verdict == "multishot_non_cloneable_capture"
 }
+
+priv const CONTROL_CALLBACK: str = """
+namespace ht
+multishot effect Choice { fn flip() -> bool }
+effect Ask { fn ask() -> bool }
+fn explore(f: || -> bool needs { Choice }) -> bool {
+    handle { f() } with Choice { flip() => true }
+}
+
+"""
+
+test "a control callback requires each of its prompts at invocation" {
+    let src = "fn run(body: || -> bool needs { Ask, Choice }) -> bool needs { Choice } { body() }"
+    assert ht_std_refusal("$CONTROL_CALLBACK$src") is .Some(.ServiceWiring)
+    let fwd = blood.own.compile_probe_expanded("""
+${HT_STD}
+${CONTROL_CALLBACK}
+fn run(body: || -> bool needs { Choice }) -> bool needs { Choice } { body() }
+""", ".run")?
+    assert fwd.verdict == "accepted"
+    fwd.cfg.validate()?
+    assert ht_abort_edge(fwd.cfg) is .Some
+}
+
+test "a literal passed to a non-inline helper can only use the granted control row" {
+    for row in ["", "needs { Ask }"] {
+        let src = "${CONTROL_CALLBACK}fn run() -> bool $row { explore(|| Ask.ask()) }"
+        assert ht_std_refusal(src) is .Some(.ServiceWiring)
+    }
+    let src = """
+${CONTROL_CALLBACK}
+fn run() -> bool {
+    handle { explore(|| Ask.ask()) } with Ask { ask() => false }
+}
+"""
+    assert ht_std_refusal(src) is .Some(.ServiceWiring)
+}
+
+test "closure control rows reject ordinary services, types and missing arguments" {
+    for head in ["service Log { fn record() }", "struct Log {}"] {
+        assert ht_refusal("namespace t\n$head\nfn run(f: || -> bool needs { Log }) {}") is .Some(.EffectKindMismatch)
+    }
+    let src = "namespace t\neffect Pick<T> { fn pick() -> T }\nfn run(f: || -> bool needs { Pick }) {}"
+    assert ht_refusal(src) is .Some(.TypeArgument)
+}
+
+test "a grant reaches a nested inline call and is discharged before the outer call" {
+    let p = blood.own.compile_probe_expanded("""
+${HT_STD}
+${CONTROL_CALLBACK}
+@inline fn once(f: () -> bool) -> bool { f() }
+fn run() -> bool { explore() { once() { Choice.flip() } } }
+""", ".run")?
+    assert p.verdict == "accepted"
+    assert ht_abort_edge(p.cfg) is .None
+}
+
+test "an indirect multishot invocation checks linear cleanup in the suspended helper" {
+    let p = blood.own.compile_probe_expanded("""
+${INLINE_CHOICE}
+linear struct File { raw: u64 }
+fn close(move file: File) { let File { .. } = move file }
+fn run(move file: File, body: || -> () needs { Choice }) needs { Choice } {
+    defer close(move file)
+    body()
+}
+""", ".run")?
+    assert p.verdict == "multishot_linear_consumed"
+}
+
+test "granted callbacks enforce linear consumption and non-cloneable owned prefixes" {
+    let linear = blood.own.compile_probe_expanded("""
+${HT_STD}
+${CONTROL_CALLBACK}
+linear struct File { raw: u64 }
+fn close(move file: File) { let File { .. } = move file }
+fn run() -> bool {
+    explore() { let f = File { raw: 1 }; defer close(move f); Choice.flip() }
+}
+""", ".run")?
+    assert linear.verdict == "multishot_linear_consumed"
+    let owner = blood.own.compile_probe_expanded("""
+${HT_STD}
+namespace std.sync
+@interior_mut
+struct Cell { raw: u64 }
+${CONTROL_CALLBACK}
+fn run() -> bool {
+    explore() { let x = std.sync.Cell { raw: 0 }; let _ = Choice.flip(); x.raw == 0 }
+}
+""", ".run")?
+    assert owner.verdict == "multishot_non_cloneable_capture"
+}
+
+test "a loan from an explicit callback cannot span a second shot" {
+    let p = blood.own.compile_probe_expanded("""
+${HT_STD}
+${INLINE_CHOICE}
+fn invoke(body: || -> () needs { Choice }) needs { Choice } { body() }
+fn observe(v: view u64) -> u64 { v }
+fn run(mut x: u64) -> view u64 {
+    handle { invoke() { x = if Choice.flip() { 1 } else { 2 } }; x } with Choice {
+        flip(k) => {
+            let a = resume(mut k, true)
+            let b = resume(move k, false)
+            let _ = observe(a)
+            b
+        }
+    }
+}
+""", ".run")?
+    assert p.verdict == "live_view"
+}

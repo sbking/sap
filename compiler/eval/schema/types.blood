@@ -167,17 +167,6 @@ priv fn schema_ty_binder_key_push(b: std.meta.Binder, mut key: str) {
     }
 }
 
-priv fn schema_ty_child_at(d: blood.Def, src_id: u64, idx: u64) -> Option<std.meta.Ty> {
-    match d.types[src_id] {
-        std.meta.TyNode.Named { args, .. } => if idx < args.len() { Option.Some(args[idx]) } else { Option.None }
-        std.meta.TyNode.Tuple { items } => if idx < items.len() { Option.Some(items[idx]) } else { Option.None }
-        std.meta.TyNode.Slice { elem } | std.meta.TyNode.Array { elem, .. } | std.meta.TyNode.Buf { elem } | std.meta.TyNode.View { elem } | std.meta.TyNode.Mut { elem } => if idx == 0 { Option.Some(elem) } else { Option.None }
-        std.meta.TyNode.Fn { ty: ft } => if idx < ft.params.len() { Option.Some(schema_binder_ty(ft.params[idx])) } else if idx == ft.params.len() { Option.Some(ft.ret) } else { Option.None }
-        std.meta.TyNode.Closure { ty: ct } | std.meta.TyNode.ClosureFrom { ty: ct, .. } => if idx < ct.params.len() { Option.Some(schema_binder_ty(ct.params[idx])) } else if idx == ct.params.len() { Option.Some(ct.ret) } else { Option.None }
-        _ => Option.None
-    }
-}
-
 priv enum SchemaTyPlan {
     Leaf { key: str, node: std.meta.TyNode },
     NamedLeaf { generic: blood.Hash },
@@ -315,6 +304,7 @@ priv fn schema_ty_finish_key(d: blood.Def, fr: SchemaTyFrame, handle_id: u64, mu
                 let flag = if forwards_fails { "1" } else { "0" }
                 let k: str = "closure("
                 for p in fr.params { schema_ty_binder_key_push(p, mut k) }
+                for i in 1..fr.kids.len() { k.push(",e${fr.kids[i].id}") }
                 k.push(")->${r.id}:${flag})")
                 k
             }
@@ -326,6 +316,7 @@ priv fn schema_ty_finish_key(d: blood.Def, fr: SchemaTyFrame, handle_id: u64, mu
                 let flag = if forwards_fails { "1" } else { "0" }
                 let k: str = "closure_from("
                 for p in fr.params { schema_ty_binder_key_push(p, mut k) }
+                for i in 1..fr.kids.len() { k.push(",e${fr.kids[i].id}") }
                 k.push(")->${r.id}:${flag}:")
                 schema_from_key_push(from, mut k, mut work)?
                 k.push(")")
@@ -366,7 +357,7 @@ priv fn schema_ty_finish(d: blood.Def, move fr: SchemaTyFrame, mut s: SchemaBuil
             match d.types[fr.src_id] {
                 std.meta.TyNode.Closure { .. } => {
                     let r = fr.kids[0]
-                    schema_push_ty(mut s, key, std.meta.TyNode.Closure { ty: std.meta.ClosureType { params: move fr.params, ret: r, forwards_fails: forwards_fails } })
+                    schema_push_ty(mut s, key, std.meta.TyNode.Closure { ty: std.meta.ClosureType { params: move fr.params, ret: r, needs: fr.kids.slice(1, fr.kids.len()), forwards_fails } })
                 }
                 _ => fail Gap { what: "schema closure node mismatch" }
             }
@@ -375,7 +366,7 @@ priv fn schema_ty_finish(d: blood.Def, move fr: SchemaTyFrame, mut s: SchemaBuil
             match d.types[fr.src_id] {
                 std.meta.TyNode.ClosureFrom { from, .. } => {
                     let r = fr.kids[0]
-                    schema_push_ty(mut s, key, std.meta.TyNode.ClosureFrom { ty: std.meta.ClosureType { params: move fr.params, ret: r, forwards_fails: forwards_fails }, from: from.clone() })
+                    schema_push_ty(mut s, key, std.meta.TyNode.ClosureFrom { ty: std.meta.ClosureType { params: move fr.params, ret: r, needs: fr.kids.slice(1, fr.kids.len()), forwards_fails }, from: from.clone() })
                 }
                 _ => fail Gap { what: "schema closure node mismatch" }
             }
@@ -393,7 +384,7 @@ priv fn schema_ty_in(owner: blood.Hash, d: blood.Def, root: std.meta.Ty, mut s: 
         let top = stack.len() - 1
         let src_id = stack[top].src_id
         let idx = stack[top].idx
-        if schema_ty_child_at(d, src_id, idx) is .Some(ct) {
+        if plan_ty_child(d.types[src_id], idx) is .Some(ct) {
             schema_impl_charge(mut work, 1u64)?
             let entered = schema_ty_enter(owner, d, ct, stack.len(), mut s, mut active, mut memo, mut stack, mut work)?
             if entered is .Some((cty, ch)) {
@@ -523,7 +514,7 @@ priv fn schema_ty_key_readonly(owner: blood.Hash, d: blood.Def, root: std.meta.T
         let top = stack.len() - 1
         let src_id = stack[top].src_id
         let idx = stack[top].idx
-        if schema_ty_child_at(d, src_id, idx) is .Some(ct) {
+        if plan_ty_child(d.types[src_id], idx) is .Some(ct) {
             schema_impl_charge(mut work, 1u64)?
             let entered = schema_ty_read_enter(owner, d, ct, stack.len(), s, mut active, mut memo, mut stack, mut work)?
             if entered is .Some(res) {
@@ -656,7 +647,7 @@ priv fn schema_known_work(d: blood.Def, owner: blood.Hash, t: std.meta.Ty, s: Sc
     loop {
         schema_impl_charge(mut work, 1u64)?
         let top = stack.len() - 1
-        match schema_ty_child_at(d, stack[top].id, stack[top].idx) {
+        match plan_ty_child(d.types[stack[top].id], stack[top].idx) {
             .Some(child) => {
                 stack[top].idx = stack[top].idx + 1
                 match schema_known_enter(d, owner, child.id, s, stack.len(), mut active, mut clean_height, mut stack, mut work)? {

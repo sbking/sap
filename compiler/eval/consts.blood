@@ -319,6 +319,13 @@ priv fn const_bake_ty_hash_inner(
                         if !const_bake_ty_edge(mut stack, cache, memo, p.ty.raw, n, mut visits, mut pending, visit_limit) { return (Option<blood.Hash>.None, true) }
                     }
                     if !const_bake_ty_edge(mut stack, cache, memo, ret.raw, n, mut visits, mut pending, visit_limit) { return (Option<blood.Hash>.None, true) }
+                    if types.nodes[id_u] is .Closure { needs } {
+                        for need in needs {
+                            for arg in need.effect_args {
+                                if !const_bake_ty_edge(mut stack, cache, memo, arg.raw, n, mut visits, mut pending, visit_limit) { return (Option<blood.Hash>.None, true) }
+                            }
+                        }
+                    }
                 }
                 blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int { .. }
                 | blood.TyNode.Float { .. } | blood.TyNode.Str | blood.TyNode.Param { .. }
@@ -406,8 +413,18 @@ priv fn const_bake_ty_hash_inner(
                     if !r_ok { safe = false }
                     blood.codec.put_hash(mut b, rh ?? return (Option<blood.Hash>.None, false))
                 }
-                blood.TyNode.Closure { params, ret, forwards_fails } => {
+                blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
                     b.push(17u8); b.push(if forwards_fails { 1u8 } else { 0u8 }); blood.codec.put_le(mut b, params.len(), 4)
+                    blood.codec.put_le(mut b, needs.len(), 4)
+                    for need in needs {
+                        bind.Pack.pack(need.slots, mut b.items)
+                        blood.codec.put_le(mut b, need.effect_args.len(), 4)
+                        for a in need.effect_args {
+                            let (ah, ok) = const_bake_ty_child(cache, memo, a, id, n)
+                            if !ok { safe = false }
+                            blood.codec.put_hash(mut b, ah ?? return (Option<blood.Hash>.None, false))
+                        }
+                    }
                     for p in params {
                         bind.Pack.pack(p.binder, mut b.items)
                         let (ph, p_ok) = const_bake_ty_child(cache, memo, p.ty, id, n)

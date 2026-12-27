@@ -251,11 +251,13 @@ pub fn parse_type(mut c: ParseCursor, mut tree: Surface) -> SurfaceTyId fails { 
         defer { c.depth = c.depth - 1 }
         let ret = parse_type_in(mut c, mut tree, .Result)?
         let from_clause = type_ceiling(mut c)?
+        let needs = parse_needs_row(mut c, mut tree)? ?? []
         let forwards_fails = type_forwards(mut c)?
         emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure {
             params: [SurfaceTypeArg { binder: Binder.View, ty: head }],
             ret: Option.Some(ret),
             from_clause,
+            needs,
             forwards_fails,
         })
     } else { head }
@@ -275,9 +277,10 @@ priv fn parse_type_head(mut c: ParseCursor, mut tree: Surface) -> (SurfaceTyId, 
         let params = type_inputs(mut c, mut tree, Punct.RParen)?;
         skip_token(mut c);
         let ret = parse_type_in(mut c, mut tree, .Result)?
-        let from_clause = type_ceiling(mut c)?;
-        let forwards_fails = type_forwards(mut c)?;
-        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params, ret: Option.Some(ret), from_clause, forwards_fails }), false)
+        let from_clause = type_ceiling(mut c)?
+        let needs = parse_needs_row(mut c, mut tree)? ?? []
+        let forwards_fails = type_forwards(mut c)?
+        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params, ret: Option.Some(ret), from_clause, needs, forwards_fails }), false)
     } else if eat_kw(mut c, Keyword.Fn) {
         expect_punct(mut c, Punct.LParen)?;
         let params = type_inputs(mut c, mut tree, Punct.RParen)?;
@@ -285,15 +288,17 @@ priv fn parse_type_head(mut c: ParseCursor, mut tree: Surface) -> (SurfaceTyId, 
         (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Fn { params, ret }), false)
     } else if eat_punct(mut c, Punct.Or) {
         let ret = type_ret(mut c, mut tree)?
-        let from_clause = type_ceiling(mut c)?;
-        let forwards_fails = type_forwards(mut c)?;
-        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params: Vec.new(), ret, from_clause, forwards_fails }), false)
+        let from_clause = type_ceiling(mut c)?
+        let needs = parse_needs_row(mut c, mut tree)? ?? []
+        let forwards_fails = type_forwards(mut c)?
+        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params: Vec.new(), ret, from_clause, needs, forwards_fails }), false)
     } else if eat_punct(mut c, Punct.Pipe) {
         let params = type_inputs(mut c, mut tree, Punct.Pipe)?;
         let ret = type_ret(mut c, mut tree)?
-        let from_clause = type_ceiling(mut c)?;
-        let forwards_fails = type_forwards(mut c)?;
-        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params, ret, from_clause, forwards_fails }), false)
+        let from_clause = type_ceiling(mut c)?
+        let needs = parse_needs_row(mut c, mut tree)? ?? []
+        let forwards_fails = type_forwards(mut c)?
+        (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.Closure { params, ret, from_clause, needs, forwards_fails }), false)
     } else if eat_view_type(mut c) {
         let (elem, allow_arrow) = parse_type_head(mut c, mut tree)?
         (emit_type(mut tree, parsed_span(c, lo), move SurfaceTypeKind.View { elem }), allow_arrow)

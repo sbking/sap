@@ -141,7 +141,7 @@ pub fn foreign_signature(env: blood.Sigs, row: u32, op: blood.SigOp) -> ForeignS
             let ci = callbacks.len().to_u8()
             let cb = match sig.types.nodes[cb_idx] {
                 blood.TyNode.Fn { params: cp, ret: cr } => c_abi_callback_seen(env, row, sig.types, cp, cr, false, at, 0, CrossingDir.Callback, mut seen)?
-                blood.TyNode.Closure { params: cp, ret: cr, forwards_fails } => c_abi_callback_seen(env, row, sig.types, cp, cr, forwards_fails, at, 0, CrossingDir.Callback, mut seen)?
+                blood.TyNode.Closure { params: cp, ret: cr, forwards_fails, needs } if needs.is_empty() => c_abi_callback_seen(env, row, sig.types, cp, cr, forwards_fails, at, 0, CrossingDir.Callback, mut seen)?
                 _ => fail ForeignRefused { at, need: ForeignNeed.Callback }
             }
             if cb.forwards_fails { cb_forwards = true }

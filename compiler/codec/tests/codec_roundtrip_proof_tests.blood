@@ -291,6 +291,7 @@ test "every type tag decodes its own kind and writes the original bytes" {
     assert proof_ty_wire(TY_TAG_MUT, [16, 1])? is .Mut
     assert proof_ty_wire(TY_TAG_TEXT, [17, 1])? is .Text
     assert proof_ty_wire(TY_TAG_CLOSURE_FROM, [18, 0, 0, 0, 0, 1, 0, 2])? is .ClosureFrom
+    assert proof_ty_wire(TY_TAG_CLOSURE, [9, 0, 0, 0, 0, 1, 3, 1, 0, 0, 0, 4, 4, 1, 0, 0, 0, 1])? is .Closure { ty } && ty.forwards_fails && ty.needs.len() == 1
     assert BINDER_TAG_VIEW == 0
     assert BINDER_TAG_MUT == 1
     assert BINDER_TAG_MOVE == 2

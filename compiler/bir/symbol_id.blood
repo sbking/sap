@@ -21,7 +21,7 @@ pub enum SymbolTypeNode {
     Array { elem: u32, len: u32 },
     Slice { elem: u32 }, Buf { elem: u32 }, View { elem: u32 }, Mut { elem: u32 },
     Fn { params: Vec<BirFnParam>, ret: u32 },
-    Closure { params: Vec<BirFnParam>, ret: u32, forwards_fails: bool },
+    Closure { params: Vec<BirFnParam>, ret: u32, forwards_fails: bool, needs: Vec<(SymbolHash, Vec<u32>)> },
 }
 
 /// Closed impl witness inside an instance's `SymbolName`.

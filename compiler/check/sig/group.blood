@@ -197,11 +197,8 @@ priv fn sig_group_collect_default_deps(members: Vec<blood.Def>, ids: Vec<blood.H
                 sig_group_push_binder_tys(ty.params, mut work)
                 work.push(ty.ret.id)
             }
-            std.meta.TyNode.Closure { ty } => {
-                sig_group_push_binder_tys(ty.params, mut work)
-                work.push(ty.ret.id)
-            }
-            std.meta.TyNode.ClosureFrom { ty, .. } => {
+            std.meta.TyNode.Closure { ty } | std.meta.TyNode.ClosureFrom { ty, .. } => {
+                for label in ty.needs { work.push(label.id) }
                 sig_group_push_binder_tys(ty.params, mut work)
                 work.push(ty.ret.id)
             }

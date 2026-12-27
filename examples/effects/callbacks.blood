@@ -1,0 +1,90 @@
+namespace effects
+
+priv fn all_choices() -> bool {
+    let pure = effects.combinators.explore(|| 42u64)
+    let both = effects.combinators.explore(|| if Choice.flip() { 10u64 } else { 20u64 })
+    pure.len() == 1 && pure[0] == 42 && both.len() == 2 && both[0] == 10 && both[1] == 20
+}
+
+priv fn captures(offset: u64) -> u64 {
+    let values: Vec<u64> = [10, 20]
+    let label = "an owned string longer than the inline limit"
+    label.push("!")
+    let trace: u64 = 0
+    let xs = effects.combinators.explore() {
+        let i: u64 = if Choice.flip() { 0 } else { 1 }
+        let j: u64 = if Choice.flip() { 1 } else { 2 }
+        trace = trace * 10 + i * 2 + j
+        values[i] + offset + label.len() + j
+    }
+    if xs.len() != 4 || xs[0] != 11 + offset + label.len() || xs[3] != 22 + offset + label.len() { return 0 }
+    trace
+}
+
+priv fn through_choice() -> u64 {
+    handle {
+        effects.combinators.with_choice(|| if Choice.flip() { 4u64 } else { 2u64 })
+    } with Choice {
+        flip(k) => resume(mut k, true) * 10 + resume(move k, false)
+    }
+}
+
+priv fn through_pick(xs: [u64]) -> u64 {
+    let rows = effects.combinators.explore_pick(xs) { effects.typed.Choice<u64>.pick(xs) }
+    if rows.len() != 2 { return 0 }
+    rows[0] * 10 + rows[1]
+}
+
+priv fn inside_ask() -> u64 {
+    let delta: u64 = 1
+    effects.combinators.ask_once() {
+        let n = Ask.ask()
+        let rows = effects.combinators.explore(|| if Choice.flip() { 1u64 } else { 0u64 })
+        n + rows[0] + delta
+    }
+}
+
+priv fn prune_callback() -> u64 {
+    let log: u64 = 0
+    let marker: u64 = 2
+    let result = handle {
+        effects.combinators.visit(mut log) { mut out =>
+            defer record(mut out, marker)
+            errdefer record(mut out, 1)
+            if Choice.flip() { 8u64 } else { 7u64 }
+        }
+    } with Choice {
+        flip(k) => { abort(move k); 9u64 }
+    }
+    log * 10 + result
+}
+
+priv fn forward_captures(offset: u64) -> u64 {
+    let trace: u64 = 0
+    let table: Vec<u64> = [10, 20]
+    let sum = handle {
+        effects.combinators.with_choice() {
+            let digit: u64 = if Choice.flip() { 1 } else { 2 }
+            record(mut trace, digit)
+            offset + table[digit - 1]
+        }
+    } with Choice {
+        flip(k) => resume(mut k, true) + resume(move k, false)
+    }
+    sum * 100 + trace
+}
+
+priv fn repeated_calls() -> u64 {
+    let trace: u64 = 0
+    let sum = handle {
+        effects.combinators.twice() {
+            let flag = Choice.flip()
+            record(mut trace, if flag { 1 } else { 2 })
+            flag
+        }
+    } with Choice {
+        flip(k) => resume(mut k, true) + resume(move k, false)
+    }
+    if trace != 112212 { return 0 }
+    sum
+}

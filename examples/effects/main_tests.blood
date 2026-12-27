@@ -84,3 +84,16 @@ test "a typed choice shares the prefix through a final resume or abort" {
     assert typed_prefix(indices, true) == 20
 }
 test "aborting a typed yield runs errdefer before defer" { assert typed_abort() == 21 }
+
+test "an explicit callback gets its own choice row and may use none of it" { assert all_choices() }
+test "resuming a callback twice keeps its owned inputs and sequential writes" { assert captures(3) == 1234 }
+test "a higher-order call forwards choices to another unit" { assert through_choice() == 42 }
+test "a typed callback gets the instantiated choice row" {
+    let xs: [u64; 2] = [4, 2]
+    assert through_pick(xs) == 42
+}
+test "a one-shot callback nests a choice handler" { assert inside_ask() == 42 }
+test "pruning a capturing callback unwinds both frames in order" { assert prune_callback() == 12349 }
+test "a forwarding call pins a capturing literal until its last shot" { assert forward_captures(6) == 4212 }
+test "a second invocation reads the same mutable callback after a resume" { assert repeated_calls() == 66 }
+test "a handled body keeps the owned locals it reads until its handler returns" { assert borrowed_table(6) == 128 }

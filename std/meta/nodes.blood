@@ -44,6 +44,7 @@ pub struct std.meta.ClosureType {
     params: Vec<std.meta.Binder>,
     ret: std.meta.Ty,
     forwards_fails: bool,
+    pub needs: Vec<std.meta.Ty> = [],
 }
 
 pub struct std.meta.FnType {

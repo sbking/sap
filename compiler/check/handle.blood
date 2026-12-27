@@ -66,7 +66,9 @@ pub fn handle_expr(env: Env, mut s: State, r: Request, effect: std.meta.Def, wri
     let inf = effect_application(env, mut s, t, written, at)?
     t.path.effect_args = subst_args(infer_closed(inf, at)?)
     for arg in t.path.effect_args {
-        if !sig_ty_is_closed(s.b.g.types, arg, false) {
+        // A rigid Copy parameter is fixed by each monomorphization. It
+        // cannot introduce a loan into the operation's result.
+        if !sig_ty_is_closed(s.b.g.types, arg, false) && !call_type_ok(env, mut s, arg, .Bits, at)? {
             fail reject(at, .UnsupportedType, [.Word("handle `$name` with concrete type arguments")])
         }
     }
@@ -149,7 +151,11 @@ priv fn handle_ambient(env: Env, s: State, r: Request, at: blood.Site) -> Vec<bl
     if !r.in_plain_fn {
         for p in s.b.g.header.needs { if handle_is_control(env, p, at)? { out.push(p.clone()) } }
     }
-    for p in r.provided { if handle_is_control(env, p.path, at)? { out.push(p.path.clone()) } }
+    let base = if s.cur == 0 { 0u64 } else { s.bodies[s.cur.to_u64()].control_base }
+    for i in base..r.provided.len() {
+        let path = r.provided[i].path
+        if handle_is_control(env, path, at)? { out.push(path.clone()) }
+    }
     out
 }
 

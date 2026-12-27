@@ -693,3 +693,52 @@ ${decl}fn run(move f: File) -> u64 needs { Read<u64> } {
 """)?
     assert residual.verdict == "multishot_linear_consumed"
 }
+
+/// The call that hands a prompt's first event to its handler clauses.
+priv fn handled_dispatch(g: blood.cfg.Cfg) -> Option<blood.cfg.OpId> {
+    let events: Vec<blood.cfg.TempId> = []
+    for op in g.ops.rows { if op is .PromptPop { dst, value: .Some } { events.push(dst) } }
+    for oi in 0..g.ops.rows.len() {
+        let .Call { args } = g.ops.rows[oi] else { continue }
+        for arg in args {
+            let temp = match arg {
+                .Temp { temp } => temp
+                .Site { site } => {
+                    let .Temp { temp } = g.places.rows[blood.Ordinal.index(g.use_site(site).place)].root else { continue }
+                    temp
+                }
+            }
+            if events.contains(temp) { return .Some(blood.Ordinal.of(oi)) }
+        }
+    }
+    .None
+}
+
+test "a handled body's owned captures drop only after its handler returns" {
+    let read = "std.Vec.len<u64>(table)"
+    let shots = "pick(k) => { let a = resume(mut k, 1); a + resume(move k, 2) }"
+    for handled in [
+        "handle { $read + Ask.ask() } with Ask { ask(k) => resume(move k, 3) }",
+        "handle { $read + Pick.pick() } with Pick { $shots }",
+        "handle { forward() { $read + Pick.pick() } } with Pick { $shots }",
+    ] {
+        let p = handled_probe("""
+fn forward(body: || -> u64 needs { Pick }) -> u64 needs { Pick } { body() }
+fn run() -> u64 {
+    let table = std.Vec.new<u64>()
+    std.Vec.push<u64>(mut table, 7)
+    $handled
+}
+""")?
+        assert p.verdict == "accepted"
+        let checked = check_body_full(p.cfg.clone(), p.env, p.callees, .None)?
+        let .Some(dispatch) = handled_dispatch(checked.cfg) else { assert false; return }
+        let drops: u64 = 0
+        for (leaf, at) in checked.live.owner_drops {
+            if checked.domains.leaves[blood.Ordinal.index(leaf)].root_local != .Some(0u32) { continue }
+            assert at == .AfterOp { op: dispatch }
+            drops += 1
+        }
+        assert drops != 0
+    }
+}

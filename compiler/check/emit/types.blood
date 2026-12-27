@@ -717,9 +717,10 @@ priv fn emit_retype_node(map: Vec<blood.TyId>, move node: blood.TyNode) -> blood
             for param in mut params { param.ty = emit_ty_at(map, param.ty) }
             blood.TyNode.Fn { params, ret: emit_ty_at(map, ret) }
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            for label in mut needs { for arg in mut label.effect_args { arg = emit_ty_at(map, arg) } }
             for param in mut params { param.ty = emit_ty_at(map, param.ty) }
-            blood.TyNode.Closure { params, ret: emit_ty_at(map, ret), forwards_fails }
+            blood.TyNode.Closure { params, ret: emit_ty_at(map, ret), forwards_fails, needs }
         }
         blood.TyNode.View { elem } => blood.TyNode.View { elem: emit_ty_at(map, elem) }
         blood.TyNode.Mut { elem } => blood.TyNode.Mut { elem: emit_ty_at(map, elem) }

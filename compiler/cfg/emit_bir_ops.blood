@@ -612,8 +612,15 @@ priv fn type_id_push(mut out: buf<u8>, env: blood.Sigs, t: blood.Types, id: bloo
             for p in params { out.push(type_id_binder(p.binder)); if !self(mut out, env, t, p.ty, depth + 1) { return false } }
             self(mut out, env, t, ret, depth + 1)
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
-            out.push(if forwards_fails { 'c' } else { 'C' }); type_id_word(mut out, params.len())
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            out.push(if forwards_fails { 'c' } else { 'C' })
+            type_id_word(mut out, needs.len())
+            for label in needs {
+                if !type_id_nominal(mut out, env, label) { return false }
+                type_id_word(mut out, label.effect_args.len())
+                for a in label.effect_args { if !self(mut out, env, t, a, depth + 1) { return false } }
+            }
+            type_id_word(mut out, params.len())
             for p in params { out.push(type_id_binder(p.binder)); if !self(mut out, env, t, p.ty, depth + 1) { return false } }
             self(mut out, env, t, ret, depth + 1)
         }

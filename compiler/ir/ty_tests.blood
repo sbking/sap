@@ -66,7 +66,7 @@ test "every TyNode shape packs and unpacks back to the same node" {
     for t in [
         TyNode.Named { slot: ty_test_path([0, 3]), args: [Ordinal.of(5), Ordinal.of(200)] },
         TyNode.Closure { params: [SigParam { binder: Binder.Mut, ty: Ordinal.of(1) },
-            SigParam { binder: Binder.Move, ty: Ordinal.of(2) }], ret: Ordinal.of(3), forwards_fails: true },
+            SigParam { binder: Binder.Move, ty: Ordinal.of(2) }], ret: Ordinal.of(3), forwards_fails: true, needs: [SlotPath { slots: [1], effect_args: [Ordinal.of(4)] }] },
         TyNode.Variant { slot: ty_test_path([]), variant: 4 }
     ] {
         assert ir_test_unpack<TyNode>(ir_test_pack(t)) is Option.Some(value) && value == t
@@ -752,4 +752,19 @@ priv fn detach_repeat(arena: Types, root: TyId, count: u64) -> u64 {
         total += tree.types.nodes.len()
     }
     total
+}
+
+test "applied closure rows participate in identity and detach with their own arena" {
+    let plain = TyNode.Closure { params: [], ret: Ordinal.of(1), forwards_fails: false }
+    let typed = TyNode.Closure {
+        params: [], ret: Ordinal.of(1), forwards_fails: false,
+        needs: [SlotPath { slots: [2], effect_args: [Ordinal.of(2)] }],
+    }
+    let pool = Types { nodes: [.Unit, .Bool, .Str, plain.clone(), typed.clone()] }
+    assert ty_step(pool, Ordinal.of(3), pool, Ordinal.of(4), .Exact) is .Differ
+    assert ty_node_hash(plain) != ty_node_hash(typed)
+    let tree = detach_ty(pool, Ordinal.of(4))
+    let .Closure { needs, ret } = tree.types.nodes[Ordinal.index(tree.root)] else { assert false; return }
+    assert tree.types.nodes[Ordinal.index(ret)] is .Bool
+    assert tree.types.nodes[Ordinal.index(needs[0].effect_args[0])] is .Str
 }

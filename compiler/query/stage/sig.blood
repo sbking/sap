@@ -122,6 +122,12 @@ priv fn sig_type_slots(sig: blood.Sig, roots: Vec<blood.TyId>) -> Vec<u64> {
             .Fn { params, ret } | .Closure { params, ret, .. } => {
                 for p in params { stack.push(blood.Ordinal.index(p.ty)) }
                 stack.push(blood.Ordinal.index(ret))
+                if nodes[id] is .Closure { needs } {
+                    for need in needs {
+                        if need.slots.len() == 1 { out.push(need.slots[0].to_u64()) }
+                        for a in need.effect_args { stack.push(blood.Ordinal.index(a)) }
+                    }
+                }
             }
             .Unit | .Never | .Bool | .Int | .Float | .Str | .Param | .Infer => ()
         }
@@ -436,6 +442,11 @@ priv fn sig_params_used(target_sig: blood.Sig, n: u64) -> Vec<bool> {
             .Fn { params, ret } | .Closure { params, ret, .. } => {
                 for p in params { sig_push_visit(mut stack, mut visited, blood.Ordinal.index(p.ty)) }
                 sig_push_visit(mut stack, mut visited, blood.Ordinal.index(ret))
+                if nodes[id] is .Closure { needs } {
+                    for need in needs {
+                        for a in need.effect_args { sig_push_visit(mut stack, mut visited, blood.Ordinal.index(a)) }
+                    }
+                }
             }
             .Simd | .Variant | .Infer | .Unit | .Never | .Bool | .Int | .Float | .Str => ()
         }

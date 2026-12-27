@@ -57,9 +57,12 @@ priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, m
 
 priv fn suspend_arg_moves(ctx: CheckBodyCtx, cur: StateCursor, arg: blood.cfg.Arg, path: Option<OwnPathId>, binder: blood.Binder, slot: Option<blood.cfg.LoanId>) -> bool {
     let ty = sg_arg_ty(ctx.g, arg)
-    let by_address = binder is .Mut || (binder is .View && !flow_by_value(ctx.g, ctx.domains, ty))
+    // The continuation pins a control callback's pair and environment
+    // for the duration of the call. Its captures still lend their storage.
+    let callback = binder is .View && ctx.g.type_node(ty) is .Some(.Closure { needs }) && !needs.is_empty()
+    let by_address = binder is .Mut || (binder is .View && !callback && !flow_by_value(ctx.g, ctx.domains, ty))
     let .Some(p) = path else { return by_address }
-    if slot is .Some(lid) && moves_with_frame(ctx.flow.loans.metas[blood.Ordinal.index(lid)].source) { return true }
+    if !callback && slot is .Some(lid) && moves_with_frame(ctx.flow.loans.metas[blood.Ordinal.index(lid)].source) { return true }
     if by_address {
         let source = if binder is .Mut { flow_slot_source(ctx.g, ctx.domains, ctx.mode, p) }
             else { flow_source(ctx.g, ctx.domains, ctx.mode, p) }
@@ -70,7 +73,21 @@ priv fn suspend_arg_moves(ctx: CheckBodyCtx, cur: StateCursor, arg: blood.cfg.Ar
     flow_path_or_into(ctx.domains, cur.origins, p, true, mut held)
     live_expand(ctx.flow.loans, mut held)
     for li in own_bits(held, ctx.flow.loans.metas.len()) {
-        if moves_with_frame(ctx.flow.loans.metas[li].source) { return true }
+        let meta = ctx.flow.loans.metas[li]
+        if !moves_with_frame(meta.source) { continue }
+        // Scalar captures are copied into the pinned callback segment.
+        // This exemption never applies to mutable or transitive lenders.
+        if callback && meta.kind is .View && meta.role is .Use
+            && ctx.g.op_view(meta.site) is .Closure { captures } {
+            let copied = for site in captures {
+                if ctx.flow.loans.use_loan[blood.Ordinal.index(site)] is .Some(lid) && blood.Ordinal.index(lid) == li {
+                    let place = ctx.g.place_view(ctx.g.use_site(site).place)
+                    break flow_by_value(ctx.g, ctx.domains, place.ty)
+                }
+            } else { false }
+            if copied { continue }
+        }
+        return true
     }
     false
 }

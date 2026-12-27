@@ -67,7 +67,7 @@ pub fn print_type(d: blood.Def, p: blood.Presentation, ty: std.meta.Ty, mut o: O
             if items.len() == 1 { put(mut o, punct_text(blood.Punct.Comma)) }; put(mut o, punct_text(blood.Punct.RParen))
         },
         std.meta.TyNode.Variant { target, variant } => { put(mut o, ref_name(d, p, target)?); put(mut o, "${punct_text(blood.Punct.Dot)}${escape_ident(variant)}") },
-        std.meta.TyNode.Closure { ty: ct } => { closure_head(d, p, ct, ct.forwards_fails, mut o)?; closure_fails(ct, mut o) },
+        std.meta.TyNode.Closure { ty: ct } => { closure_head(d, p, ct, ct.forwards_fails || !ct.needs.is_empty(), mut o)?; closure_rows(d, p, ct, mut o)? },
         std.meta.TyNode.Fn { ty: ft } => { if ft.from.rows.len() > 0 { fail print_gap(blood.Construct.FnTypeFrom, blood.Site.Whole) }; put(mut o, "${keyword_text(blood.Keyword.Fn)}${punct_text(blood.Punct.LParen)}"); type_inputs(d, p, ft.params, mut o)?; put(mut o, "${punct_text(blood.Punct.RParen)} ${punct_text(blood.Punct.Arrow)} "); print_type(d, p, ft.ret, mut o)? },
         std.meta.TyNode.Buf { elem } => { put(mut o, "${type_head_text(blood.TypeHead.Buf)}${punct_text(blood.Punct.Lt)}"); print_type(d, p, elem, mut o)?; put(mut o, punct_text(blood.Punct.Gt)) },
         std.meta.TyNode.Any { target } => {
@@ -154,7 +154,17 @@ priv fn closure_head(d: blood.Def, p: blood.Presentation, ct: std.meta.ClosureTy
     if wrap_ret { put(mut o, punct_text(blood.Punct.RParen)) }
 }
 
-priv fn closure_fails(ct: std.meta.ClosureType, mut o: Out) { if ct.forwards_fails { put(mut o, " ${context_text(blood.ContextWord.Fails)} E") } }
+priv fn closure_rows(d: blood.Def, p: blood.Presentation, ct: std.meta.ClosureType, mut o: Out) fails { blood.Unsupported } {
+    if !ct.needs.is_empty() {
+        put(mut o, " ${context_text(blood.ContextWord.Needs)} ${punct_text(blood.Punct.LBrace)} ")
+        for i in 0..ct.needs.len() {
+            item_comma(i, mut o)
+            print_type(d, p, ct.needs[i], mut o)?
+        }
+        put(mut o, " ${punct_text(blood.Punct.RBrace)}")
+    }
+    if ct.forwards_fails { put(mut o, " ${context_text(blood.ContextWord.Fails)} E") }
+}
 
 /// The presentation name of type parameter `index`, or the canonical fallback `T<index>` when
 /// the store holds no type-parameter names (matching `param_name`'s `v<index>` fallback so

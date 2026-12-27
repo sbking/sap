@@ -299,6 +299,17 @@ test "bare arrow types are right-associative and share shape with parenthesized 
     }
 }
 
+test "a callback row follows its return ceiling and precedes failure forwarding" {
+    for form in ["|| -> R", "|A| -> R", "(A, B) -> R", "A -> R"] {
+        let tree = type_fixture("$form from { x } needs { Ask, Choice<T> } fails E")?
+        let .Closure { from_clause, needs, forwards_fails } = tree.types[tree.types.len() - 1].kind else { assert false; return }
+        assert from_clause == .Some(["x"])
+        assert forwards_fails && needs.len() == 2
+        assert tree.types[needs[0].index()].kind is .Path { name: "Ask", args } && args.is_empty()
+        assert tree.types[needs[1].index()].kind is .Path { name: "Choice", args } && args.len() == 1
+    }
+}
+
 test "view, dyn, atoms, and fn pointer precedence with bare arrow types" {
     // Prefix `view` and `dyn` bind tighter than bare `->` on atoms.
     let va = type_fixture("view A -> R")?

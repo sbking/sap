@@ -41,7 +41,15 @@ priv fn instance_pool_rebased_with(src: blood.Types, prefix: blood.SlotPath, arg
             blood.TyNode.View { elem } => blood.TyNode.View { elem: instance_at(map, blood.Ordinal.index(elem).to_u32())? }
             blood.TyNode.Mut { elem } => blood.TyNode.Mut { elem: instance_at(map, blood.Ordinal.index(elem).to_u32())? }
             blood.TyNode.Fn { params, ret } => blood.TyNode.Fn { params: instance_params(map, params)?, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())? }
-            blood.TyNode.Closure { params, ret, forwards_fails } => blood.TyNode.Closure { params: instance_params(map, params)?, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())?, forwards_fails }
+            blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+                let row: Vec<blood.SlotPath> = []
+                for need in needs {
+                    let label = inst_prefix_slot(prefix, need)
+                    label.effect_args = instance_ids(map, need.effect_args)?
+                    row.push(label)
+                }
+                blood.TyNode.Closure { params: instance_params(map, params)?, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())?, forwards_fails, needs: row }
+            }
             blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float | blood.TyNode.Str => t.clone()
             blood.TyNode.Infer => fail blood.Unsupported { site: blood.Site.Whole, feature: blood.Feature.Generics }
         }
@@ -74,9 +82,10 @@ priv fn instance_pool_into(move src_nodes: Vec<blood.TyNode>, args: Vec<blood.Ty
                 for p in mut params { p.ty = instance_at(map, blood.Ordinal.index(p.ty).to_u32())? }
                 blood.TyNode.Fn { params, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())? }
             }
-            blood.TyNode.Closure { params, ret, forwards_fails } => {
+            blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
                 for p in mut params { p.ty = instance_at(map, blood.Ordinal.index(p.ty).to_u32())? }
-                blood.TyNode.Closure { params, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())?, forwards_fails }
+                for need in mut needs { need.effect_args = instance_ids(map, need.effect_args)? }
+                blood.TyNode.Closure { params, ret: instance_at(map, blood.Ordinal.index(ret).to_u32())?, forwards_fails, needs }
             }
             blood.TyNode.Unit => blood.TyNode.Unit
             blood.TyNode.Never => blood.TyNode.Never

@@ -7,6 +7,10 @@ priv struct PromptCaptures {
     priv resumes_multishot: bool
     priv token: blood.cfg.TempId
     priv handler: Option<blood.ClosureId>
+    /// The call that hands the prompt's first event to its handler. A clause
+    /// resumes the suspended body inside it, so the body's captures stay live
+    /// until it returns or unwinds.
+    priv dispatch: Option<blood.cfg.OpId>
     priv state: Vec<blood.cfg.UseId>
     priv body: Vec<blood.cfg.UseId>
 }
@@ -39,10 +43,52 @@ priv fn flow_prompt_captures(ctx: FlowLoanCtx, defs: Vec<Option<blood.cfg.OpId>>
             let state = if cl is .Some(c) && blood.Ordinal.index(c) < caps.len() { caps[blood.Ordinal.index(c)].clone() } else { Vec.new<blood.cfg.UseId>() }
             let body = if call < ctx.oracle.call_captures.len() { ctx.oracle.call_captures[call].clone() } else { Vec.new<blood.cfg.UseId>() }
             let resumes_multishot = ctx.oracle.replaying_bodies.contains(ops[pos + 1])
-            prompts.push(PromptCaptures { push, resumes_multishot, token: dst, handler: cl, state, body })
+            let dispatch = flow_prompt_dispatch(ctx.g, ctx.m, dst)
+            prompts.push(PromptCaptures { push, resumes_multishot, token: dst, handler: cl, dispatch, state, body })
         }
     }
     prompts
+}
+
+/// The call that takes the event `PromptPop` hands out for prompt `token`.
+/// Reverse postorder visits the pop before the call it dominates.
+priv fn flow_prompt_dispatch(g: blood.cfg.Cfg, m: ModeResult, token: blood.cfg.TempId) -> Option<blood.cfg.OpId> {
+    let events: Vec<blood.cfg.TempId> = []
+    for bid in m.rpo.order {
+        for id in g.blocks.rows[blood.Ordinal.index(bid)].ops {
+            match g.op_view(id) {
+                .PromptPop { dst, prompt, value: .Some } => if prompt == token { events.push(dst) }
+                .Call { args } => {
+                    for arg in args {
+                        let temp = match arg {
+                            .Temp { temp } => temp
+                            .Site { site } => {
+                                let .Temp { temp } = g.places.rows[blood.Ordinal.index(g.use_site(site).place)].root else { continue }
+                                temp
+                            }
+                        }
+                        if events.contains(temp) { return .Some(id) }
+                    }
+                }
+                _ => ()
+            }
+        }
+    }
+    .None
+}
+
+/// What the body under a prompt still reads while `id` dispatches that
+/// prompt's first event: every capture the body call did not consume.
+priv fn flow_dispatch_captures(g: blood.cfg.Cfg, d: BodyDomains, loans: LoanTable, id: blood.cfg.OpId) -> Vec<OwnPathId> {
+    let out: Vec<OwnPathId> = []
+    for frame in loans.prompts {
+        if frame.dispatch != .Some(id) { continue }
+        for site in frame.body {
+            let u = g.use_site(site)
+            if u.how != .Move { out.push(flow_path(g, d, u.place)) }
+        }
+    }
+    out
 }
 
 /// In the outlined handler only captures shared with the body are even

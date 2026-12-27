@@ -495,6 +495,18 @@ priv fn sig_type_leaf_node(d: blood.Def, deps: blood.Sigs, ty: std.meta.Ty, mut 
     Option.Some(sig_type_intern_probe(mut table, mut ix, move node)?)
 }
 
+priv fn sig_closure_needs(d: blood.Def, deps: blood.Sigs, needs: Vec<std.meta.Ty>, mut table: blood.Types, mut ix: TypeInterner, epoch: u32) -> Vec<blood.SlotPath> fails { blood.Unsupported } {
+    let row: Vec<blood.SlotPath> = []
+    for label in needs {
+        if label.id >= d.types.len() { fail sig_gap(.Malformed) }
+        let .Named { def, args } = d.types[label.id] else { fail sig_gap(.Malformed) }
+        let path = sig_type_path(d, deps, def)?
+        path.effect_args = sig_type_items_ix(d, deps, args, mut table, mut ix, epoch)?
+        row.push(path)
+    }
+    sn_needs_canonical(deps, move row)
+}
+
 /// Done avoids unfolding a shared source DAG. Structural equality interns distinct equal nodes.
 priv fn sig_type_walk_ix(d: blood.Def, deps: blood.Sigs, t: std.meta.Ty, mut table: blood.Types, mut ix: TypeInterner, epoch: u32) -> blood.TyId fails { blood.Unsupported } {
     if t.id >= d.types.len() { fail sig_gap(blood.Construct.Malformed) }
@@ -535,7 +547,7 @@ priv fn sig_type_walk_ix(d: blood.Def, deps: blood.Sigs, t: std.meta.Ty, mut tab
             let params = sig_type_params_ix(d, deps, ty.params, mut table, mut ix, epoch)?
             let ret = sig_type_walk_ix(d, deps, ty.ret, mut table, mut ix, epoch)?
             sig_ty_forbid_closure(deps, table, ret)?
-            .Closure { params, ret, forwards_fails: ty.forwards_fails }
+            .Closure { params, ret, forwards_fails: ty.forwards_fails, needs: sig_closure_needs(d, deps, ty.needs, mut table, mut ix, epoch)? }
         }
         // A written ceiling is a named function's parameter's alone (`resolve_param_type_with`):
         // anywhere else nothing reads it, so it is refused rather than dropped.
@@ -560,7 +572,8 @@ pub fn resolve_param_type_with(d: blood.Def, deps: blood.Sigs, ty: std.meta.Ty, 
         let params = sig_type_params_ix(d, deps, cl.params, mut table, mut ix, epoch)?
         let ret = sig_type_walk_ix(d, deps, cl.ret, mut table, mut ix, epoch)?
         sig_ty_forbid_closure(deps, table, ret)?
-        return sig_type_intern_probe(mut table, mut ix, blood.TyNode.Closure { params, ret, forwards_fails: cl.forwards_fails })?
+        let needs = sig_closure_needs(d, deps, cl.needs, mut table, mut ix, epoch)?
+        return sig_type_intern_probe(mut table, mut ix, blood.TyNode.Closure { params, ret, forwards_fails: cl.forwards_fails, needs })?
     }
     resolve_type_with(d, deps, ty, mut table, mut ix)?
 }

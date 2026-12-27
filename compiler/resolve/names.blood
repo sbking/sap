@@ -1134,10 +1134,16 @@ priv fn ty_slow(mut c: Ctx, idx: u64, span: blood.TextSpan) -> std.meta.TyNode f
         blood.SurfaceTypeKind.Fn { params, ret } => std.meta.TyNode.Fn { ty: std.meta.FnType {
             params: ty_binders(mut c, params)?, ret: item_ret(mut c, ret)?, from: unwritten_from()
         } }
-        blood.SurfaceTypeKind.Closure { params, ret, forwards_fails, from_clause } => {
+        blood.SurfaceTypeKind.Closure { params, ret, forwards_fails, from_clause, needs } => {
             let siblings: Option<Vec<str>> = move c.ceiling
             c.ceiling = Option.None
-            let ct = std.meta.ClosureType { params: ty_binders(mut c, params)?, ret: item_ret(mut c, ret)?, forwards_fails }
+            let inputs = ty_binders(mut c, params)?
+            let result = item_ret(mut c, ret)?
+            let labels: Vec<std.meta.Ty> = []
+            for bound in item_row_ids(mut c, needs, .Needs)? {
+                labels.push(push_ty(mut c, move std.meta.TyNode.Named { def: bound.target, args: bound.args.clone() }))
+            }
+            let ct = std.meta.ClosureType { params: inputs, ret: result, needs: labels, forwards_fails }
             match from_clause {
                 .None => std.meta.TyNode.Closure { ty: ct }
                 .Some(names) => std.meta.TyNode.ClosureFrom { ty: ct, from: closure_ceiling(span, siblings, names)? }

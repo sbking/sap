@@ -9,7 +9,8 @@ pub const SLOT_FORM_MAGIC: u32 = 0x33464C53u32
 /// v4: `Open.ClosureOpen` replaces `Open.LetType` on closures and records omitted `-> R` explicitly.
 /// v5: `Handle` carries both implicit continuation type references.
 /// v6: effect declarations, needs and handles carry type parameters or arguments.
-pub const SLOT_FORM_VERSION: u8 = 6u8
+/// v7: closure types carry their control-effect rows.
+pub const SLOT_FORM_VERSION: u8 = 7u8
 
 /// The domain of a live row's `Binding.def` stamp (`slot_def_stamp`), named by `store_vintage` too,
 /// so a new stamp rule moves both in the same edit.

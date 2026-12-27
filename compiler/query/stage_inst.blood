@@ -1597,8 +1597,9 @@ pub fn stage_inst<R: blood_core.Reads + FrontReads>(mut ctx: R, product: blood_c
             if tier is .RunDependent && !(source_is_std && FrontReads.pkg_meta(mut ctx, "std")? is .Some(meta) && meta.trust is .Std) {
                 flags = flags | UNIT_FLAG_PROCESS
             } else if tier is .Pure && scan_calls.is_empty()
-                && !(reused is .Some(f) && f.blocks.any({ block => block.insts.any({ inst => inst.op.is_control() }) })) {
-                // A perform has no callee until its enclosing handler is known.
+                && !(reused is .Some(f) && (!f.abort_sites.is_empty() || f.blocks.any({ block => block.insts.any({ inst => inst.op.is_control() }) }))) {
+                // A perform or an indirect call with a checked abort edge has
+                // no static callee. Its handler and callback are in the caller's cone.
                 // Keep every other unexplained nondeterministic leaf unproved.
                 flags = flags | UNIT_FLAG_PROCESS
             } else {

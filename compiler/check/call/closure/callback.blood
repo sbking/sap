@@ -1,7 +1,7 @@
 namespace blood.check;
 
 priv fn callback_control_refusal(at: blood.Site) -> blood.Rejected {
-    reject(at, .BlockExpand, [.Word { text: "a callback that performs a control effect must be a closure literal called directly by an `@inline` helper" }])
+    reject(at, .BlockExpand, [.Word { text: "declare the callback’s control effects with `needs { ... }` or invoke its literal directly in an `@inline` helper" }])
 }
 
 /// A generic call may still be waiting for its type arguments when the
@@ -31,6 +31,9 @@ priv fn callback_suspends(env: Env, s: State, parent: u32, args: Vec<CArg>) -> b
         for i in (parent.to_u64() + 1)..s.bodies.len() {
             let body: view OpenBody = s.bodies[i]
             if body.parent != parent || !(body.gap is .Some(gap) && gap.dst_temp == temp) { continue }
+            // A row-bearing lifted body suspends its invoker. The outer call
+            // gets an abort edge only for effects the helper itself forwards.
+            if !(body.kind is .Inline) && s.b.g.types.nodes[blood.Ordinal.index(v.ty)] is .Closure { needs } && !needs.is_empty() { break }
             if body.b is .Some(b) && callback_body_suspends(env, s, i.to_u32(), b)? {
                 if !(body.kind is .Inline) { fail callback_control_refusal(site(v_origin(s, arg.value))) }
                 suspends = true
@@ -44,19 +47,8 @@ priv fn callback_suspends(env: Env, s: State, parent: u32, args: Vec<CArg>) -> b
 pub fn callback_param_type(env: Env, mut s: State, p: blood.SigParam) -> blood.TyId fails { blood.Unsupported } {
     let at = blood.Site.Whole
     let own = blood.SlotPath { slots: [] }
-    match pat_node(env.own.types, p.ty, at)? {
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
-            if !(p.binder is blood.Binder.View) { fail gap(at, blood.Feature.Closure) }
-            let ps: Vec<blood.SigParam> = []
-            for param in params {
-                let t = import_ty(env, mut s, env.own.types, own, below(p.ty, param.ty, at)?, at)?
-                ps.push(blood.SigParam { binder: param.binder, ty: t })
-            }
-            let result = import_ty(env, mut s, env.own.types, own, below(p.ty, ret, at)?, at)?
-            ty(mut s, blood.TyNode.Closure { params: ps, ret: result, forwards_fails }, at)?
-        }
-        _ => import_ty(env, mut s, env.own.types, own, p.ty, at)?
-    }
+    if pat_node(env.own.types, p.ty, at)? is .Closure && !(p.binder is .View) { fail gap(at, .Closure) }
+    import_ty(env, mut s, env.own.types, own, p.ty, at)?
 }
 
 /// Layer state precedes the explicit formals in canonical source locals, but
@@ -134,6 +126,10 @@ pub fn callback_invoke(env: Env, mut s: State, r: Request, name: str, args: Vec<
     } else {
         i.to_u32()
     }
+    let callable = known_local_ty(mut s, call_local, at)?
+    if pat_node(s.b.g.types, callable, at)? is .Closure { needs } {
+        for label in needs { provide_require(env, s, r, label, at)? }
+    }
     let callee = blood.Callee.Local { local: call_local }
     let t = Target { callee, path: blood.SlotPath { slots: [] }, sig }
     let checked = check_call_args_defaults(env, mut s, r, t, formals, mut inf, args, Option.None, t.path, t.sig, [])?
@@ -188,12 +184,12 @@ pub fn callback_pass_arg(env: Env, mut s: State, r: Request, t: Target, mut inf:
     }
     let lt = known_local_ty(mut s, id, site(e))?
     let formal_fwd = call_formal_wants_adapter(t, p.ty, false)
-    let (l_params, l_ret, l_fwd): (Vec<blood.SigParam>, blood.TyId, bool) = match pat_node(s.b.g.types, lt, site(e))? {
-        blood.TyNode.Closure { params, ret, forwards_fails } => (params, ret, forwards_fails)
+    let (l_params, l_ret, l_fwd, needs): (Vec<blood.SigParam>, blood.TyId, bool, Vec<blood.SlotPath>) = match pat_node(s.b.g.types, lt, site(e))? {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => (params, ret, forwards_fails, needs)
         _ => fail missing(site(e), blood.Construct.Malformed)
     }
     if formal_fwd && !l_fwd {
-        let lifted_ty = ty(mut s, blood.TyNode.Closure { params: l_params.clone(), ret: l_ret, forwards_fails: true }, site(e))?
+        let lifted_ty = ty(mut s, blood.TyNode.Closure { params: l_params.clone(), ret: l_ret, forwards_fails: true, needs }, site(e))?
         infer_bind_rel(env, mut s, mut inf, t.sig, t.path, p.ty, lifted_ty,
             InferBindPolicy { rel: Rel.Read, origin: ExpectOrigin.Branch { site: site(e) } })?
         let wrapped = callback_wrap_local(env, mut s, id, l_params, l_ret, false, blood.cfg.CallbackAdapter.Infallible, e)?
@@ -243,7 +239,9 @@ priv fn callback_wrap_local(env: Env, mut s: State, local_id: u32, l_params: Vec
         locals.push(new_local(mut s, lp.ty, lp.binder))
         signature.push(lp)
     }
-    let callable = ty(mut s, blood.TyNode.Closure { params: signature.clone(), ret: l_ret, forwards_fails: l_fwd }, at)?
+    let local_ty = known_local_ty(mut s, local_id, at)?
+    let .Closure { needs } = pat_node(s.b.g.types, local_ty, at)? else { fail missing(at, .Malformed) }
+    let callable = ty(mut s, blood.TyNode.Closure { params: signature.clone(), ret: l_ret, forwards_fails: l_fwd, needs: needs.clone() }, at)?
     let body_id = v_open_body(mut s, l_ret, first, locals, callable, BodyKind.Lifted, BodyAmbient.Scoped, e)?
     s.bodies[body_id.to_u64()].adapter = adapter
     let args: Vec<CArg> = Vec.with_capacity(locals.len())

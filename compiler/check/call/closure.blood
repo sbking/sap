@@ -185,7 +185,18 @@ pub fn call_closure_arg(env: Env, mut s: State, r: Request, t: Target, mut inf: 
     if !ty_open(mut s, result) {
         infer_bind_rel(env, mut s, mut inf, t.sig, t.path, formal_ret, result, InferBindPolicy { rel: Rel.Write, origin: ret_origin })?
     }
-    let callable = ty(mut s, blood.TyNode.Closure { params: signature, ret: result, forwards_fails: false }, at)?
+    let row: Vec<blood.SlotPath> = []
+    if pat_node(t.sig.types, formal, at)? is .Closure { needs } {
+        for need in needs {
+            let label = need_path(env, t.path, need, at)?
+            label.effect_args = [call_closure_formal_ty(env, mut s, t, mut inf, id, ret_origin)? for id in need.effect_args]
+            if !label.effect_args.is_empty() {
+                check_effect_args(env, mut s, nominal_sig_view(env, label, at)?, label, args_subst(label.effect_args), at)?
+            }
+            row.push(label)
+        }
+    }
+    let callable = ty(mut s, blood.TyNode.Closure { params: signature, ret: result, forwards_fails: false, needs: sn_needs_canonical(env.sigs, move row) }, at)?
     let isolated = !plain && call_closure_is_fiber_spawn(env, t)
     let snapshot = !isolated && call_closure_is_fork_job(env, t, r.expr.id)
     let parallel = !plain && !isolated && (mode is .None && !snapshot) && call_closure_is_parallel_callee(env, t)
@@ -394,6 +405,18 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let pre_slots: Option<PendingGap> = if allow_slots && !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
     let id = v_open_body(mut s, ret, first, params, callable, kind, ambient, r.expr)?
     s.bodies[id.to_u64()].snapshot_bits = snapshot
+    let explicit = s.b.g.types.nodes[blood.Ordinal.index(callable)] is .Closure { needs } && !needs.is_empty()
+    if explicit && s.b.g.types.nodes[blood.Ordinal.index(callable)] is .Closure { needs } {
+        // The helper supplies exactly these prompts. Its caller still supplies
+        // ordinary services, whose provider indices must remain stable.
+        if !inline {
+            s.bodies[id.to_u64()].control_base = r.provided.len()
+            s.b.g.header.needs = [p.clone() for p in s.b.g.header.needs if !handle_is_control(env, p, site(r.expr))?]
+        }
+        for label in needs {
+            if !effect_contains(env, s.b.g.header.needs, label, site(r.expr))? { s.b.g.header.needs.push(label.clone()) }
+        }
+    }
     if want_fwd { s.bodies[id.to_u64()].adapter = blood.cfg.CallbackAdapter.Infallible }
     let pre_pub: Option<PendingGap> = if allow_slots && !s.b.is_dead() { Option.Some(s.b.pending_gap(unit_ty)?) } else { Option.None }
     let open_h: Option<HandlerFrame> = if allow_slots { Option.Some(s.b.open_handler()) } else { Option.None }
@@ -421,9 +444,7 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     let slots: Vec<CallbackFailSlot> = []
     if !inline {
         let frame = s.tries.pop() ?? fail missing(site(r.expr), blood.Construct.Malformed)
-        // A handler runs its outlined body under its own prompt. An ordinary
-        // lifted callback has no control row and cannot forward a suspension.
-        if !handled && callback_body_suspends(env, s, id, s.b)? { fail callback_control_refusal(site(r.expr)) }
+        if !handled && !explicit && callback_body_suspends(env, s, id, s.b)? { fail callback_control_refusal(site(r.expr)) }
         if handled && frame.raised.len() != 0 { fail gap(site(r.expr), blood.Feature.Effects) }
         if frame.raised.len() != 0 {
             let (concrete, opaque) = callback_collect_concrete(env, frame.raised, site(r.expr))?
@@ -466,8 +487,8 @@ priv fn call_closure_run_in(env: Env, mut s: State, r: Request, ret: blood.TyId,
     if settled_ret != ret { s.b.g.header.ret = settled_ret }
     let settled_callable = (elab_try_zonk(mut s, callable)?) ?? callable
     if re_forwards && blood.Ordinal.index(settled_callable) < s.b.g.types.nodes.len() {
-        if s.b.g.types.nodes[blood.Ordinal.index(settled_callable)] is blood.TyNode.Closure { params: cp, ret: cr, forwards_fails: false } {
-            settled_callable = ty(mut s, blood.TyNode.Closure { params: cp.clone(), ret: cr, forwards_fails: true }, site(r.expr))?
+        if s.b.g.types.nodes[blood.Ordinal.index(settled_callable)] is blood.TyNode.Closure { params: cp, ret: cr, forwards_fails: false, needs } {
+            settled_callable = ty(mut s, blood.TyNode.Closure { params: cp.clone(), ret: cr, forwards_fails: true, needs: needs.clone() }, site(r.expr))?
         }
     }
     if settled_callable != callable { s.bodies[id.to_u64()].ty = settled_callable }

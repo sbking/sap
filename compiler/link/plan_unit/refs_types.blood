@@ -168,6 +168,16 @@ priv fn plan_tree_hash_memo(env: blood.Sigs, t: blood.Types, id: blood.TyId, dep
         }
         blood.TyNode.Fn { params, ret } | blood.TyNode.Closure { params, ret, .. } => {
             let acc = 10u64; let m: u32 = 0u32
+            if t.nodes[idx] is .Closure { needs } {
+                for need in needs {
+                    acc = plan_mix(acc, plan_def_u64(env, need))
+                    for a in need.effect_args {
+                        let (h, ht) = self(env, t, a, depth + 1, mut full, mut cut)
+                        acc = plan_mix(acc, h)
+                        m = plan_merge_height(m, ht)
+                    }
+                }
+            }
             for p in params { let (ch_h, ch_ht) = self(env, t, p.ty, depth + 1, mut full, mut cut); acc = plan_mix(acc, ch_h); m = plan_merge_height(m, ch_ht) }
             let (rh, rht) = self(env, t, ret, depth + 1, mut full, mut cut)
             (plan_mix(acc, rh), plan_merge_height(m, rht))
@@ -442,7 +452,7 @@ priv fn plan_copy_ty_params(
             if rch + 1 > ht { ht = rch + 1 }
             .Fn { params: out_ps, ret: rty }
         }
-        .Closure { params: ps, ret, forwards_fails } => {
+        .Closure { params: ps, ret, forwards_fails, needs } => {
             let out_ps: Vec<blood.SigParam> = Vec.with_capacity(ps.len())
             for p in ps {
                 let (ty, ch) = self(pool, mut out, mut ix, p.ty, prefix, params, depth + 1, mut memo, depth_stop)?
@@ -451,7 +461,18 @@ priv fn plan_copy_ty_params(
             }
             let (rty, rch) = self(pool, mut out, mut ix, ret, prefix, params, depth + 1, mut memo, depth_stop)?
             if rch + 1 > ht { ht = rch + 1 }
-            .Closure { params: out_ps, ret: rty, forwards_fails }
+            let row: Vec<blood.SlotPath> = []
+            for need in needs {
+                let label = blood.check.sig_prefix_path(prefix, need)
+                label.effect_args = []
+                for a in need.effect_args {
+                    let (arg, ch) = self(pool, mut out, mut ix, a, prefix, params, depth + 1, mut memo, depth_stop)?
+                    if ch + 1 > ht { ht = ch + 1 }
+                    label.effect_args.push(arg)
+                }
+                row.push(label)
+            }
+            .Closure { params: out_ps, ret: rty, forwards_fails, needs: row }
         }
         .Mut => fail plan_gap(.Construct(.TypeForm))
         // Build-time only: sealed `Sig`/`Cfg` pools never hold a checker inference variable.
@@ -965,6 +986,9 @@ priv fn plan_used_tys(g: blood.cfg.Cfg) -> Vec<bool> {
                 blood.TyNode.Fn { params, ret } | blood.TyNode.Closure { params, ret, .. } => {
                     for p in params { work.push(blood.Ordinal.index(p.ty)) }
                     work.push(blood.Ordinal.index(ret))
+                    if g.types.nodes[idx] is .Closure { needs } {
+                        for need in needs { for arg in need.effect_args { work.push(blood.Ordinal.index(arg)) } }
+                    }
                 }
                 blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int
                 | blood.TyNode.Float | blood.TyNode.Str | blood.TyNode.Param | blood.TyNode.Variant

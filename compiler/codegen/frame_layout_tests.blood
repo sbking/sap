@@ -162,8 +162,8 @@ test "frame_layout: pointer-aligned header and packed fields, ZST omission, and 
 
     // With 16-byte non-owning BirTypeNode.Fn (r4) in CallFn's dead_uses and single_use_dead:
     // Site 0 saves r4 Fn, r1 and r0. The unit r2 and unused r3 are omitted.
-    // Site 1 (CallFn): r4 needs no drop, so it is not spilled and only an 8 B ResumeTarget
-    // (offset 16, total 24 B, Copy, drop_on_interrupt: false) is recorded.
+    // Site 1 (CallFn): r4 needs no drop, so it is not spilled and only a 16 B ResumeTarget
+    // (offset 16, total 32 B, Copy, drop_on_interrupt: false) is recorded.
     let own_f = fl_t_plain_own(9u64, 0u64, [10u64])
     own_f.blocks[0u64].insts[9u64].dead_uses = [4u32]
     own_f.blocks[0u64].insts[9u64].single_use_dead = [4u32]
@@ -190,20 +190,20 @@ test "frame_layout: pointer-aligned header and packed fields, ZST omission, and 
     assert r4_s0 is .Some(FrameField { size: 16u64, ownership: .Copy, drop_on_interrupt: false, .. })
     assert lay.sites[1u64].state_id == 2u16 && lay.sites[1u64].site == s1
     assert lay.sites[1u64].kind is FrameSiteKind.IndirectCall
-    assert lay.sites[1u64].size == 24u64 && lay.sites[1u64].align == 8u64 && lay.sites[1u64].field_len == 1u64
+    assert lay.sites[1u64].size == 32u64 && lay.sites[1u64].align == 8u64 && lay.sites[1u64].field_len == 1u64
     let r4_s1 = fl_t_find_reg(lay, 1u64, 4u32)
     assert r4_s1 is .None
     let f1 = lay.fields[lay.sites[1u64].field_start]
-    assert f1.kind is .ResumeTarget && f1.offset == 16u64 && f1.size == 8u64 && f1.align == 8u64 && f1.ownership is .Copy && !f1.drop_on_interrupt
+    assert f1.kind is .ResumeTarget && f1.offset == 16u64 && f1.size == 16u64 && f1.align == 8u64 && f1.ownership is .Copy && !f1.drop_on_interrupt
 
     assert f1.suffix_access is .ReadOnly && lay.sites[1].abort_block is .None
     let wasm = abi_memo_at(m, .B32)
     let small = frame_layout_run(m, mut wasm, f, [s1, s0], FrameLayoutConfig {})
     assert small.emit_ready && small.ptr_bytes == 4
     fl_t_assert_packed(small)
-    assert small.sites[1].size == 12 && small.sites[1].align == 4
+    assert small.sites[1].size == 16 && small.sites[1].align == 4
     let target = small.fields[small.sites[1].field_start]
-    assert target.kind is .ResumeTarget && target.offset == 8 && target.size == 4
+    assert target.kind is .ResumeTarget && target.offset == 8 && target.size == 8
 
     assert cont_materialized_bytes(0u64, 0u16, 1u64) == Option.Some(96u64)
     assert cont_materialized_bytes(32u64, 2u16, 8u64) == Option.Some(96u64 + 64u64 + 32u64 + 7u64)

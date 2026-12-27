@@ -170,3 +170,18 @@ priv fn map_choices(xs: [u64]) -> u64 {
         return(row) => row[0] + row[1]
     }
 }
+
+// The handled body reads an owned table and string from this frame. Its
+// clause resumes the body after the first suspension, so both stay owned
+// until the handler returns.
+priv fn borrowed_table(offset: u64) -> u64 {
+    let table: Vec<u64> = [10, 20]
+    let label = "a heap string the resumed body still reads"
+    label.push("!")
+    handle {
+        let digit: u64 = if flip() { 1 } else { 2 }
+        offset + table[digit - 1] + label.len()
+    } with Choice {
+        flip(k) => resume(mut k, true) + resume(move k, false)
+    }
+}

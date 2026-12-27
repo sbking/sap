@@ -85,9 +85,10 @@ pub enum FrameSiteKind {
 pub enum FrameItemKind {
     Reg { id: u32 },
     Slot { id: u32 },
-    /// Pointer-sized code address stored at `BirOp.CallFn` sites when the callee register itself
-    /// is not already spilled as a `Reg` field (for example when its environment is not retained).
+    /// Code and environment pointers for an indirect call whose callee is dead on return.
     ResumeTarget,
+    /// A stable, shared argument pair and capture table held until the call returns.
+    Callback { index: u32, reg: u32 },
     /// Packed `ceil(drop_flag_count / 8)`-byte bitset (align `1`) for `Maybe`-initialized slots.
     DropFlags,
     None,
@@ -774,6 +775,7 @@ priv struct FlGap {
 priv fn fl_item_rank(k: FrameItemKind) -> (u8, u32) {
     match k {
         FrameItemKind.ResumeTarget => (0u8, 0u32),
+        FrameItemKind.Callback { index } => (0u8, index + 1),
         FrameItemKind.Slot { id } => (1u8, id),
         FrameItemKind.Reg { id } => (2u8, id),
         FrameItemKind.DropFlags => (3u8, 0u32),
@@ -1725,6 +1727,20 @@ priv fn fl_layout_run_with(
                     || (f.slots[si].kind is .ParamInout && p.convention is .Inout))
         }
     }
+    // A borrowed callback loaded from an incoming parameter points into
+    // the pinned caller. A closure made on this frame has no such guarantee.
+    let incoming = Set.new<u32>()
+    if cfg.allow_external_borrows && has_counted {
+        for block in f.blocks {
+            for inst in block.insts {
+                if inst.op is .LoadPlace { dst, place } && place.projections.is_empty()
+                    && f.slots[place.root.to_u64()].kind is .ParamBorrow
+                    && m.types[f.reg_types[dst.to_u64()].to_u64()] is .Closure {
+                    incoming.insert(dst)
+                }
+            }
+        }
+    }
     let (ty_borrow, ty_linear) = fl_compute_type_tables(m, memo)
     for si in 0u64..ns {
         let s = f.slots[si]
@@ -2288,15 +2304,19 @@ priv fn fl_layout_run_with(
                         Option.Some(own) => own.regs[cu].borrowed && !c_stat,
                         Option.None => false,
                     }
-                    if reg_taint[cu] == 2u8 {
+                    // An incoming callback is the caller's pinned pair. No call
+                    // here can rewrite the borrowed parameter it was loaded from,
+                    // whatever an earlier call left in memory.
+                    let pinned = abort is .Some && incoming.contains(callee)
+                    if !pinned && reg_taint[cu] == 2u8 {
                         issues.push(FrameIssue { kind: FrameIssueKind.TlsAddrAcrossSuspend, site: sc, item: FrameItemKind.Reg { id: callee }, detail: f.reg_types[cu].to_u64() })
-                    } else if reg_taint[cu] != 0u8 || reg_has_borrow_ty[cu] || c_bor {
+                    } else if !pinned && (reg_taint[cu] != 0u8 || reg_has_borrow_ty[cu] || c_bor) {
                         issues.push(FrameIssue { kind: FrameIssueKind.CallBoundaryBorrow, site: sc, item: FrameItemKind.Reg { id: callee }, detail: f.reg_types[cu].to_u64() })
                     }
                     // Emit separate ResumeTarget only when `callee` itself is not already spilled as a Reg.
                     if !fl_bit_get(site_live_r.view_of(), k * rw, cu) {
                         local_items.push(FrameField {
-                            kind: FrameItemKind.ResumeTarget, offset: 0u64, size: pbytes, align: pbytes, ty: 0u32,
+                            kind: FrameItemKind.ResumeTarget, offset: 0u64, size: 2 * pbytes, align: pbytes, ty: 0u32,
                             suffix_access: .ReadOnly,
                             ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false,
                             drop_flag_bit: Option.None,
@@ -2360,6 +2380,16 @@ priv fn fl_layout_run_with(
                     _ => (),
                 }
                 for ai in 0u64..args.len() {
+                    if cfg.allow_external_borrows && has_counted && abort is .Some
+                        && callback_literal(f, f.blocks[vs.bi], vs.ii, args[ai]) is .Some(reg)
+                        && m.types[f.reg_types[reg.to_u64()].to_u64()] is .Closure {
+                        local_items.push(FrameField {
+                            kind: .Callback { index: ai.to_u32(), reg }, offset: 0, size: pbytes, align: pbytes,
+                            ty: f.reg_types[reg.to_u64()], shared: true, suffix_access: .ReadOnly,
+                            ownership: .Owned, needs_zero_on_spill: false, drop_on_interrupt: true, drop_flag_bit: .None,
+                        })
+                        continue
+                    }
                     match args[ai] {
                         BirCallArg.ByPlace { place, convention } => {
                             let su: u64 = place.root.to_u64()

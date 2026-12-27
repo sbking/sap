@@ -149,9 +149,9 @@ priv fn spell_node(types: blood.Types, idx: u64, names: SlotNames, depth: u64, m
             state.active.push(idx)
             spell_fn(types, "fn(", params, ret, "", names, child_depth, mut state)
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
             state.active.push(idx)
-            spell_closure(types, params, ret, forwards_fails, names, child_depth, mut state)
+            spell_closure(types, params, ret, forwards_fails, needs, names, child_depth, mut state)
         }
     }
     if state.active.len() > saved { state.active.truncate(saved) }
@@ -278,6 +278,7 @@ priv fn spell_closure(
     params: Vec<blood.SigParam>,
     ret: blood.TyId,
     forwards_fails: bool,
+    needs: Vec<blood.SlotPath>,
     names: SlotNames,
     child_depth: u64,
     mut state: SpellState,
@@ -293,13 +294,21 @@ priv fn spell_closure(
         if !spell_params(types, params, names, child_depth, mut state) { return false }
         if !spell_push(mut state, ") -> ") { return false }
     }
-    let wrap_ret = forwards_fails && spell_ret_ends_in_closure(types, ret)
+    let wrap_ret = (forwards_fails || !needs.is_empty()) && spell_ret_ends_in_closure(types, ret)
     if wrap_ret {
         if !spell_push(mut state, "(") { return false }
     }
     if !spell_node(types, blood.Ordinal.index(ret), names, child_depth, mut state) { return false }
     if wrap_ret {
         if !spell_push(mut state, ")") { return false }
+    }
+    if !needs.is_empty() {
+        if !spell_push(mut state, " needs { ") { return false }
+        for i in 0..needs.len() {
+            if i > 0 && !spell_push(mut state, ", ") { return false }
+            if !spell_named(types, needs[i], needs[i].effect_args, names, child_depth, mut state) { return false }
+        }
+        if !spell_push(mut state, " }") { return false }
     }
     if forwards_fails { spell_push(mut state, " fails E") } else { true }
 }

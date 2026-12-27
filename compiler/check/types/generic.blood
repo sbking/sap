@@ -725,7 +725,8 @@ priv fn ty_arity(n: blood.TyNode) -> u64 {
         blood.TyNode.Tuple { items } => items.len()
         blood.TyNode.Array | blood.TyNode.Slice | blood.TyNode.Buf
         | blood.TyNode.View | blood.TyNode.Mut | blood.TyNode.Simd => 1
-        blood.TyNode.Fn { params, .. } | blood.TyNode.Closure { params, .. } => params.len() + 1
+        blood.TyNode.Fn { params, .. } => params.len() + 1
+        blood.TyNode.Closure { params, needs } => params.len() + 1 + blood.closure_arg_count(needs)
         blood.TyNode.Unit | blood.TyNode.Never | blood.TyNode.Bool | blood.TyNode.Int | blood.TyNode.Float
         | blood.TyNode.Str | blood.TyNode.Param | blood.TyNode.Variant | blood.TyNode.Infer => 0
     }
@@ -772,8 +773,14 @@ priv fn match_head_ok(env: Env, prefix: blood.SlotPath, ctx: MatchContext, n: bl
         (blood.TyNode.Array { len: l1, .. }, blood.TyNode.Array { len: l2, .. }) => l1 == l2
         (blood.TyNode.Simd { width: w1, .. }, blood.TyNode.Simd { width: w2, .. }) => w1 == w2
         (blood.TyNode.Fn { params: p1, .. }, blood.TyNode.Fn { params: p2, .. }) => match_params_binders_same(p1, p2)
-        (blood.TyNode.Closure { params: p1, forwards_fails: f1, .. }, blood.TyNode.Closure { params: p2, forwards_fails: f2, .. }) =>
-            f1 == f2 && match_params_binders_same(p1, p2)
+        (blood.TyNode.Closure { params: p1, forwards_fails: f1, needs: ns }, blood.TyNode.Closure { params: p2, forwards_fails: f2, needs: ms }) => {
+            if f1 != f2 || !match_params_binders_same(p1, p2) || ns.len() != ms.len() { return false }
+            for i in 0..ns.len() {
+                let label = need_path(env, prefix, ns[i], ctx.at)?
+                if label.effect_args.len() != ms[i].effect_args.len() || row_of(env, label, ctx.at)? != row_of(env, ms[i], ctx.at)? { return false }
+            }
+            true
+        }
         (blood.TyNode.Infer { var: v1 }, blood.TyNode.Infer { var: v2 }) => v1.eq(v2)
         _ => false
     }

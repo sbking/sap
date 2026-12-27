@@ -84,7 +84,7 @@ priv fn plan_charge_ty_payloads(types: Vec<std.meta.TyNode>, mut visits: u64) fa
             std.meta.TyNode.Named { args, .. } => plan_charge_visits(mut visits, args.len())?,
             std.meta.TyNode.Tuple { items } => plan_charge_visits(mut visits, items.len())?,
             std.meta.TyNode.Variant { variant, .. } => plan_charge_visits(mut visits, variant.len() / PLAN_TY_TEXT_STRIDE)?,
-            std.meta.TyNode.Closure { ty } => plan_charge_visits(mut visits, ty.params.len())?,
+            std.meta.TyNode.Closure { ty } => plan_charge_visits(mut visits, ty.params.len() + ty.needs.len())?,
             std.meta.TyNode.Fn { ty } => {
                 plan_charge_visits(mut visits, ty.params.len())?
                 let rem = if visits <= EVAL_PLAN_VISIT_LIMIT { EVAL_PLAN_VISIT_LIMIT - visits } else { 0u64 }
@@ -92,7 +92,7 @@ priv fn plan_charge_ty_payloads(types: Vec<std.meta.TyNode>, mut visits: u64) fa
                 plan_charge_visits(mut visits, from_w)?
             }
             std.meta.TyNode.ClosureFrom { ty, from } => {
-                plan_charge_visits(mut visits, ty.params.len())?
+                plan_charge_visits(mut visits, ty.params.len() + ty.needs.len())?
                 let rem = if visits <= EVAL_PLAN_VISIT_LIMIT { EVAL_PLAN_VISIT_LIMIT - visits } else { 0u64 }
                 let from_w = plan_from_clause_weight(from, rem, rem, 0u64)?
                 plan_charge_visits(mut visits, from_w)?
@@ -137,7 +137,9 @@ priv fn plan_ty_child(n: std.meta.TyNode, idx: u64) -> Option<std.meta.Ty> {
         .Named { args, .. } => if idx < args.len() { .Some(args[idx]) } else { .None }
         .Slice(elem) | .Array { elem, .. } | .Buf(elem) | .View(elem) | .Mut(elem) => if idx == 0 { .Some(elem) } else { .None }
         .Tuple(items) => if idx < items.len() { .Some(items[idx]) } else { .None }
-        .Closure(ty) | .ClosureFrom { ty, .. } => plan_sig_child(ty.params, ty.ret, idx)
+        .Closure(ty) | .ClosureFrom { ty, .. } => if idx <= ty.params.len() {
+            plan_sig_child(ty.params, ty.ret, idx)
+        } else { ty.needs.get_cloned(idx - ty.params.len() - 1) }
         .Fn(ty) => plan_sig_child(ty.params, ty.ret, idx)
         .Unit | .Bool | .Scalar | .Str | .Variant | .Param | .Any | .Simd | .Text | .SelfType | .Other | .Emitted => .None
     }

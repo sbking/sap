@@ -182,6 +182,7 @@ priv fn live_reverse_id<S: LiveSink>(g: blood.cfg.Cfg, d: BodyDomains, loans: Lo
     if oi < loans.task_rewrap_src.len() {
         if loans.task_rewrap_src[oi] is .Some(src) { live_path(d, src, mut sink) }
     }
+    for path in flow_dispatch_captures(g, d, loans, id) { live_path(d, path, mut sink) }
 }
 priv fn live_reserved_sites(g: blood.cfg.Cfg, d: BodyDomains, mode: ModeResult) -> Vec<bool> {
     let out = Vec.filled(g.uses.rows.len(), false)
@@ -475,6 +476,7 @@ priv fn live_owner_reverse<S: LiveSink>(g: blood.cfg.Cfg, d: BodyDomains, groups
         }
         if live_operand_path(g, d, touch.operand) is .Some(path) { live_owner_path(d, groups, path, mut sink, true) }
     }
+    for path in flow_dispatch_captures(g, d, flow.loans, id) { live_owner_path(d, groups, path, mut sink, true) }
 }
 /// Enum locals a payload is moved out of alone (`live_moved_apart`) and opened pattern roots
 /// (`root_taken_apart`). A store replacing one does not keep its old value live: kept live to

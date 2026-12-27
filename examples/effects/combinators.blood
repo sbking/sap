@@ -1,0 +1,56 @@
+namespace effects.combinators
+
+/// Run once for each combination of choices, true before false.
+pub fn explore<R>(body: || -> R needs { effects.Choice }) -> Vec<R> {
+    handle { [body()] } with effects.Choice {
+        flip(k) => {
+            let results = resume(mut k, true)
+            results.append_move(resume(move k, false))
+            move results
+        }
+    }
+}
+
+pub fn with_choice<R>(body: || -> R needs { effects.Choice }) -> R needs { effects.Choice } {
+    body()
+}
+
+pub fn explore_pick<T: std.Copy, R>(xs: [T], body: || -> R needs { effects.typed.Choice<T> }) -> Vec<R> {
+    handle { [body()] } with effects.typed.Choice<T> {
+        pick(_, k) => {
+            let results: Vec<R> = []
+            for i in 0..xs.len() {
+                let value: T = xs[i]
+                results.append_move(resume(mut k, move value))
+            }
+            abort(move k)
+            move results
+        }
+        choose(first, _, k) => {
+            let value: T = first
+            resume(move k, move value)
+        }
+    }
+}
+
+pub fn ask_once(body: || -> u64 needs { effects.Ask }) -> u64 {
+    handle { body() } with effects.Ask {
+        ask() => 40
+    }
+}
+
+priv fn note(mut log: u64, digit: u64) { log = log * 10 + digit }
+
+pub fn visit(mut log: u64, body: (mut u64) -> u64 needs { effects.Choice }) -> u64 needs { effects.Choice } {
+    defer note(mut log, 4)
+    errdefer note(mut log, 3)
+    body(mut log)
+}
+
+/// Call `body` twice; the second call runs after the first one's resume.
+pub fn twice(body: || -> bool needs { effects.Choice }) -> u64 needs { effects.Choice } {
+    // A native frame keeps no scalar an unknown callee returned across a
+    // later suspend (it may carry a raw address), so keep only the branch.
+    let first: u64 = if body() { 1 } else { 2 }
+    first * 10 + (if body() { 1 } else { 2 })
+}

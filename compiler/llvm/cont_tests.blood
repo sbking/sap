@@ -151,7 +151,7 @@ test "cont_llvm: DirectPark, DirectCall (Coerced/Bool/Unit/F64), IndirectCall (b
             clt_one_site(sc1, 1u16, FrameSiteKind.DirectPark, 32u64, 8u64, 0u64, 3u64),
             clt_one_site(sc2, 2u16, FrameSiteKind.DirectCall, 24u64, 8u64, 3u64, 1u64),
             clt_one_site(sc3, 3u16, FrameSiteKind.DirectCall, 16u64, 8u64, 4u64, 0u64),
-            clt_one_site(sc4, 4u16, FrameSiteKind.IndirectCall, 24u64, 8u64, 4u64, 1u64),
+            clt_one_site(sc4, 4u16, FrameSiteKind.IndirectCall, 32u64, 8u64, 4u64, 1u64),
             clt_one_site(sc5, 5u16, FrameSiteKind.IndirectCall, 40u64, 8u64, 5u64, 2u64),
         ],
         fields: [
@@ -159,7 +159,7 @@ test "cont_llvm: DirectPark, DirectCall (Coerced/Bool/Unit/F64), IndirectCall (b
             FrameField { kind: FrameItemKind.Reg { id: 0u32 }, offset: 16u64, size: 8u64, align: 8u64, ty: 0u32, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
             FrameField { kind: FrameItemKind.DropFlags, offset: 28u64, size: 1u64, align: 1u64, ty: 0u32, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
             FrameField { kind: FrameItemKind.Reg { id: 0u32 }, offset: 16u64, size: 8u64, align: 8u64, ty: 0u32, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
-            FrameField { kind: FrameItemKind.ResumeTarget, offset: 16u64, size: 8u64, align: 8u64, ty: 0u32, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
+            FrameField { kind: FrameItemKind.ResumeTarget, offset: 16u64, size: 16u64, align: 8u64, ty: 0u32, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
             FrameField { kind: FrameItemKind.Reg { id: 2u32 }, offset: 16u64, size: 16u64, align: 8u64, ty: t_fn, ownership: FrameOwnershipKind.Owned, needs_zero_on_spill: true, drop_on_interrupt: true, drop_flag_bit: Option.None },
             FrameField { kind: FrameItemKind.Reg { id: 0u32 }, offset: 32u64, size: 8u64, align: 8u64, ty: t_u64, ownership: FrameOwnershipKind.Copy, needs_zero_on_spill: false, drop_on_interrupt: false, drop_flag_bit: Option.None },
         ],
@@ -181,7 +181,7 @@ test "cont_llvm: DirectPark, DirectCall (Coerced/Bool/Unit/F64), IndirectCall (b
     let rt_slot = ContCell { ptr: "%rt_slot_4", align: 8u64 }
 
     let body: str = "define fastcc i64 @demo_cont() {\nentry:\n"
-    body.push("  %areg_0 = alloca i64, align 8\n  %areg_1 = alloca { i64, i64 }, align 8\n  %areg_2 = alloca { ptr, ptr }, align 8\n  %areg_3 = alloca i8, align 1\n  %areg_4 = alloca double, align 8\n  %aslot_0 = alloca i32, align 4\n  %occ_0 = alloca i8, align 1\n  %rt_slot_4 = alloca ptr, align 8\n  %sret_tmp = alloca [24 x i8], align 8\n")
+    body.push("  %areg_0 = alloca i64, align 8\n  %areg_1 = alloca { i64, i64 }, align 8\n  %areg_2 = alloca { ptr, ptr }, align 8\n  %areg_3 = alloca i8, align 1\n  %areg_4 = alloca double, align 8\n  %aslot_0 = alloca i32, align 4\n  %occ_0 = alloca i8, align 1\n  %rt_slot_4 = alloca { ptr, ptr }, align 8\n  %sret_tmp = alloca [24 x i8], align 8\n")
     cont_emit_prologue(mut body, mut fe, c, layout, "bb_0")?
 
     body.push("bb_0:\n  store i64 42, ptr %areg_0, align 8\n  store i32 7, ptr %aslot_0, align 4\n  store i8 1, ptr %occ_0, align 1\n  br label %cont_chk_1\n")
@@ -191,7 +191,7 @@ test "cont_llvm: DirectPark, DirectCall (Coerced/Bool/Unit/F64), IndirectCall (b
     body.push("cont_ok_2:\n  %n3 = call fastcc i1 @demo_flag()\n  %n3z = zext i1 %n3 to i8\n  store i8 %n3z, ptr %areg_3, align 1\n  br label %cont_chk_3\n")
     cont_emit_park_check(mut body, mut fe, c, cont_site_labels(3u16))
     // Normal path stores runtime indirect target into entry-block %rt_slot_4 (NOT entry arg) so re-park dominates.
-    body.push("cont_ok_3:\n  %fcode = call fastcc ptr @demo_make_code()\n  store ptr %fcode, ptr %rt_slot_4, align 8\n  %n4 = call fastcc i64 %fcode(ptr null)\n  store i64 %n4, ptr %areg_0, align 8\n  br label %cont_chk_4\n")
+    body.push("cont_ok_3:\n  %fcode = call fastcc ptr @demo_make_code()\n  %pair4 = insertvalue { ptr, ptr } zeroinitializer, ptr %fcode, 0\n  store { ptr, ptr } %pair4, ptr %rt_slot_4, align 8\n  %n4 = call fastcc i64 %fcode(ptr null)\n  store i64 %n4, ptr %areg_0, align 8\n  br label %cont_chk_4\n")
     cont_emit_park_check(mut body, mut fe, c, cont_site_labels(4u16))
     body.push("cont_ok_4:\n  %fpair5 = call fastcc { ptr, ptr } @demo_make_fn_sret()\n  store { ptr, ptr } %fpair5, ptr %areg_2, align 8\n  %fcode5 = load ptr, ptr %areg_2, align 8\n  %fep5 = getelementptr inbounds i8, ptr %areg_2, i64 8\n  %fenv5 = load ptr, ptr %fep5, align 8\n  call fastcc void %fcode5(ptr sret([24 x i8]) nonnull align 8 dereferenceable(24) %sret_tmp, { i64, i64 } zeroinitializer, ptr %fenv5)\n  br label %cont_chk_5\n")
     cont_emit_park_check(mut body, mut fe, c, cont_site_labels(5u16))

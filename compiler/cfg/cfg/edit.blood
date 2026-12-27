@@ -230,7 +230,15 @@ priv fn cfg_import_ty(mut g: Cfg, mut tx: CfgTyIndex, env: blood.Sigs, src: bloo
             blood.TyNode.Tuple { items: out }
         }
         blood.TyNode.Fn { params, ret } => blood.TyNode.Fn { params: cfg_import_params(mut g, mut tx, env, src, params, owner, args, d) ?? return Option.None, ret: cfg_import_ty(mut g, mut tx, env, src, ret, owner, args, d) ?? return Option.None }
-        blood.TyNode.Closure { params, ret, forwards_fails } => blood.TyNode.Closure { params: cfg_import_params(mut g, mut tx, env, src, params, owner, args, d) ?? return Option.None, ret: cfg_import_ty(mut g, mut tx, env, src, ret, owner, args, d) ?? return Option.None, forwards_fails }
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            let row: Vec<blood.SlotPath> = []
+            for need in needs {
+                let label = cfg_import_slot(env, need, owner) ?? return .None
+                for id in need.effect_args { label.effect_args.push(cfg_import_ty(mut g, mut tx, env, src, id, owner, args, d) ?? return .None) }
+                row.push(label)
+            }
+            blood.TyNode.Closure { params: cfg_import_params(mut g, mut tx, env, src, params, owner, args, d) ?? return Option.None, ret: cfg_import_ty(mut g, mut tx, env, src, ret, owner, args, d) ?? return Option.None, forwards_fails, needs: row }
+        }
         // A signature never holds a checker variable; one here is not this graph's to name.
         blood.TyNode.Infer => return Option.None
         blood.TyNode.Unit => blood.TyNode.Unit

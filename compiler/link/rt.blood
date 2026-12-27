@@ -228,9 +228,22 @@ pub fn rt_missing_for_bits(bound: Set<str>, found: u64) -> Vec<str> {
 /// A performer may share prefix owners even when the handler that
 /// requests another shot is compiled separately.
 pub fn rt_frame_bits(f: compiler.BirFunction) -> u64 {
-    if f.abort_sites.any({ site => !site.shared_slots.is_empty() }) {
-        rt_need_bit(RT_CONT) | rt_need_bit(.ContPrefix)
-    } else { 0 }
+    if f.abort_sites.is_empty() { return 0 }
+    let prefix = rt_need_bit(RT_CONT) | rt_need_bit(.ContPrefix)
+    for site in f.abort_sites {
+        if !site.shared_slots.is_empty() { return prefix }
+        for block in f.blocks {
+            if block.id != site.block || site.inst.to_u64() >= block.insts.len() { continue }
+            let op = block.insts[site.inst.to_u64()].op
+            if op is .Call { args } | .CallFn { args } {
+                for arg in args {
+                    if compiler.callback_literal(f, block, site.inst.to_u64(), arg) is .Some { return prefix }
+                }
+            }
+            break
+        }
+    }
+    0
 }
 
 pub fn rt_op_bits(op: compiler.BirOp) -> u64 {

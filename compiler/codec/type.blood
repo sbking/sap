@@ -28,6 +28,7 @@ pub enum TypeReadWork {
     Binders { left: u64, items: Vec<std.meta.Binder>, is_fn: bool, has_ceiling: bool }
     BinderFinish { tag: u8 }
     ClosureFinish { params: Vec<std.meta.Binder>, has_ceiling: bool }
+    ClosureNeeds { ty: std.meta.ClosureType, left: u64, has_ceiling: bool }
     FnFinish { params: Vec<std.meta.Binder> }
 }
 
@@ -276,8 +277,25 @@ priv fn read_type_loop(init_have_ty: bool, init_depth: u64, bs: [u8], mut r: Rea
             }
             TypeReadWork.ClosureFinish { params, has_ceiling } => {
                 let ret = tys.pop() ?? fail Malformed { at: r.at }
-                let forwards_fails = nominal_flag(bs, mut r)?
-                let ct = std.meta.ClosureType { params, ret, forwards_fails }
+                let flags = read_le(bs, mut r, 1)?
+                if flags > 3 { fail Malformed { at: r.at - 1 } }
+                let ct = std.meta.ClosureType { params, ret, forwards_fails: (flags & 1) != 0 }
+                let count = if flags >= 2 { compound_count(bs, mut r)? } else { 0 }
+                if flags >= 2 && count == 0 { fail Malformed { at: r.at } }
+                work.push(.ClosureNeeds { ty: ct, left: count, has_ceiling })
+                have_ty = count != 0
+            }
+            .ClosureNeeds { ty: ct, left, has_ceiling } => {
+                if left != 0 {
+                    let label = tys.pop() ?? fail Malformed { at: r.at }
+                    if !(d.types[label.id] is .Named) { fail Malformed { at: r.at } }
+                    ct.needs.push(label)
+                    if left > 1 {
+                        work.push(.ClosureNeeds { ty: ct, left: left - 1, has_ceiling })
+                        have_ty = true
+                        continue
+                    }
+                }
                 if has_ceiling {
                     let cat = r.at
                     let from = read_from_clause(bs, mut r, CEILING_ARITY)?
@@ -307,7 +325,7 @@ pub enum TypePutWork {
     Ty { id: u64, depth: u64 }
     TySeq { parent: u64, next: u64, depth: u64 }
     BinderSeq { parent: u64, next: u64, depth: u64 }
-    Bool { b: bool }
+    ClosureRows { parent: u64, depth: u64 }
     ClosureCeiling { parent: u64 }
     FnFrom { parent: u64 }
 }
@@ -457,7 +475,7 @@ priv fn put_type_any(d: blood.Def, type_param_count: u64, ty: std.meta.Ty, own: 
                 }
                 std.meta.TyNode.Closure { ty: ct } => {
                     out.push(TY_TAG_CLOSURE); nominal_put_count(mut out, ct.params.len())?
-                    work.push(TypePutWork.Bool { b: ct.forwards_fails })
+                    work.push(.ClosureRows { parent: id, depth: nd })
                     if ct.params.len() > 0 {
                         work.push(TypePutWork.Ty { id: ct.ret.id, depth: nd })
                         work.push(TypePutWork.BinderSeq { parent: id, next: 0, depth: nd })
@@ -479,7 +497,7 @@ priv fn put_type_any(d: blood.Def, type_param_count: u64, ty: std.meta.Ty, own: 
                     if from.rows.len() == 0 { fail Malformed { at: out.len() } }
                     nominal_put_count(mut out, ct.params.len())?
                     work.push(TypePutWork.ClosureCeiling { parent: id })
-                    work.push(TypePutWork.Bool { b: ct.forwards_fails })
+                    work.push(.ClosureRows { parent: id, depth: nd })
                     if ct.params.len() > 0 {
                         work.push(TypePutWork.Ty { id: ct.ret.id, depth: nd })
                         work.push(TypePutWork.BinderSeq { parent: id, next: 0, depth: nd })
@@ -518,7 +536,21 @@ priv fn put_type_any(d: blood.Def, type_param_count: u64, ty: std.meta.Ty, own: 
                     _ => fail Malformed { at: out.len() }
                 }
             }
-            TypePutWork.Bool { b } => put_flag(mut out, b)
+            .ClosureRows { parent, depth } => match d.types[parent] {
+                .Closure { ty: ct } | .ClosureFrom { ty: ct } => {
+                    let flags: u8 = if ct.forwards_fails { 1 } else { 0 }
+                    if ct.needs.is_empty() { out.push(flags) } else {
+                        out.push(flags | 2)
+                        nominal_put_count(mut out, ct.needs.len())?
+                        for i in 0..ct.needs.len() {
+                            let label = ct.needs[ct.needs.len() - 1 - i].id
+                            if label >= ntypes || !(d.types[label] is .Named) { fail Malformed { at: out.len() } }
+                            work.push(.Ty { id: label, depth })
+                        }
+                    }
+                }
+                _ => fail Malformed { at: out.len() }
+            }
             TypePutWork.ClosureCeiling { parent } => match d.types[parent] {
                 std.meta.TyNode.ClosureFrom { from, .. } => put_from_clause(from, CEILING_ARITY, mut out)?
                 _ => fail Malformed { at: out.len() }

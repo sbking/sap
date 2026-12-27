@@ -52,7 +52,7 @@ priv enum CanonTy {
     Simd { lane: u32, width: u32 }
     Buf { elem: u32 }
     Fn { params: Vec<u64>, ret: u32 }
-    Closure { params: Vec<u64>, ret: u32, forwards_fails: bool }
+    Closure { params: Vec<u64>, ret: u32, forwards_fails: bool, needs: Vec<u32> }
     View { elem: u32 }
     Mut { elem: u32 }
     Named { row: u32, args: Vec<u32> }
@@ -204,10 +204,19 @@ priv fn cell_canon_ty_in(types: blood.Types, sigs: blood.Sigs, from_row: u32, en
             let .Some(cr) = cell_canon_ty(types, sigs, from_row, env_args, ret, owner_key, depth + 1, mut c) else { return Option.None }
             cell_canon_intern(mut c, CanonTy.Fn { params: move cp, ret: cr })
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            let effects: Vec<u32> = []
+            for need in needs {
+                let row = cell_row_sig(sigs, from_row, need) ?? return .None
+                let args: Vec<u32> = []
+                for a in need.effect_args {
+                    args.push(cell_canon_ty(types, sigs, from_row, env_args, a, owner_key, depth + 1, mut c) ?? return .None)
+                }
+                effects.push(cell_canon_intern(mut c, .Named { row, args }) ?? return .None)
+            }
             let .Some(cp) = cell_canon_params(types, sigs, from_row, env_args, params, owner_key, depth + 1, mut c) else { return Option.None }
             let .Some(cr) = cell_canon_ty(types, sigs, from_row, env_args, ret, owner_key, depth + 1, mut c) else { return Option.None }
-            cell_canon_intern(mut c, CanonTy.Closure { params: move cp, ret: cr, forwards_fails })
+            cell_canon_intern(mut c, CanonTy.Closure { params: move cp, ret: cr, forwards_fails, needs: effects })
         }
         blood.TyNode.View { elem } => {
             let .Some(ce) = cell_canon_ty(types, sigs, from_row, env_args, elem, owner_key, depth + 1, mut c) else { return Option.None }

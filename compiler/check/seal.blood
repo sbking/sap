@@ -427,7 +427,18 @@ priv fn fill_type_in(env: Env, types: blood.Types, mut d: blood.Def, mut slots: 
             std.meta.TyNode.Simd { lane: fill_scalar(types.nodes[blood.Ordinal.index(child)], at)?, width }
         }
         blood.TyNode.Fn { params, ret } => std.meta.TyNode.Fn { ty: std.meta.FnType { params: fill_type_params(env, types, mut d, mut slots, id, params, at)?, ret: fill_type_in(env, types, mut d, mut slots, below(id, ret, at)?, at)?, from: std.meta.FromClause { rows: [] } } }
-        blood.TyNode.Closure { params, ret, forwards_fails } => std.meta.TyNode.Closure { ty: std.meta.ClosureType { params: fill_type_params(env, types, mut d, mut slots, id, params, at)?, ret: fill_type_in(env, types, mut d, mut slots, below(id, ret, at)?, at)?, forwards_fails } }
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            let ps = fill_type_params(env, types, mut d, mut slots, id, params, at)?
+            let result = fill_type_in(env, types, mut d, mut slots, below(id, ret, at)?, at)?
+            let row: Vec<std.meta.Ty> = []
+            for need in needs {
+                let def = fill_path_in(env, mut d, mut slots, need, at)?
+                let args = fill_type_list(env, types, mut d, mut slots, id, need.effect_args, at)?
+                row.push(std.meta.Ty { id: d.types.len() })
+                d.types.push(.Named { def, args })
+            }
+            .Closure { ty: std.meta.ClosureType { params: ps, ret: result, needs: row, forwards_fails } }
+        }
         blood.TyNode.Never | blood.TyNode.Infer => fail missing(at, blood.Construct.TypeForm)
     }
     let out = std.meta.Ty { id: d.types.len() }

@@ -21,6 +21,7 @@ pub struct ContActiveCall {
     pub dst_slot_align: u64,
     pub dst_is_unit: bool,
     pub resume_slot_ptr: str,
+    pub callbacks: Vec<(u32, u32)> = [],
     pub prompt: Option<u32> = .None,
 }
 
@@ -344,6 +345,7 @@ pub fn cont_bind_emit_plan(
                     fail BodyGap { reason: "spilled slot $id lacks a SlotStorage.Ptr cell" }
                 }
             },
+            .Callback => cont_prefix_decls(mut fe)
             FrameItemKind.DropFlags | FrameItemKind.ResumeTarget | FrameItemKind.None => (),
         }
     }
@@ -351,9 +353,15 @@ pub fn cont_bind_emit_plan(
     let n_sites: u64 = lay.sites.len()
     let resume_slots: Vec<ContCell> = Vec.with_capacity(n_sites)
     for k in 0u64..n_sites {
+        let site = lay.sites[k]
+        for i in site.field_start..(site.field_start + site.field_len) {
+            if lay.fields[i].kind is .Callback { index } {
+                fe.allocas.push(IrAlloca { name: cont_callback_slot(site.state_id, index), ty: "ptr", align: lay.ptr_bytes })
+            }
+        }
         if cont_site_has_resume_target(lay, lay.sites[k]) {
             let nm: str = "%crt_slot_$k"
-            fe.allocas.push(IrAlloca { name: nm.clone(), ty: "ptr", align: lay.ptr_bytes })
+            fe.allocas.push(IrAlloca { name: nm.clone(), ty: "{ ptr, ptr }", align: lay.ptr_bytes })
             resume_slots.push(ContCell { ptr: nm, align: lay.ptr_bytes })
         } else {
             resume_slots.push(ContCell { ptr: "", align: 1u64 })
@@ -393,8 +401,14 @@ pub fn cont_make_active_call(m: BirModule, c: FnCtx, plan: ContEmitPlan, op: Bir
         Option.Some(sl) => (plan.slot_cells[sl.to_u64()].ptr.clone(), plan.slot_cells[sl.to_u64()].align),
         Option.None => ("", 1u64),
     }
-    let prompts = plan.layout.sites[site_idx].prompts
+    let site = plan.layout.sites[site_idx]
+    let prompts = site.prompts
+    let callbacks: Vec<(u32, u32)> = []
+    for i in site.field_start..(site.field_start + site.field_len) {
+        if plan.layout.fields[i].kind is .Callback { index, reg } { callbacks.push((index, reg)) }
+    }
     ContActiveCall {
+        callbacks,
         prompt: if prompts.is_empty() { .None } else { .Some(prompts[prompts.len() - 1]) },
         state_id: sid,
         dst_reg,
@@ -430,6 +444,11 @@ pub fn cont_emit_post_call_split(
     out.push("  br label %"); out.push(labels.check); out.push("\n")
     cont_emit_park_check(mut out, mut fe, c, labels, ac.prompt)
     out.push(labels.ok); out.push(":\n")
+    for (index, _) in ac.callbacks {
+        let seg = "%callback_done_${fresh_tmp(mut fe)}"
+        push_ir_load(mut out, fe, seg, "ptr", cont_callback_slot(ac.state_id, index), ptr_bytes(fe.ptr_width))
+        inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PREFIX_RELEASE}(ptr $seg)")
+    }
     if ac.dst_is_unit && ac.dst_reg is Option.Some(dr) {
         fe.frame.regs[dr.to_u64()] = "0"
     }

@@ -23,6 +23,8 @@ priv struct MovedCapture {
 pub struct OpenBody {
     b: Option<CfgBuilder> = Option.None
     parent: u32 = 0
+    /// Providers below this boundary are outside the callback's control row.
+    pub control_base: u64 = 0
     gap: Option<PendingGap> = Option.None
     /// Locals at or past `boundary` are the body's own, but for `outer` (v_parent_local);
     /// `params` are its parameters.
@@ -196,7 +198,8 @@ pub fn v_open_body(mut s: State, ret: blood.TyId, boundary: u64, params: Vec<u32
         parent_iso
     }
     let id = s.bodies.len().to_u32()
-    s.bodies.push(OpenBody { b: .Some(child), parent: s.cur, gap: .Some(gap), boundary, params: [blood.Ordinal.of<blood.LocalId>(p.to_u64()) for p in params], ty, kind: kind.clone(), plain, no_ambient: eff_no_ambient, ambient: eff_ambient, isolated_boundary: eff_iso, origin: origin.id.to_u32() })
+    let control_base = if has_parent { s.bodies[s.cur.to_u64()].control_base } else { 0u64 }
+    s.bodies.push(OpenBody { b: .Some(child), parent: s.cur, control_base, gap: .Some(gap), boundary, params: [blood.Ordinal.of<blood.LocalId>(p.to_u64()) for p in params], ty, kind: kind.clone(), plain, no_ambient: eff_no_ambient, ambient: eff_ambient, isolated_boundary: eff_iso, origin: origin.id.to_u32() })
     v_switch(mut s, id)?
     id
 }

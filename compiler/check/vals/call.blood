@@ -164,7 +164,11 @@ priv fn v_callee_suspends(env: Env, s: State, callee: blood.Callee, evidence: Ve
                 }
             }
         }
-        blood.Callee.Local => return false
+        blood.Callee.Local { local } => {
+            if local.to_u64() >= s.b.g.locals.rows.len() { fail missing(at, .Malformed) }
+            let ty = s.b.g.locals.rows[local.to_u64()].ty
+            return pat_node(s.b.g.types, ty, at)? is .Closure { needs } && !needs.is_empty()
+        }
     }
     for need in needs {
         let path = if owner.slots.len() == 0 { need.clone() } else { try { rebase(env, owner, need, at)? } catch { blood.Unsupported { .. } => continue } }

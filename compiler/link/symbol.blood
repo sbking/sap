@@ -62,9 +62,16 @@ priv fn symbol_ty_node(k: CanonInstKey, node: blood.TyNode, hashes: Map<blood.Ha
             params: [compiler.BirFnParam { ty: blood.Ordinal.index(p.ty).to_u32(), convention: blood.binder_convention(p.binder) } for p in params],
             ret: blood.Ordinal.index(ret).to_u32(),
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => compiler.SymbolTypeNode.Closure {
-            params: [compiler.BirFnParam { ty: blood.Ordinal.index(p.ty).to_u32(), convention: blood.binder_convention(p.binder) } for p in params],
-            ret: blood.Ordinal.index(ret).to_u32(), forwards_fails,
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
+            let effects: Vec<(compiler.SymbolHash, Vec<u32>)> = []
+            for need in needs {
+                let sym = closed_slot_sym(k, need, hashes) ?? return .None
+                effects.push((sym, [blood.Ordinal.index(a).to_u32() for a in need.effect_args]))
+            }
+            compiler.SymbolTypeNode.Closure {
+                params: [compiler.BirFnParam { ty: blood.Ordinal.index(p.ty).to_u32(), convention: blood.binder_convention(p.binder) } for p in params],
+                ret: blood.Ordinal.index(ret).to_u32(), forwards_fails, needs: effects,
+            }
         }
         blood.TyNode.Param | blood.TyNode.Infer => return .None
     }
@@ -588,9 +595,18 @@ priv fn inst_arg_node_hash(
             let rh = inst_arg_hash_child(k, def_syms, ret, next, mut memo, mut buf, mut accum)
             bind.Pack.pack(rh, mut buf.items)
         }
-        blood.TyNode.Closure { params, ret, forwards_fails } => {
+        blood.TyNode.Closure { params, ret, forwards_fails, needs } => {
             buf.push(11u8)
             bind.Pack.pack(forwards_fails, mut buf.items)
+            bind.Pack.pack(needs.len(), mut buf.items)
+            for need in needs {
+                pack_inst_arg_def(k, def_syms, need, mut buf)
+                bind.Pack.pack(need.effect_args.len(), mut buf.items)
+                for a in need.effect_args {
+                    let h = inst_arg_hash_child(k, def_syms, a, next, mut memo, mut buf, mut accum)
+                    bind.Pack.pack(h, mut buf.items)
+                }
+            }
             bind.Pack.pack(params.len(), mut buf.items)
             for p in params {
                 bind.Pack.pack(p.binder, mut buf.items)

@@ -257,7 +257,8 @@ priv fn subst_binders(mut b: std.meta.Builder, bs: std.Vec<std.meta.Binder>, arg
 priv fn subst_closure(mut b: std.meta.Builder, ct: std.meta.ClosureType, args: std.Vec<std.meta.Ty>, depth: u64, mut memo: std.Map<u64, u64>) -> std.meta.ClosureType {
     let params: std.Vec<std.meta.Binder> = subst_binders(mut b, ct.params, args, depth + 1u64, mut memo);
     let ret: std.meta.Ty = subst_ty_at(mut b, ct.ret, args, depth + 1u64, mut memo);
-    std.meta.ClosureType { params, ret, forwards_fails: ct.forwards_fails }
+    let needs = [subst_ty_at(mut b, t, args, depth + 1, mut memo) for t in ct.needs]
+    std.meta.ClosureType { params, ret, needs, forwards_fails: ct.forwards_fails }
 }
 
 /// `ft` with `args` substituted through its parameter binders and its result.

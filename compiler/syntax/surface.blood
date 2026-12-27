@@ -194,7 +194,7 @@ pub enum SurfaceTypeKind {
     Fn { params: Vec<SurfaceTypeArg>, ret: Option<SurfaceTyId> }
     /// `|A, mut B| -> R from { a } fails E`: a closure parameter's type. `from_clause` is its
     /// written ceiling, the sibling parameters its result may hold: None when omitted.
-    Closure { params: Vec<SurfaceTypeArg>, ret: Option<SurfaceTyId>, forwards_fails: bool, from_clause: Option<Vec<str>> = Option<Vec<str>>.None }
+    Closure { params: Vec<SurfaceTypeArg>, ret: Option<SurfaceTyId>, forwards_fails: bool, needs: Vec<SurfaceTyId> = [], from_clause: Option<Vec<str>> = Option<Vec<str>>.None }
     /// Lane and literal width, independent of which shapes a target can execute.
     Simd { lane: std.meta.Scalar, width: u32 }
     /// `view T`: a T borrowed from where it came from, written in a field, a result or a type

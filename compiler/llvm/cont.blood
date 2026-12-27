@@ -66,10 +66,8 @@ pub enum ContResultDest {
 /// Environment/target mode for an indirect `CallFn` resume site, verified against the site's fields.
 @derive(std.Eq, Copy)
 pub enum ContIndirectTarget {
-    /// Captureless (or resume-aware) callee whose code pointer is stored in the site's dedicated
-    /// `FrameItemKind.ResumeTarget` field and mirrored through an entry-block pointer-aligned `alloca ptr`
-    /// (`resume_code_slot`) written on both the normal path and `cont_resume_<id>` so re-parking
-    /// preserves the target with dominating SSA. Passes `ptr null` as the closure env.
+    /// Save the entire target pair when the callee register dies at the
+    /// call. Re-entry restores the slot too, since the call can suspend again.
     ResumeTargetSlot,
     /// Restored pair of target-width code and environment pointers.
     SpilledFnReg { callee_reg: u32 },
@@ -181,7 +179,7 @@ priv fn cont_validate_site(c: FnCtx, fe: FnEmitter, layout: FnFrameLayout, site_
     for fi in sf.field_start..f_end {
         let fld = layout.fields[fi]
         if fld.kind is FrameItemKind.ResumeTarget {
-            if fld.size != layout.ptr_bytes || fld.align != layout.ptr_bytes {
+            if fld.size != 2 * layout.ptr_bytes || fld.align != layout.ptr_bytes {
                 fail BodyGap { reason: "ResumeTarget has the wrong pointer width or alignment" }
             }
             rt_count += 1u64
@@ -220,7 +218,7 @@ priv fn cont_lookup_cell(
             if su >= slot_cells.len() { fail BodyGap { reason: "missing LLVM cell for spilled slot $id" } }
             slot_cells[su]
         },
-        FrameItemKind.DropFlags | FrameItemKind.ResumeTarget | FrameItemKind.None => {
+        FrameItemKind.DropFlags | FrameItemKind.ResumeTarget | FrameItemKind.Callback | FrameItemKind.None => {
             fail BodyGap { reason: "unexpected non-cell FrameField kind in continuation transfer" }
         },
     }
@@ -234,7 +232,7 @@ priv fn cont_site_has_spilled_fn(m: BirModule, c: FnCtx, layout: FnFrameLayout, 
     let cu: u64 = callee_reg.to_u64()
     if cu >= c.f.reg_types.len() { return false }
     let ty: u32 = c.f.reg_types[cu]
-    if ty.to_u64() >= m.types.len() || !(m.types[ty.to_u64()] is BirTypeNode.Fn) { return false }
+    if ty.to_u64() >= m.types.len() || !(m.types[ty.to_u64()] is .Fn | .Closure) { return false }
     for fi in sf.field_start..(sf.field_start + sf.field_len) {
         let fld = layout.fields[fi]
         if fld.kind is FrameItemKind.Reg { id } && id == callee_reg && fld.size == 2 * layout.ptr_bytes && fld.align >= layout.ptr_bytes {
@@ -447,12 +445,94 @@ priv fn cont_prefix_guard(mut out: str, mut fe: FnEmitter, id: u32, part: Prefix
 
 priv fn cont_prefix_payload(mut out: str, mut fe: FnEmitter, seg: str, align: u64) -> str {
     if align <= std.rt.CONT_PREFIX_BYTES { return cont_addr_ir(mut out, mut fe, seg, std.rt.CONT_PREFIX_BYTES) }
+    cont_prefix_data(mut out, mut fe, seg)
+}
+
+priv fn cont_prefix_data(mut out: str, mut fe: FnEmitter, seg: str) -> str {
     let n = fresh_tmp(mut fe)
     let addr = cont_addr_ir(mut out, mut fe, seg, std.rt.CONT_PREFIX_OFFSET)
     push_ir_load(mut out, fe, "%seg_off_$n", "i32", addr, 4)
     inst_push(mut out, fe, "  %seg_wide_$n = zext i32 %seg_off_$n to i64")
     inst_push(mut out, fe, "  %seg_data_$n = getelementptr inbounds i8, ptr $seg, i64 %seg_wide_$n")
     "%seg_data_$n"
+}
+
+priv fn cont_callback_slot(state: u16, arg: u32) -> str { "%callback_${state}_$arg" }
+
+/// A forwarding call can outlive the native activation that built its
+/// callback. Pin the argument pair and the table it points at together.
+/// Copy cells passed by value and preserve the addresses of external loans.
+/// Each cloned caller frame retains the same immutable segment.
+priv fn cont_pin_callback(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, reg: u32, arg: BirCallArg, slot: str) -> str fails { BodyGap } {
+    let (code, count): (u32, u64) = for block in c.f.blocks {
+        let found: Option<(u32, u64)> = for inst in block.insts {
+            if inst.op is .MakeStackFn { dst, code, captures } && dst == reg { break .Some((code, captures.len())) }
+        } else { .None }
+        if found is .Some(pair) { break pair }
+    } else { fail BodyGap { reason: "missing callback literal at suspension" } }
+    let src = match arg {
+        .ByValue => "%areg_$reg"
+        .ByPlace { place } => place_ptr(mut e.out, mut fe, c, m, mut e.memo, place)?.0
+    }
+    let width = ptr_bytes(fe.ptr_width)
+    let callee = m.functions[fn_row_or_gap(e.memo.abi.functions, code)?].function
+    let abi = callee_abi(m, mut e.memo.abi, code, callee)
+    if callee.params.len() < count { fail BodyGap { reason: "missing callback capture parameters" } }
+    let first = callee.params.len() - count
+    let offsets: Vec<u64> = []
+    let align = width
+    let size = 2 * width
+    let packet = is_task_packet_dst(m, body_reg_ty(c, reg), count)
+    let start = size
+    if packet {
+        let plan = task_packet_plan(m, mut e.memo, callee, abi, count)?
+        align = std.num.max(8u64, plan.align)
+        start = align_up(size + 8, align) ?? fail BodyGap { reason: "callback packet offset" }
+        size = start + plan.pay_size
+    } else {
+        size += count * width
+        for i in first..callee.params.len() {
+            if abi.params[i] is .RefPtr { via: .Place, .. } {
+                offsets.push(0)
+            } else {
+                let sa = type_size_align(m, mut e.memo.abi, callee.params[i].ty)
+                align = std.num.max(align, sa.align)
+                size = align_up(size, sa.align) ?? fail BodyGap { reason: "callback capture offset" }
+                offsets.push(size)
+                size = checked_add(size, sa.size) ?? fail BodyGap { reason: "callback capture size" }
+            }
+        }
+    }
+    let n = fresh_tmp(mut fe)
+    let seg = "%callback_new_$n"
+    inst_push(mut e.out, fe, "  $seg = call ptr @${RT_HOOK_CONT_PREFIX_ALLOC}(i64 $size, i64 $align, ptr null)")
+    push_ir_store(mut e.out, fe, "ptr", seg, slot, width)
+    let pair = cont_prefix_payload(mut e.out, mut fe, seg, align)
+    push_memcpy(mut e.out, fe, pair, width, src, width, 2 * width)
+    if count == 0 { return pair }
+    let cell = cont_addr_ir(mut e.out, mut fe, pair, width)
+    let old = "%callback_old_$n"
+    push_ir_load(mut e.out, fe, old, "ptr", cell, width)
+    let env = cont_addr_ir(mut e.out, mut fe, pair, start)
+    push_ir_store(mut e.out, fe, "ptr", env, cell, width)
+    if packet {
+        let header = cont_addr_ir(mut e.out, mut fe, pair, start - 8)
+        push_ir_store(mut e.out, fe, "i64", "${size - start}", header, 8)
+        push_memcpy(mut e.out, fe, env, align, old, align, size - start)
+    } else {
+        push_memcpy(mut e.out, fe, env, width, old, width, count * width)
+        for i in 0..count {
+            if offsets[i] == 0 { continue }
+            let ptr = cont_addr_ir(mut e.out, mut fe, env, i * width)
+            let src_cell = "%callback_src_${n}_$i"
+            push_ir_load(mut e.out, fe, src_cell, "ptr", ptr, width)
+            let dst = cont_addr_ir(mut e.out, mut fe, pair, offsets[i])
+            let sa = type_size_align(m, mut e.memo.abi, callee.params[first + i].ty)
+            if sa.size != 0 { push_memcpy(mut e.out, fe, dst, sa.align, src_cell, sa.align, sa.size) }
+            push_ir_store(mut e.out, fe, "ptr", dst, ptr, width)
+        }
+    }
+    pair
 }
 
 /// Entered only for an occupied slot. The stack cell is a read-only alias
@@ -488,7 +568,7 @@ priv fn cont_transfer_prefix(mut out: str, mut fe: FnEmitter, id: u32, field: st
 
 priv fn cont_transfer_fields(
     mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout, sf: SiteFrameLayout,
-    reg_cells: [ContCell], slot_cells: [ContCell], resume_code_slot: ContCell,
+    reg_cells: [ContCell], slot_cells: [ContCell], resume_target_slot: ContCell,
     frame: str, direction: ContTransfer,
 ) -> str fails { BodyGap } {
     if direction is .Save { cont_transfer_prompts(mut out, mut fe, sf, frame, direction) }
@@ -500,19 +580,33 @@ priv fn cont_transfer_fields(
         let n = fresh_tmp(mut fe)
         let field = "%cont_field_$n"
         inst_push(mut out, fe, "  $field = getelementptr inbounds i8, ptr $frame, i64 ${fld.offset}")
+        if fld.kind is .Callback { index } {
+            let slot = cont_callback_slot(sf.state_id, index)
+            let seg = "%callback_seg_$n"
+            if direction is .Save {
+                push_ir_load(mut out, fe, seg, "ptr", slot, layout.ptr_bytes)
+                push_ir_store(mut out, fe, "ptr", seg, field, layout.ptr_bytes)
+            } else {
+                push_ir_load(mut out, fe, seg, "ptr", field, layout.ptr_bytes)
+                if direction is .Drop {
+                    inst_push(mut out, fe, "  call void @${RT_HOOK_CONT_PREFIX_RELEASE}(ptr $seg)")
+                } else { push_ir_store(mut out, fe, "ptr", seg, slot, layout.ptr_bytes) }
+            }
+            continue
+        }
         if fld.kind is .ResumeTarget {
             if direction is .Drop { continue }
             let width = layout.ptr_bytes
-            if resume_code_slot.ptr.len() == 0 || !cont_is_pow2(resume_code_slot.align) || resume_code_slot.align < width {
-                fail BodyGap { reason: "missing or underaligned entry-block resume_code_slot for ResumeTarget" }
+            if resume_target_slot.ptr.len() == 0 || !cont_is_pow2(resume_target_slot.align) || resume_target_slot.align < width {
+                fail BodyGap { reason: "missing or underaligned entry-block resume_target_slot for ResumeTarget" }
             }
-            target = "%cont_code_$n"
+            target = "%cont_pair_$n"
             if direction is .Save {
-                push_ir_load(mut out, fe, target, "ptr", resume_code_slot.ptr, width)
-                push_ir_store(mut out, fe, "ptr", target, field, width)
+                push_ir_load(mut out, fe, target, "{ ptr, ptr }", resume_target_slot.ptr, width)
+                push_ir_store(mut out, fe, "{ ptr, ptr }", target, field, width)
             } else {
-                push_ir_load(mut out, fe, target, "ptr", field, width)
-                push_ir_store(mut out, fe, "ptr", target, resume_code_slot.ptr, width)
+                push_ir_load(mut out, fe, target, "{ ptr, ptr }", field, width)
+                push_ir_store(mut out, fe, "{ ptr, ptr }", target, resume_target_slot.ptr, width)
             }
             continue
         }
@@ -534,8 +628,8 @@ priv fn cont_transfer_fields(
 }
 
 /// Emits the cold save block `labels.save` for `layout.sites[site_idx]`.
-/// When the site carries a `FrameItemKind.ResumeTarget` field, `resume_code_slot` must name a
-/// dominating entry-block `alloca ptr` (pointer aligned) stored by both the normal path (before the
+/// When the site carries a `FrameItemKind.ResumeTarget` field, `resume_target_slot` must name a
+/// dominating entry-block `alloca { ptr, ptr }` (pointer aligned) stored by both the normal path (before the
 /// indirect call) and [[cont_emit_resume_block]] (so re-parking preserves the target).
 /// Does *not* invoke `cleanup_slots`, because ownership moves verbatim into the reserved frame.
 priv fn cont_emit_save_block(
@@ -548,7 +642,7 @@ priv fn cont_emit_save_block(
     site_idx: u64,
     reg_cells: [ContCell],
     slot_cells: [ContCell],
-    resume_code_slot: ContCell,
+    resume_target_slot: ContCell,
 ) fails { BodyGap } {
     let sf = cont_validate_site(c, fe, layout, site_idx)?
     cont_register_decls(mut fe, c)
@@ -577,7 +671,7 @@ priv fn cont_emit_save_block(
     let desc = "@cont_desc_${cont_site_suffix(fe, sf.state_id)}"
     inst_push(mut out, fe, "  %cts_desc_$n = getelementptr inbounds i8, ptr %cts_fr_$n, i64 ${layout.ptr_bytes}")
     push_ir_store(mut out, fe, "ptr", desc, "%cts_desc_$n", layout.ptr_bytes)
-    let _ = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_code_slot, "%cts_fr_$n", .Save)?
+    let _ = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_target_slot, "%cts_fr_$n", .Save)?
     if sf.packet_size != 0 {
         let packet = cont_addr_ir(mut out, mut fe, "%cts_fr_$n", sf.packet_offset)
         push_memcpy(mut out, fe, packet, 16, "%effect_args_${sf.state_id}", 16, sf.packet_size)
@@ -606,6 +700,14 @@ priv fn cont_resume_borrow(
     mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout,
     sf: SiteFrameLayout, slot_cells: [ContCell], index: u64, pa: ParamAbi, form: CallSiteKind,
 ) -> str fails { BodyGap } {
+    for i in sf.field_start..(sf.field_start + sf.field_len) {
+        if layout.fields[i].kind is .Callback { index: arg } && arg.to_u64() == index {
+            let seg = "%callback_arg_${fresh_tmp(mut fe)}"
+            push_ir_load(mut out, fe, seg, "ptr", cont_callback_slot(sf.state_id, arg), layout.ptr_bytes)
+            let pair = cont_prefix_data(mut out, mut fe, seg)
+            return "${call_ptr_param_attr(form, pa)} $pair"
+        }
+    }
     let .Some(bi) = tf_block_idx(c.f, sf.site.block_id) else { fail BodyGap { reason: "missing borrowed call" } }
     let ii = sf.site.inst_idx.to_u64()
     if ii >= c.f.blocks[bi].insts.len() { fail BodyGap { reason: "missing borrowed call instruction" } }
@@ -727,7 +829,7 @@ priv fn cont_emit_resume_call_instr(
 
 /// Emits the cold resume block `labels.resume` for `layout.sites[site_idx]`.
 /// Verifies `sf.kind` matches `reenter`, restores all non-zero-sized fields, writes any restored
-/// `ResumeTarget` pointer back into `resume_code_slot` (so a subsequent re-park saves the same
+/// `ResumeTarget` pair back into `resume_target_slot` (so a subsequent re-park saves the same
 /// target), advances `TLS_CONT_END` by `size + zext(inner_pad)`, and either clears `TLS_CONT_STATE`
 /// to `0` (`DirectPark`) or re-enters the suspended callee and branches to `labels.check`.
 priv fn cont_emit_resume_block(
@@ -739,7 +841,7 @@ priv fn cont_emit_resume_block(
     site_idx: u64,
     reg_cells: [ContCell],
     slot_cells: [ContCell],
-    resume_code_slot: ContCell,
+    resume_target_slot: ContCell,
     reenter: ContReenter,
 ) fails { BodyGap } {
     let sf = cont_validate_site(c, fe, layout, site_idx)?
@@ -768,7 +870,7 @@ priv fn cont_emit_resume_block(
     out.push("  %ctr_step_"); out.push_u64(n); out.push(" = add nuw i64 "); out.push_u64(sf.size); out.push(", %ctr_pad_"); out.push_u64(n); out.push("\n")
     out.push("  %ctr_nxt_"); out.push_u64(n); out.push(" = getelementptr i8, ptr %ctr_cur_"); out.push_u64(n); out.push(", i64 %ctr_step_"); out.push_u64(n); out.push("\n")
 
-    let rt_ssa = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_code_slot, "%ctr_cur_$n", .Resume)?
+    let rt_ssa = cont_transfer_fields(mut out, mut fe, c, layout, sf, reg_cells, slot_cells, resume_target_slot, "%ctr_cur_$n", .Resume)?
     out.push("  store ptr %ctr_nxt_"); out.push_u64(n); out.push(", ptr %ctr_ep_"); out.push_u64(n); out.push(", align 8\n")
 
     match reenter {
@@ -813,16 +915,16 @@ priv fn cont_emit_resume_block(
             let (fn_ssa, env_ir): (str, str) = match target {
                 ContIndirectTarget.ResumeTargetSlot => {
                     if rt_ssa.len() == 0u64 { fail BodyGap { reason: "ResumeTargetSlot mode requires a ResumeTarget field" } }
-                    let env = if sf.prompts.is_empty() { "null" } else {
-                        let reg = sf.prompts[sf.prompts.len() - 1]
-                        cont_read_ptr(mut out, mut fe, "%prompt_$reg", std.rt.CONT_PROMPT_ROOT_ENV)
-                    }
-                    (rt_ssa, env)
+                    let code = "%ctr_fn_$n"
+                    let env = "%ctr_env_$n"
+                    inst_push(mut out, fe, "  $code = extractvalue { ptr, ptr } $rt_ssa, 0")
+                    inst_push(mut out, fe, "  $env = extractvalue { ptr, ptr } $rt_ssa, 1")
+                    (code, env)
                 },
                 ContIndirectTarget.SpilledFnReg { callee_reg } => {
                     if rt_ssa.len() != 0u64 { fail BodyGap { reason: "SpilledFnReg site must not also carry ResumeTarget" } }
                     if !cont_site_has_spilled_fn(m, c, layout, sf, callee_reg) {
-                        fail BodyGap { reason: "SpilledFnReg callee_reg is not a restored BirTypeNode.Fn pointer pair" }
+                        fail BodyGap { reason: "SpilledFnReg callee_reg is not a restored function pointer pair" }
                     }
                     let cu: u64 = callee_reg.to_u64()
                     if cu >= reg_cells.len() || reg_cells[cu].ptr.len() == 0u64 || reg_cells[cu].align < layout.ptr_bytes {

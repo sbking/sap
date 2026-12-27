@@ -596,6 +596,11 @@ priv fn schema_attr_type_key_in(
             schema_attr_key_push(mut k, "closure:${ct.forwards_fails}(", mut work)?
             let h = schema_attr_binders_key_into(d, owner, ct.params, self_def, subst, depth + 1, mut work, mut active, mut memo, mut self_memo, mut k)?
             schema_attr_key_push(mut k, ")->(", mut work)?
+            for effect in ct.needs {
+                let (ek, eh) = schema_attr_type_key_in(d, owner, effect, self_def, subst, depth + 1, mut work, mut active, mut memo, mut self_memo)?
+                schema_attr_key_push(mut k, "e${ek.len()}:$ek", mut work)?
+                if eh + 1 > h { h = eh + 1 }
+            }
             let (rk, rh) = schema_attr_type_key_in(d, owner, ct.ret, self_def, subst, depth + 1, mut work, mut active, mut memo, mut self_memo)?
             schema_attr_key_push(mut k, rk, mut work)?
             schema_attr_key_push(mut k, ")", mut work)?

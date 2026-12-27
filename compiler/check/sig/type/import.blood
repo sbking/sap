@@ -293,7 +293,18 @@ priv fn sig_import_node(ctx: TypeImport, mut memo_height: u64, cur: TyCursor, mu
             }
             let .Some(r) = sig_import_child(ctx, mut memo_height, idx, strict, ret, next_depth, mut out, mut ix)? else { return .None }
             let rebuilt = match ctx.source.nodes[idx] {
-                blood.TyNode.Closure { forwards_fails, .. } => blood.TyNode.Closure { params: ps, ret: r, forwards_fails }
+                blood.TyNode.Closure { forwards_fails, needs, .. } => {
+                    let row: Vec<blood.SlotPath> = []
+                    for need in needs {
+                        let label = ty_ix_import_path(ctx.sigs, ctx.prefix, ctx.spec.paths, need, ctx.spec.at, mut ix)?
+                        for arg in need.effect_args {
+                            let .Some(value) = sig_import_child(ctx, mut memo_height, idx, strict, arg, next_depth, mut out, mut ix)? else { return .None }
+                            label.effect_args.push(value)
+                        }
+                        row.push(label)
+                    }
+                    blood.TyNode.Closure { params: ps, ret: r, forwards_fails, needs: sn_needs_canonical(ctx.sigs, move row) }
+                }
                 _ => blood.TyNode.Fn { params: ps, ret: r }
             }
             sig_import_intern_probe(mut out, mut ix, move rebuilt, ctx.spec.at)?
