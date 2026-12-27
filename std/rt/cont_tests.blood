@@ -392,8 +392,166 @@ test "cont: nested prompts shadow, isolate helped jobs, and clear on recovery" {
 }
 
 priv shareable extern service ContTestSymbols {
+    @c_symbol("blood_test_cont_prefix_drop") fn prefix_address() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()>
+    @c_symbol("blood_rt_cont_prefix_retain") fn retain() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<u8>>) -> ()>
+    @c_symbol("blood_rt_cont_prefix_release") fn release() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<u8>>) -> ()>
+    @c_symbol("blood_rt_cont_free_raw") fn free_raw() -> std.ffi.CFn<fn(Option<std.ffi.MutPtr<u8>>) -> ()>
+    @c_symbol("blood_rt_cont_alloc_checked") fn checked() -> std.ffi.CFn<fn(u64, u64) -> Option<std.ffi.MutPtr<u8>>>
+    @indirect fn with_handle(fp: u64, handle: Option<std.ffi.MutPtr<u8>>)
+    @indirect fn allocate(fp: u64, len: u64, max: u64) -> Option<std.ffi.MutPtr<u8>>
     @c_symbol("blood_test_cont_drop") fn drop_address() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, u16) -> ()>
     @c_symbol("blood_test_cont_clone") fn clone_address() -> std.ffi.CFn<fn(std.ffi.MutPtr<u8>, std.ffi.Ptr<u8>, u16) -> ()>
+}
+
+@c_fn("blood_test_cont_prefix_drop")
+priv fn cont_test_prefix_drop(payload: std.ffi.MutPtr<u8>) {
+    let at = payload.raw()
+    let log = rt_load_u64(at, 0)
+    assert rt_load_u64(log, 8) == at
+    for i in 8..79u64 { assert rt_load_u8(at, i) == (i * 3).to_u8() }
+    let _ = atomic_fetch_add_at<u64>(log, 1, .AcqRel)
+}
+
+priv fn cont_test_prefix(log: u64, align: u64) -> u64 needs { std.r#test.Asserts } {
+    let drop = provide { ContTestSymbols } { ContTestSymbols.prefix_address() }
+    let ptr = cont_prefix_alloc(79, align, drop.raw())
+    assert ptr != 0 && ptr % CONT_FRAME_ALIGN == 0
+    let at = cont_prefix_payload_ptr(ptr)
+    assert atomic_load_at<u64>(ptr, .Relaxed) == 1
+    assert cont_ptr_load(ptr + CONT_PREFIX_DROP) == drop.raw()
+    assert cell_load_at<u32>(ptr + CONT_PREFIX_ALIGN).to_u64() == align
+    assert at % align == 0
+    assert at >= ptr + CONT_PREFIX_BYTES
+    assert at + 79 <= ptr + rt_load_u64(ptr, CONT_PREFIX_SIZE)
+    if align <= CONT_FRAME_ALIGN { assert at == ptr + CONT_PREFIX_BYTES }
+    atomic_store_at<u64>(log, 0, .Relaxed)
+    rt_store_u64(log, 8, at)
+    rt_store_u64(at, 0, log)
+    for i in 8..79u64 { rt_store_u8(at, i, (i * 3).to_u8()) }
+    ptr
+}
+
+test "cont: shared prefix drops the original aligned payload once at the final release" {
+    if std.perf.steps() != 0 { return }
+    assert std.mem.size_of<ContPrefixRef>() == CONT_PREFIX_BYTES
+    assert std.mem.align_of<ContPrefixRef>() == CONT_FRAME_ALIGN
+    let log = cell_alloc_aligned(16, 8)
+    defer cell_free_aligned(log, 8)
+    for align in [1u64, 16, 32, 64, 256, 4096] {
+        let seg = cont_test_prefix(log, align)
+        for _ in 0..17u64 { cont_prefix_retain(seg) }
+        assert atomic_load_at<u64>(seg, .Relaxed) == 18
+        for _ in 0..17u64 { cont_prefix_release(seg) }
+        assert atomic_load_at<u64>(log, .Acquire) == 0
+        assert atomic_load_at<u64>(seg, .Relaxed) == 1
+        cont_prefix_release(seg)
+        assert atomic_load_at<u64>(log, .Acquire) == 1
+    }
+    let plain = cont_prefix_alloc(0, 64, 0)
+    assert cont_prefix_payload_ptr(plain) % 64 == 0
+    cont_prefix_release(plain)
+    cont_prefix_retain(0)
+    cont_prefix_release(0)
+    // Exercise the actual exported thunks. Direct Blood calls bypass the C null checks.
+    provide { ContTestSymbols } {
+        ContTestSymbols.with_handle(ContTestSymbols.retain().raw(), .None)
+        ContTestSymbols.with_handle(ContTestSymbols.release().raw(), .None)
+    }
+}
+
+test "cont: concurrent readers release their references before prefix cleanup" {
+    if std.perf.steps() != 0 || std.rt.fibers_active() { return }
+    let log = cell_alloc_aligned(16, 8)
+    defer cell_free_aligned(log, 8)
+    let seg = cont_test_prefix(log, 64)
+    provide { std.tasks.PoolTasks } {
+        scope {
+            let readers = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..8u64 {
+                cont_prefix_retain(seg)
+                readers.push(fork {
+                    for _ in 0..256u64 {
+                        cont_prefix_retain(seg)
+                        cont_prefix_release(seg)
+                    }
+                    cont_prefix_release(seg)
+                })
+            }
+            cont_prefix_release(seg)
+            readers.drain_with { move task => task.join_ok() }
+        }
+    }
+    assert atomic_load_at<u64>(log, .Acquire) == 1
+}
+
+test "cont: prefix rejects invalid alignment, resurrection and refcount overflow" {
+    if std.perf.steps() != 0 || std.os.target_os() >= 2 { return }
+    let seg = cont_prefix_alloc(8, 8, 0)
+    provide { std.os.Libc, std.r#test.TrapChild } {
+        for align in [0u64, 3, 1u64 << 32] {
+            std.r#test.expect_trap_msg("requires_violation", { => let _ = cont_prefix_alloc(8, align, 0) })
+        }
+        for count in [0u64, std.u64.MAX] {
+            std.r#test.expect_trap_msg("requires_violation", { =>
+                atomic_store_at<u64>(seg, count, .Relaxed)
+                cont_prefix_retain(seg)
+            })
+        }
+        std.r#test.expect_trap_msg("requires_violation", { =>
+            atomic_store_at<u64>(seg, 0, .Relaxed)
+            cont_prefix_release(seg)
+        })
+    }
+    cont_prefix_release(seg)
+}
+
+test "cont: checked allocation initializes a detached frame and rollback ignores incomplete payloads" {
+    if std.perf.steps() != 0 { return }
+    for len in [0u64, 1, 7, 32, 103, 4097] {
+        let .Some(frame) = cont_alloc_checked(len, len) else { assert false; return }
+        let hdr = frame.raw()
+        assert hdr != 0 && hdr % CONT_FRAME_ALIGN == 0
+        assert cont_frame_payload_bytes(hdr) == len
+        assert cont_frame_payload_ptr(hdr) == hdr + CONT_PROMPT_SAVED
+        assert wait_round_target(cont_frame_round(hdr)) == hdr
+        assert wait_round_backend(cont_frame_round(hdr)) == WAIT_BACKEND_CONT
+        for off in [CONT_ROOT_CODE, CONT_ROOT_ENV, CONT_QUEUE_NEXT, CONT_MASK_DEPTH, CONT_SCHED_STATE, CONT_OWNER_NEXT] {
+            assert rt_load_u64(hdr, off) == 0
+        }
+        assert rt_load_u64(hdr, CONT_LAYOUT) == len
+        for i in 0..len {
+            assert rt_load_u8(hdr, CONT_PROMPT_SAVED + i) == 0
+            rt_store_u8(hdr, CONT_PROMPT_SAVED + i, 255)
+        }
+        cont_free_raw(hdr)
+    }
+    cont_free_raw(0)
+    provide { ContTestSymbols } {
+        let fp = ContTestSymbols.checked().raw()
+        let free = ContTestSymbols.free_raw().raw()
+        let frame = ContTestSymbols.allocate(fp, 23, 23)
+        assert frame.is_some()
+        ContTestSymbols.with_handle(free, frame)
+        let rejected = ContTestSymbols.allocate(fp, std.u64.MAX, std.u64.MAX)
+        assert rejected.is_none()
+        ContTestSymbols.with_handle(free, rejected)
+    }
+}
+
+test "cont: checked allocation returns null without a heap charge on size or budget failure" {
+    if std.perf.steps() != 0 { return }
+    let allocs = rt_state_get(STATE_HEAP_ALLOCS)
+    let bytes = rt_state_get(STATE_HEAP_BYTES)
+    assert cont_alloc_checked(17, 16).is_none()
+    assert cont_alloc_checked(1u64 << 32, std.u64.MAX).is_none()
+    assert cont_alloc_checked(std.u64.MAX, std.u64.MAX).is_none()
+    let deadline = rt_state_get(STATE_HEAP_DEADLINE)
+    rt_state_set(STATE_HEAP_DEADLINE, allocs)
+    let denied = cont_alloc_checked(1, 1)
+    rt_state_set(STATE_HEAP_DEADLINE, deadline)
+    assert denied.is_none()
+    assert rt_state_get(STATE_HEAP_ALLOCS) == allocs
+    assert rt_state_get(STATE_HEAP_BYTES) == bytes
 }
 
 @c_fn("blood_test_cont_clone")

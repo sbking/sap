@@ -271,23 +271,58 @@ priv fn push_freestanding_alloc_helpers(mut out: str, pages: FreestandingPageSou
     ])
 }
 
-/// Charge both materialization and cloning to the same heap budget. Each
-/// allocation has its own wait round and an optional fixed prompt record.
-priv fn push_freestanding_cont_alloc(mut out: str) {
-    push_ir_fn(mut out, "define private ptr @__blood_wasm_cont_alloc(ptr %p, i64 %off, i64 %len) cold #0", [
+/// All continuation blocks use the same heap budget and store their allocator
+/// base one word before the aligned header. Fail without charging on any error.
+priv fn push_freestanding_cont_alloc(mut out: str, link: str) {
+    push_ir_fn(mut out, "define private ptr @__blood_wasm_cont_block(i64 %extent) cold #0", [
         ("entry", [
-            "%extent = add i64 %len, %off", "%need = add i64 %extent, 32", "%fits = icmp ule i64 %need, 4294967295",
+            "%fits = icmp ule i64 %extent, ${std.u32.MAX.to_u64() - std.rt.CONT_FRAME_ALIGN}", "%need = add i64 %extent, 32",
             "%allocs = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_allocs)", "%count = load i64, ptr %allocs, align 8",
             "%dp = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_deadline)", "%deadline = load i64, ptr %dp, align 8",
-            "%within = icmp ult i64 %count, %deadline", "%can = and i1 %fits, %within", "br i1 %can, label %alloc, label %trap",
+            "%heap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_bytes)", "%total = load i64, ptr %heap, align 8",
+            "%updated = add i64 %total, %need", "%nowrap = icmp uge i64 %updated, %total",
+            "%within = icmp ult i64 %count, %deadline", "%valid = and i1 %fits, %nowrap", "%can = and i1 %valid, %within",
+            "br i1 %can, label %alloc, label %fail",
         ]),
         ("alloc", ["%bytes = trunc i64 %need to i32", "%raw = call ptr @__blood_wasm_alloc(i32 %bytes, i32 32)",
-            "%oom = icmp eq ptr %raw, null", "br i1 %oom, label %trap, label %materialize"]),
+            "%oom = icmp eq ptr %raw, null", "br i1 %oom, label %fail, label %charge"]),
+        ("charge", [
+            "%inc = add i64 %count, 1", "store i64 %inc, ptr %allocs, align 8", "store i64 %updated, ptr %heap, align 8",
+            "%h = getelementptr i8, ptr %raw, i32 32", "%rawp = getelementptr i8, ptr %h, i32 -8",
+            "%addr = ptrtoint ptr %raw to i64", "store i64 %addr, ptr %rawp, align 8", "ret ptr %h",
+        ]),
+        ("fail", ["ret ptr null"]),
+    ])
+    push_ir_fn(mut out, "define private void @__blood_wasm_cont_free(ptr %h) #0", [
+        ("entry", ["%null = icmp eq ptr %h, null", "br i1 %null, label %done, label %free"]),
+        ("free", ["%rp = getelementptr i8, ptr %h, i32 -8", "%raw = load ptr, ptr %rp, align 4",
+            "call void @__blood_wasm_free(ptr %raw)", "br label %done"]),
+        ("done", ["ret void"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_FREE_RAW}(ptr %h) cold #0", [
+        ("entry", ["call void @__blood_wasm_cont_free(ptr %h)", "ret void"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}ptr @${RT_HOOK_CONT_ALLOC_CHECKED}(i64 %len, i64 %max) cold #0", [
+        ("entry", ["%within = icmp ule i64 %len, %max", "br i1 %within, label %try, label %fail"]),
+        ("try", ["%h = call ptr @__blood_wasm_cont_frame(ptr null, i64 ${std.rt.CONT_PROMPT_SAVED}, i64 %len)",
+            "%null = icmp eq ptr %h, null", "br i1 %null, label %fail, label %zero"]),
+        ("zero", ["%payload = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PROMPT_SAVED}", "%n = trunc i64 %len to i32",
+            "call void @llvm.memset.p0.i32(ptr align 32 %payload, i8 0, i32 %n, i1 false)", "ret ptr %h"]),
+        ("fail", ["ret ptr null"]),
+    ])
+    // Materialization and cloning trap on failure. Restoration can roll back.
+    push_ir_fn(mut out, "define private ptr @__blood_wasm_cont_alloc(ptr %p, i64 %off, i64 %len) cold #0", [
+        ("entry", ["%h = call ptr @__blood_wasm_cont_frame(ptr %p, i64 %off, i64 %len)",
+            "%null = icmp eq ptr %h, null", "br i1 %null, label %trap, label %done"]),
+        ("done", ["ret ptr %h"]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+    push_ir_fn(mut out, "define private ptr @__blood_wasm_cont_frame(ptr %p, i64 %off, i64 %len) cold #0", [
+        ("entry", ["%extent = add i64 %len, %off", "%wrap = icmp ult i64 %extent, %len",
+            "br i1 %wrap, label %fail, label %alloc"]),
+        ("alloc", ["%h = call ptr @__blood_wasm_cont_block(i64 %extent)", "%null = icmp eq ptr %h, null",
+            "br i1 %null, label %fail, label %materialize"]),
         ("materialize", [
-            "%inc = add i64 %count, 1", "store i64 %inc, ptr %allocs, align 8",
-            "%heap = call ptr @llvm.threadlocal.address.p0(ptr @__blood_heap_bytes)", "%total = load i64, ptr %heap, align 8",
-            "%updated = add i64 %total, %need", "store i64 %updated, ptr %heap, align 8",
-            "%h = getelementptr i8, ptr %raw, i32 32", "%rawp = getelementptr i8, ptr %h, i32 -8", "store ptr %raw, ptr %rawp, align 4",
             "%hdr = ptrtoint ptr %h to i64", "store [${std.rt.CONT_PROMPT_SAVED} x i8] zeroinitializer, ptr %h, align 32",
             "%lp = getelementptr i8, ptr %h, i32 ${std.rt.CONT_LAYOUT}", "store i64 %len, ptr %lp, align 8",
             "%op = getelementptr i8, ptr %h, i32 ${std.rt.CONT_PAYLOAD_OFF}", "store i64 %off, ptr %op, align 8",
@@ -307,6 +342,57 @@ priv fn push_freestanding_cont_alloc(mut out: str) {
             "br label %done",
         ]),
         ("done", ["ret ptr %h"]),
+        ("fail", ["ret ptr null"]),
+    ])
+}
+
+/// Single-threaded wasm32 keeps the native u64 count and uses a four-byte
+/// callback pointer. The payload address is relative to the aligned segment.
+priv fn push_freestanding_cont_prefix(mut out: str, link: str) {
+    push_ir_fn(mut out, "define weak ${link}ptr @${RT_HOOK_CONT_PREFIX_ALLOC}(i64 %size, i64 %align, ptr %drop) cold #0", [
+        ("entry", [
+            "%mask = sub i64 %align, 1", "%bits = and i64 %align, %mask", "%power = icmp eq i64 %bits, 0",
+            "%inrange = icmp ult i64 %mask, 4294967295", "%valid = and i1 %power, %inrange",
+            "%wide = icmp ugt i64 %align, ${std.rt.CONT_PREFIX_BYTES}",
+            "%space = select i1 %wide, i64 %align, i64 ${std.rt.CONT_PREFIX_BYTES}",
+            "%extent = add i64 %space, %size", "%fits = icmp uge i64 %extent, %size",
+            "%ok = and i1 %valid, %fits", "br i1 %ok, label %alloc, label %trap",
+        ]),
+        ("alloc", ["%seg = call ptr @__blood_wasm_cont_block(i64 %extent)", "%null = icmp eq ptr %seg, null",
+            "br i1 %null, label %trap, label %init"]),
+        ("init", [
+            "%addr = ptrtoint ptr %seg to i64", "%first = add i64 %addr, ${std.rt.CONT_PREFIX_BYTES}",
+            "%neg = sub i64 0, %first", "%pad = and i64 %neg, %mask", "%off = add i64 %pad, ${std.rt.CONT_PREFIX_BYTES}",
+            "%offset = trunc i64 %off to i32", "%alignment = trunc i64 %align to i32",
+            "store i64 1, ptr %seg, align 8",
+            "%fn = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_DROP}", "store ptr %drop, ptr %fn, align 4",
+            "%bytes = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_SIZE}", "store i64 %extent, ptr %bytes, align 8",
+            "%op = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_OFFSET}", "store i32 %offset, ptr %op, align 4",
+            "%ap = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_ALIGN}", "store i32 %alignment, ptr %ap, align 4",
+            "ret ptr %seg",
+        ]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_PREFIX_RETAIN}(ptr %seg) #0", [
+        ("entry", ["%null = icmp eq ptr %seg, null", "br i1 %null, label %done, label %live"]),
+        ("live", ["%prev = load i64, ptr %seg, align 8", "%ok = icmp sgt i64 %prev, 0",
+            "br i1 %ok, label %retain, label %trap"]),
+        ("retain", ["%next = add i64 %prev, 1", "store i64 %next, ptr %seg, align 8", "br label %done"]),
+        ("done", ["ret void"]),
+        ("trap", ["call void @llvm.trap()", "unreachable"]),
+    ])
+    push_ir_fn(mut out, "define weak ${link}void @${RT_HOOK_CONT_PREFIX_RELEASE}(ptr %seg) #0", [
+        ("entry", ["%null = icmp eq ptr %seg, null", "br i1 %null, label %done, label %live"]),
+        ("live", ["%prev = load i64, ptr %seg, align 8", "%dead = icmp eq i64 %prev, 0",
+            "br i1 %dead, label %trap, label %release"]),
+        ("release", ["%next = sub i64 %prev, 1", "store i64 %next, ptr %seg, align 8",
+            "%last = icmp eq i64 %next, 0", "br i1 %last, label %cleanup, label %done"]),
+        ("cleanup", ["%fp = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_DROP}", "%fn = load ptr, ptr %fp, align 4",
+            "%plain = icmp eq ptr %fn, null", "br i1 %plain, label %free, label %drop"]),
+        ("drop", ["%op = getelementptr i8, ptr %seg, i32 ${std.rt.CONT_PREFIX_OFFSET}", "%off = load i32, ptr %op, align 4",
+            "%payload = getelementptr i8, ptr %seg, i32 %off", "call void %fn(ptr %payload)", "br label %free"]),
+        ("free", ["call void @__blood_wasm_cont_free(ptr %seg)", "br label %done"]),
+        ("done", ["ret void"]),
         ("trap", ["call void @llvm.trap()", "unreachable"]),
     ])
 }
@@ -413,8 +499,7 @@ priv fn push_freestanding_cont_walk(mut out: str, link: str) {
             "call void %fn(ptr %frame, i16 zeroext %sid)", "%root = icmp eq i32 %distance, 0",
             "br i1 %root, label %free, label %drop",
         ]),
-        ("free", ["%rp = getelementptr i8, ptr %h, i32 -8", "%raw = load ptr, ptr %rp, align 4",
-            "call void @__blood_wasm_free(ptr %raw)", "br label %done"]),
+        ("free", ["call void @__blood_wasm_cont_free(ptr %h)", "br label %done"]),
         ("done", ["ret i64 0"]),
         ("bad", ["call void @llvm.trap()", "unreachable"]),
     ])
@@ -996,8 +1081,7 @@ priv fn push_freestanding_cont(mut out: str, target: LlvmTarget, mode: RtMode, l
             "store ptr null, ptr %p, align 4", "%saved = getelementptr i8, ptr %p, i32 ${std.rt.CONT_PROMPT_CAPTURED}",
             "%prior = load i64, ptr %saved, align 8", "%fresh = icmp eq i64 %prior, 0",
             "br i1 %fresh, label %check, label %release"]),
-        ("release", ["%prior_hdr = inttoptr i64 %prior to ptr", "%rp = getelementptr i8, ptr %prior_hdr, i32 -8",
-            "%old_raw = load ptr, ptr %rp, align 4", "call void @__blood_wasm_free(ptr %old_raw)",
+        ("release", ["%prior_hdr = inttoptr i64 %prior to ptr", "call void @__blood_wasm_cont_free(ptr %prior_hdr)",
             "store i64 0, ptr %saved, align 8", "br label %check"]),
         ("check", [
             "%st = getelementptr i8, ptr %tls, i32 ${std.rt.TLS_CONT_STATE}", "%state = load i64, ptr %st, align 8",
@@ -1036,7 +1120,8 @@ priv fn push_freestanding_cont(mut out: str, target: LlvmTarget, mode: RtMode, l
         ("done", ["%found = ptrtoint ptr %p to i64", "ret i64 %found"]),
     ])
     push_freestanding_cont_reserve(mut out, link)
-    push_freestanding_cont_alloc(mut out)
+    push_freestanding_cont_alloc(mut out, link)
+    push_freestanding_cont_prefix(mut out, link)
     push_freestanding_cont_walk(mut out, link)
 }
 

@@ -25,7 +25,7 @@ priv const RT_CONT_CLONE: RtNeed = .Continuation { clone: true }
 /// declares errors gets a writer-synthesized fail exit (a report also prints its result) that
 /// no body op names, so the driver walks them into the order and supply exactly then
 /// (rt_print_roots behind program_entry_fails) — an infallible program binds none and keeps its bytes.
-pub const RT_HELPERS: [RtName; 40] = [
+pub const RT_HELPERS: [RtName; 45] = [
     RtName { name: "std.rt.arg_at", need: RtNeed.Args },
     RtName { name: "std.rt.arena_alloc", need: RtNeed.Arena },
     RtName { name: "std.rt.arena_release", need: RtNeed.Arena },
@@ -65,7 +65,13 @@ pub const RT_HELPERS: [RtName; 40] = [
     RtName { name: "std.rt.cont_prompt_find", need: RT_CONT },
     RtName { name: "std.rt.cont_scratch_reserve_c", need: RT_CONT },
     RtName { name: "std.rt.cont_drop_chain", need: RT_CONT },
-    RtName { name: "std.rt.cont_clone", need: RT_CONT_CLONE }
+    // Shared prefixes and restoration belong to the multi-shot runtime only.
+    RtName { name: "std.rt.cont_clone", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_prefix_alloc", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_prefix_retain", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_prefix_release", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_alloc_checked", need: RT_CONT_CLONE },
+    RtName { name: "std.rt.cont_free_raw", need: RT_CONT_CLONE },
 ]
 
 /// One C call link rewrites into a Blood helper: the symbol the emitter never declares

@@ -17,6 +17,130 @@ priv fn make_label(n: u64) -> str {
     s
 }
 
+priv linear struct LinearItem {
+    priv id: u64,
+    priv label: str,
+}
+
+priv fn linear_item(id: u64) -> LinearItem { LinearItem { id, label: make_label(id) } }
+
+priv fn finish_item(move item: LinearItem) -> u64 needs { std.r#test.Asserts } {
+    let LinearItem { id, label } = move item
+    assert label == make_label(id)
+    id
+}
+
+priv fn finish_pop(move item: Option<LinearItem>) -> u64 needs { std.r#test.Asserts } {
+    match move item {
+        .Some(x) => finish_item(move x),
+        .None => std.u64.MAX,
+    }
+}
+
+test "linear deque moves owners across sliding windows, growth and alternating refills" {
+    let d = std.VecDeque.with_capacity<LinearItem>(8)
+    for i in 0..8u64 { d.push_back(linear_item(i)) }
+    for i in 0..64u64 {
+        assert finish_pop(d.pop_front()) == i
+        d.push_back(linear_item(i + 8))
+    }
+    assert d.capacity() == 8
+    for i in 72..128u64 { d.push_back(linear_item(i)) }
+    for i in 0..64u64 { d.push_front(linear_item(63 - i)) }
+    assert d.len() == 128
+    assert d.capacity() == 128
+    assert match d.front() { .Some(x) => x.id == 0, .None => false }
+    assert match d.back() { .Some(x) => x.id == 127, .None => false }
+    for i in 0..128u64 { assert match d.get(i) { .Some(x) => x.id == i, .None => false } }
+    for i in 0..64u64 {
+        assert finish_pop(d.pop_back()) == 127 - i
+        assert finish_pop(d.pop_front()) == i
+    }
+    // Reverse the full stack, then force an odd balanced split with a parked owner.
+    for i in 0..32u64 { d.push_back(linear_item(i)) }
+    for i in 0..16u64 {
+        assert finish_pop(d.pop_front()) == i
+        assert finish_pop(d.pop_back()) == 31 - i
+    }
+    assert d.is_empty()
+    assert finish_pop(d.try_pop_front()) == std.u64.MAX
+    assert finish_pop(d.try_pop_back()) == std.u64.MAX
+    assert match d.into_empty() {
+        .Ok(_) => true,
+        .Err(left) => {
+            left.drain_with { move item => let _ = finish_item(move item) }
+            false
+        },
+    }
+}
+
+test "linear deque returns a nonempty owner intact and drains both stacks in order" {
+    let d = std.VecDeque.new<LinearItem>()
+    for i in 0..33u64 { d.push_front(linear_item(32 - i)) }
+    assert finish_pop(d.try_pop_back()) == 32
+    assert finish_pop(d.try_pop_front()) == 0
+    for i in 32..48u64 { d.push_back(linear_item(i)) }
+    let next: u64 = 1
+    match d.into_empty() {
+        .Ok(_) => assert false,
+        .Err(left) => {
+            assert left.len() == 47
+            left.drain_with { move item =>
+                assert finish_item(move item) == next
+                next += 1
+            }
+        },
+    }
+    assert next == 48
+    let empty: std.VecDeque<LinearItem> = std.Default.default()
+    empty.drain_with { move item =>
+        let _ = finish_item(move item)
+        assert false
+    }
+}
+
+test "try pops reverse direction without allocating a second buffer" {
+    let d = std.VecDeque.new<u64>()
+    for i in 0..32u64 { d.push_back(i) }
+    let before = std.perf.heap_allocs()
+    assert d.try_pop_front() == .Some(0)
+    assert d.try_pop_back() == .Some(31)
+    assert d.try_pop_front() == .Some(1)
+    assert std.perf.heap_allocs() == before
+}
+
+@timeout(secs: 120)
+test "the checker refuses to clear or discard a deque of linear owners" {
+    provide { std.os.Libc, std.sys.ProcSys, std.sys.SystemFs, std.sys.SystemProcess } {
+        let compiler = provide { std.sys.SystemEnv } { std.sys.Env.var("BLOOD_WS_TEST_COMPILER") } ?? ""
+        let root = std.os.temp_dir("/tmp", "blood-deque-linear")?
+        defer { std.os.remove_all(root) ?? () }
+        let ws = "$root/ws"
+        let db = "$root/store"
+        std.tasks.copy_std_sources(std.tasks.find_std_root()?, "$ws/std")?
+        std.sys.Fs.make_dir_all("$ws/client")?
+        std.sys.write_text("$ws/workspace.blood", "Workspace { members: [\"std\", \"client\"] }")?
+        std.sys.write_text("$ws/client/package.blood", "Package { name: \"client\" }")?
+        std.sys.write_text("$ws/client/main.blood", """
+            namespace client
+            priv linear struct Item { priv id: u64 }
+            priv fn allowed(mut d: std.VecDeque<Item>) { d.push_back(Item { id: 7 }) }
+            priv fn clear_items(mut d: std.VecDeque<Item>) { d.clear() }
+            priv fn discard_items(move d: std.VecDeque<Item>) {}
+            """)?
+        let staged = std.tasks.run_blood_isolated_flag(compiler, db, ws, "load", "--stage-only", ".")?
+        assert staged.status is .Code(0)
+        let allowed = std.tasks.run_blood_isolated(compiler, db, ws, "check", "client.allowed")?
+        assert allowed.status is .Code(0)
+        let clear = std.tasks.run_blood_isolated(compiler, db, ws, "check", "client.clear_items")?
+        assert clear.status is .Code(1)
+        assert clear.stdout.contains("type_argument") || clear.stderr.contains("type_argument")
+        let discarded = std.tasks.run_blood_isolated(compiler, db, ws, "check", "client.discard_items")?
+        assert discarded.status is .Code(1)
+        assert discarded.stdout.contains("linear_not_consumed") || discarded.stderr.contains("linear_not_consumed")
+    }
+}
+
 @budget(max_heap_allocs: 0)
 priv fn check_empty_deque_zero_alloc() needs { std.r#test.Asserts } {
     let d: std.VecDeque<u64> = std.VecDeque.new()

@@ -57,7 +57,6 @@ pub const CONT_CALLEE_STATE_MAX: u64 = 65535u64
 pub const CONT_COOP_BUDGET: u32 = 128u32
 
 priv const CONT_SCRATCH_ALIGN_MASK: u64 = 0xFFFF_FFFF_FFFF_FFF0u64
-priv const CONT_FRAME_ALIGN_MASK: u64 = 0xFFFF_FFFF_FFFF_FFE0u64
 priv const CONT_ARM_SHIFT: u64 = 32u64
 priv const CONT_HOME_SHIFT: u64 = 48u64
 priv const CONT_U16_MASK: u64 = 0xFFFFu64
@@ -193,6 +192,7 @@ pub fn cont_prompt_find(effect_id: u64) -> u64 {
 }
 
 priv shareable extern service ContCleanup {
+    @indirect fn drop_prefix(fp: u64, payload: std.ffi.MutPtr<u8>)
     @indirect fn drop_frame(fp: u64, frame: std.ffi.MutPtr<u8>, state_id: u16)
     @indirect fn clone_frame(fp: u64, dst: std.ffi.MutPtr<u8>, src: std.ffi.Ptr<u8>, state_id: u16)
 }
@@ -379,29 +379,12 @@ pub fn cont_frame_payload_offset(arm_count: u32) -> u64 {
 
 /// 32-byte-aligned continuation block allocator (`@cold`, step-uncounted).
 @cold
-@overflow(wrap)
 pub fn cont_block_alloc(total_bytes: u64) -> u64 {
-    let overhead: u64 = CONT_FRAME_ALIGN + 8u64
-    if total_bytes > (CONT_U64_ALL - overhead) {
+    let blk = host_cell_alloc_into(total_bytes, CONT_FRAME_ALIGN, 0, 0)
+    if blk == 0 {
         rt_trap(TRAP_ARENA_OUT_OF_MEMORY | TRAP_FLAG_FATAL, 0u64)
         return 0u64
     }
-    let a0: u64 = rt_state_get(STATE_HEAP_ALLOCS)
-    if a0 >= rt_state_get(STATE_HEAP_DEADLINE) {
-        rt_trap(TRAP_HEAP_BUDGET_EXCEEDED, 0u64)
-        return 0u64
-    }
-    let b0: u64 = rt_state_get(STATE_HEAP_BYTES)
-    let need: u64 = total_bytes + overhead
-    let raw: u64 = rt_alloc_host(need)
-    if raw == 0u64 {
-        rt_trap(TRAP_ARENA_OUT_OF_MEMORY | TRAP_FLAG_FATAL, 0u64)
-        return 0u64
-    }
-    rt_state_set(STATE_HEAP_ALLOCS, a0 + 1u64)
-    rt_state_set(STATE_HEAP_BYTES, b0 + need)
-    let blk: u64 = (raw + (overhead - 1u64)) & CONT_FRAME_ALIGN_MASK
-    rt_store_u64(blk - 8u64, 0u64, raw)
     blk
 }
 
@@ -410,9 +393,119 @@ pub fn cont_block_alloc(total_bytes: u64) -> u64 {
 @overflow(wrap)
 pub fn cont_block_free(hdr: u64, total_bytes: u64) {
     if hdr == 0 { return }
-    let raw = rt_load_u64(hdr - 8, 0)
+    let raw = rt_load_u64(hdr - CELL_BASE_WORD, 0)
     if rt_scrub_enabled() { rt_scrub_fill(hdr, total_bytes) }
     rt_free_host(raw)
+}
+
+/// A segment is writable only during construction. After publication each reader
+/// owns a reference. The C callback is four bytes on wasm32, followed by padding
+/// to the next u64, so the remaining fields have the same offsets on both targets.
+@repr(C) @align(32) @interior_mut
+priv struct ContPrefixRef {
+    priv rc: std.sync.Atomic<u64>,
+    priv drop_fn: std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()>,
+    priv alloc_size: u64,
+    priv payload_offset: u32,
+    priv payload_align: u32,
+}
+
+/// LLVM can address payloads aligned up to 32 bytes at `seg + CONT_PREFIX_BYTES`.
+/// For wider alignments add the zero-extended u32 at `seg + CONT_PREFIX_OFFSET`.
+pub const CONT_PREFIX_BYTES: u64 = 32
+pub const CONT_PREFIX_DROP: u64 = 8
+pub const CONT_PREFIX_SIZE: u64 = 16
+pub const CONT_PREFIX_OFFSET: u64 = 24
+pub const CONT_PREFIX_ALIGN: u64 = 28
+
+@inline(always)
+pub fn cont_prefix_payload_ptr(seg: u64) -> u64 {
+    seg + cell_load_at<u32>(seg + CONT_PREFIX_OFFSET).to_u64()
+}
+
+// The development runtime binds scalar Blood helpers. Their callees are the
+// actual LLVM entry points, where Option encodes a nullable target-width pointer.
+@inline(always)
+priv fn cont_handle(addr: u64) -> Option<std.ffi.MutPtr<u8>> {
+    if addr == 0 { return .None }
+    provide { std.Unsafe } { .Some(std.ffi.MutPtr.from_raw<u8>(addr)) }
+}
+
+pub fn cont_prefix_alloc(payload_size: u64, payload_align: u64, drop_fn: u64) -> u64 {
+    let drop: Option<std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()>> = if drop_fn == 0 { .None } else {
+        provide { std.Unsafe } { .Some(std.ffi.CFn.from_raw(drop_fn)) }
+    }
+    cont_prefix_alloc_c(payload_size, payload_align, drop).raw()
+}
+
+pub fn cont_prefix_retain(seg: u64) { cont_prefix_retain_c(cont_handle(seg)) }
+pub fn cont_prefix_release(seg: u64) { cont_prefix_release_c(cont_handle(seg)) }
+pub fn cont_free_raw(hdr: u64) { cont_free_raw_c(cont_handle(hdr)) }
+
+/// Allocates a single owned reference. The caller initializes the payload before
+/// sharing it. A null callback means that no payload cleanup is required.
+@c_fn("blood_rt_cont_prefix_alloc")
+@cold
+@overflow(wrap)
+priv fn cont_prefix_alloc_c(
+    payload_size: u64,
+    payload_align: u64,
+    drop_fn: Option<std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()>>,
+) -> std.ffi.MutPtr<u8> {
+    if payload_align == 0 || payload_align > CONT_U32_MASK || (payload_align & (payload_align - 1)) != 0 {
+        rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+        return std.ffi.MutPtr.null()
+    }
+    // A 32-aligned block needs at most (alignment - 32) bytes of interior padding.
+    let space = if payload_align > CONT_PREFIX_BYTES { payload_align } else { CONT_PREFIX_BYTES }
+    if payload_size > std.u64.MAX - space {
+        rt_trap(TRAP_INTEGER_OVERFLOW | TRAP_FLAG_FATAL, 0)
+        return std.ffi.MutPtr.null()
+    }
+    let size = space + payload_size
+    let seg = cont_block_alloc(size)
+    let pad = (0u64 - (seg + CONT_PREFIX_BYTES)) & (payload_align - 1)
+    provide { std.Unsafe } {
+        cell_store_at<ContPrefixRef>(seg, ContPrefixRef {
+            rc: std.sync.Atomic.new(1),
+            drop_fn: drop_fn ?? std.ffi.CFn.null(),
+            alloc_size: size,
+            payload_offset: (CONT_PREFIX_BYTES + pad).to_u32(),
+            payload_align: payload_align.to_u32(),
+        })
+        std.ffi.MutPtr.from_raw<u8>(seg)
+    }
+}
+
+/// Requires a live reference. Reserve the high bit so even concurrent increments
+/// cannot wrap the count before the overflow trap fires.
+@c_fn("blood_rt_cont_prefix_retain")
+priv fn cont_prefix_retain_c(segment: Option<std.ffi.MutPtr<u8>>) {
+    let .Some(seg) = segment else { return }
+    let prev = atomic_fetch_add_at<u64>(seg.raw(), 1, .Relaxed)
+    if prev == 0 || prev >= (1u64 << 63) {
+        rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+    }
+}
+
+/// Consume one reference. Only the last release can read the whole header and
+/// transfer the payload to the destructor.
+@c_fn("blood_rt_cont_prefix_release")
+priv fn cont_prefix_release_c(segment: Option<std.ffi.MutPtr<u8>>) {
+    let .Some(seg) = segment else { return }
+    let prev = atomic_fetch_sub_at<u64>(seg.raw(), 1, .AcqRel)
+    if prev == 0 {
+        rt_trap(TRAP_REQUIRES_VIOLATION | TRAP_FLAG_FATAL, 0)
+        return
+    }
+    if prev != 1 { return }
+    std.sync.fence(.Acquire)
+    let header = cell_load_at<ContPrefixRef>(seg.raw())
+    if !header.drop_fn.is_null() {
+        let payload = provide { std.Unsafe } { std.ffi.MutPtr.from_raw<u8>(seg.raw() + header.payload_offset.to_u64()) }
+        provide { ContCleanup } { ContCleanup.drop_prefix(header.drop_fn.raw(), payload) }
+    }
+    cont_block_free(seg.raw(), header.alloc_size)
 }
 
 /// Writes `ContHdr` and initializes its embedded `WaitRound` (`WAIT_BACKEND_CONT`,
@@ -485,6 +578,40 @@ pub fn cont_frame_alloc(init: ContFrameInit, payload_bytes: u64, zero_payload: b
         }
     }
     hdr
+}
+
+/// Constructs a detached, zero-filled frame for transactional decoding. The
+/// packed layout allows at most u32 payload bytes, so both header additions and
+/// the host cell's alignment allowance fit in u64 before any target narrowing.
+/// No user drop glue is valid until the caller commits the decoded frame.
+@c_fn("blood_rt_cont_alloc_checked")
+@cold
+pub fn cont_alloc_checked(payload_len: u64, max_payload_bytes: u64) -> Option<std.ffi.MutPtr<u8>> {
+    if payload_len > max_payload_bytes || payload_len > CONT_U32_MASK { return .None }
+    let bytes = CONT_PROMPT_SAVED + payload_len
+    let need = bytes + CONT_FRAME_ALIGN + CELL_BASE_WORD
+    // The heap deadline is thread-local. Reject it before the host allocator's
+    // trapping budget check, with no allocation or user code between checks.
+    if rt_state_get(STATE_HEAP_BYTES) > std.u64.MAX - need
+        || rt_state_get(STATE_HEAP_ALLOCS) >= rt_state_get(STATE_HEAP_DEADLINE) {
+        return .None
+    }
+    let hdr = host_cell_alloc_into(bytes, CONT_FRAME_ALIGN, 0, 0)
+    if hdr == 0 { return .None }
+    cont_frame_init(hdr, ContFrameInit { arm_count: 0 }, payload_len, CONT_PROMPT_SAVED)
+    zero_bytes(hdr + CONT_PROMPT_SAVED, payload_len)
+    atomic_store_at<u64>(hdr + CONT_SCHED_STATE, CONT_SCHED_OWNED, .Release)
+    provide { std.Unsafe } { .Some(std.ffi.MutPtr.from_raw<u8>(hdr)) }
+}
+
+/// Roll back an uncommitted allocation after the caller has disposed of any
+/// initialized fields. Never interpret the payload as a chain of frames.
+@c_fn("blood_rt_cont_free_raw")
+@cold
+priv fn cont_free_raw_c(frame: Option<std.ffi.MutPtr<u8>>) {
+    let .Some(hdr) = frame else { return }
+    wait_round_retire(cont_frame_round(hdr.raw()))
+    cont_frame_free(hdr.raw())
 }
 
 /// Re-arms `hdr`'s embedded `WaitRound` using its recorded exact `arm_count` (must be `IDLE` with
