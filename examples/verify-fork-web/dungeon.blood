@@ -1,0 +1,110 @@
+namespace verify_fork_web
+
+// Room numbers run left to right. Four horizontal passages are optional.
+//   0 - 1 - 2
+//   |   |   |
+//   3 - 4 - 5
+//           D
+//           6
+priv const EXIT: u64 = 1 << 6
+priv const DOOR: u64 = 1 << 7
+priv const ALL_ROOMS: u64 = (1 << 7) - 1
+priv const PASSAGES: [(u64, u64); 8] = [
+    (0, 1), (1, 2), (3, 4), (4, 5), (0, 3), (1, 4), (2, 5), (5, 6),
+]
+
+// Flood the actual corridors twice. The last edge is the locked door.
+priv fn flood(corridors: u64) -> u64 {
+    let seen = 1u64
+    loop {
+        let before = seen
+        for i in 0..8u64 {
+            if corridors & (1u64 << i) == 0 { continue }
+            let (a, b) = PASSAGES[i]
+            let pair = (1u64 << a) | (1u64 << b)
+            if seen & pair != 0 { seen |= pair }
+        }
+        if seen == before { return seen }
+    }
+}
+
+priv fn solvable(corridors: u64, key: u64) -> bool {
+    let locked = flood(corridors)
+    if locked & (1u64 << key) == 0 || locked & EXIT != 0 { return false }
+    flood(corridors | DOOR) == ALL_ROOMS
+}
+
+priv fn dungeon() needs { verify.Fork } {
+    // Start with three vertical halls. Each bridge must cross a different
+    // gap. Building them in the opposite order gives the same map.
+    let first = verify.Fork.choose("bridge", 4)
+    let second = verify.Fork.choose("bridge", 4)
+    verify.fork_assume(first % 2 != second % 2)
+    let halls = 0b1110000u64 | (1u64 << first) | (1u64 << second)
+    verify.fork_dedup("halls", halls)
+
+    let extra = verify.Fork.choose("shortcut or stop", 5)
+    let corridors = halls
+    if extra < 4 {
+        verify.fork_assume(halls & (1u64 << extra) == 0)
+        corridors |= 1u64 << extra
+    }
+    verify.fork_dedup("corridors", corridors)
+    let key = 1 + verify.Fork.choose("key room", 4)
+    verify.fork_always("exit_reachable_with_key", solvable(corridors, key), "broken route")
+    verify.fork_sometimes("has_shortcut_loop", corridors != halls)
+    // Keep multiplicity for sampled layouts, including repeated draws.
+    verify.fork_maximize("layout", ((key << 8) | corridors).to_i64())
+    verify.Fork.reach(.Reachable, layout_name(corridors, key), true, "")
+}
+
+priv fn layout_name(corridors: u64, key: u64) -> str { "layout/$corridors/$key" }
+
+@derive(std.Json)
+priv struct Layout {
+    priv id: u64
+    priv key: u64
+    priv hits: u64
+    priv edges: Vec<Vec<u64>>
+    priv shortcut: bool
+}
+
+@derive(std.Json)
+priv struct DungeonReport {
+    priv verdict: str
+    priv stats: Stats
+    priv reach: Vec<Observation>
+    priv accepted: u64
+    priv rejected: u64
+    priv loops: u64
+    priv layouts: Vec<Layout>
+    priv door: Vec<u64> = [5, 6]
+    @std.Json(omit_empty) priv last_layout: Option<u64> = .None
+    @std.Json(omit_empty) priv seed: Option<str> = .None
+}
+
+priv fn dungeon_report(mode: u32, seed: u64) -> str {
+    let strategy: verify.ForkStrategy = if mode == 0 { .Bfs } else { .Sampled { seed, trials: 24 } }
+    let run = verify.try_fork(Program.Dungeon, strategy: strategy, check_reach: mode == 0)
+    let report = DungeonReport {
+        verdict: verdict(run), stats: metrics(run.stats), accepted: run.stats.completed, rejected: run.stats.rejected,
+        reach: observations(run, ["exit_reachable_with_key", "has_shortcut_loop"]), loops: 0, layouts: [],
+    }
+    if mode == 1 { report.seed = .Some("$seed") }
+    if run.reach.site("has_shortcut_loop") is .Some(s) { report.loops = s.true_hits }
+    if run.reach.watermark("layout") is .Some(m) { report.last_layout = .Some(m.last.to_u64()) }
+    for mask in 0b1110000u64..DOOR {
+        for key in 1..5u64 {
+            let .Some(s) = run.reach.site(layout_name(mask, key)) else { continue }
+            let edges: Vec<Vec<u64>> = []
+            for i in 0..7u64 {
+                if mask & (1u64 << i) == 0 { continue }
+                let (a, b) = PASSAGES[i]
+                edges.push([a, b])
+            }
+            let shortcut = edges.len() == 6
+            report.layouts.push(Layout { id: (key << 8) | mask, key, hits: s.hits, edges, shortcut })
+        }
+    }
+    std.json.encode(report)
+}

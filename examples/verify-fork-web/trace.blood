@@ -1,0 +1,82 @@
+namespace verify_fork_web
+
+@derive(std.Json)
+priv struct Step {
+    priv label: str
+    priv count: u64
+    priv choice: u64
+    priv action: str
+    priv state: str
+    @std.Json(omit_empty) priv lease: Option<Tokens> = .None
+    @std.Json(omit_empty) priv turn: Option<Turn> = .None
+}
+
+@derive(Copy, std.Json)
+priv struct Tokens {
+    priv stored: u64
+    priv active: u64
+    priv a: u64
+    priv b: u64
+}
+
+@derive(Copy, std.Json)
+priv struct Turn {
+    priv damage: u64
+    priv energy: u64
+    priv block: u64
+    priv strength: u64
+    priv vulnerable: bool
+}
+
+// Each step records its post-state before checking for failure. The checker
+// merges a violating path last, including its authenticated prefix on thaw.
+// Reading the watermarks never invokes the program or replays its decisions.
+priv fn snapshot(run: verify.ForkResult, step: u64) -> u64 fails { Error } {
+    let .Some(mark) = run.reach.watermark(step_name(step)) else { fail .MissingTrace }
+    mark.last.to_u64()
+}
+
+priv fn describe(scenario: u32, d: verify.ForkDecision, bits: u64) -> Step fails { Error } {
+    if scenario == 0 {
+        let action = d.label.split("|").get(d.choice) ?? fail Error.MissingTrace
+        let lease = Tokens { stored: bits & 255, active: (bits >> 8) & 255, a: (bits >> 16) & 255, b: (bits >> 24) & 255 }
+        let state = "A ${lease.a}, B ${lease.b}, active ${lease.active}, stored ${lease.stored}"
+        return Step { label: d.label.clone(), count: d.count, choice: d.choice, action, state, lease: .Some(lease) }
+    }
+    let card = cards().get(d.choice) ?? fail Error.MissingTrace
+    let turn = Turn {
+        damage: bits & 255, energy: (bits >> 8) & 255, block: (bits >> 16) & 255,
+        strength: (bits >> 24) & 255, vulnerable: bits >> 32 != 0,
+    }
+    let state = "${turn.energy} energy, ${turn.damage} damage, ${turn.block} block"
+    Step { label: d.label.clone(), count: d.count, choice: d.choice, action: card.name, state, turn: .Some(turn) }
+}
+
+priv fn trace(scenario: u32, run: verify.ForkResult, steps: [verify.ForkDecision]) -> Vec<Step> fails { Error } {
+    let out: Vec<Step> = []
+    for i in 0..steps.len() {
+        out.push(describe(scenario, steps[i], snapshot(run, i + 1)?)?)
+    }
+    out
+}
+
+priv fn witness(scenario: u32, run: verify.ForkResult) -> Vec<Step> fails { Error } {
+    let .Violated { witness: .Trace { steps, .. }, .. } = run.verdict else { fail .MissingTrace }
+    trace(scenario, run, steps.view_of())?
+}
+
+priv fn sibling_trace(scenario: u32, run: verify.ForkResult, saved: verify.ForkCapsule, choice: u64) -> Vec<Step> fails { Error } {
+    if run.verdict is .Violated { return witness(scenario, run)? }
+
+    // Proofs have no witness. Include the selected edge and any forced
+    // final release recorded on the sole completed cancellation path.
+    let steps = saved.prefix.clone()
+    steps.push(verify.ForkDecision { label: saved.choice_label(), count: saved.choice_count(), choice })
+    if scenario == 0 && run.verdict is .Proved && run.stats.completed == 1 && run.stats.decisions == 2 {
+        let release = snapshot(run, steps.len() + 1)? >> 32
+        if release == 0 || release > 2 { fail .MissingTrace }
+        let event = Event { who: release - 1, action: .Release }
+        steps.push(verify.ForkDecision { label: event_names([event]), count: 1, choice: 0 })
+    }
+    trace(scenario, run, steps.view_of())?
+}

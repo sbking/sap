@@ -1,0 +1,68 @@
+namespace verify_fork_web
+
+priv fn pack(capsule: verify.ForkCapsule) -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    bind.Pack.pack(capsule, mut bytes.items)
+    bytes
+}
+
+priv fn unpack(bytes: [u8]) -> verify.ForkCapsule fails { bind.TooLarge, std.Malformed } {
+    let reader = bind.reader_with_limit(bytes, 65536)?
+    let capsule: verify.ForkCapsule = bind.Pack.unpack(bytes, mut reader)?
+    bind.finished(bytes, reader)?
+    capsule
+}
+
+@derive(std.Json)
+priv struct Sibling {
+    priv choice: u64
+    priv verdict: str
+    priv stats: Stats
+    priv trace: Vec<Step>
+}
+
+@derive(std.Json)
+priv struct Probe {
+    priv valid: bool = true
+    priv choice_label: str
+    priv choice_count: u64
+    priv prefix_trace: Vec<Step>
+    priv siblings: Vec<Sibling>
+}
+
+priv fn invalid(error: str) -> str {
+    "{\"valid\":false,\"error\":${std.json.encode(error)}}"
+}
+
+priv fn probe(scenario: u32, bytes: [u8], index: u32) -> str {
+    let saved = unpack(bytes) ?? return invalid("InvalidCapsule")
+    let count = saved.choice_count()
+    // Bound work before inspecting any unauthenticated decisions. The two
+    // demos use independent public keys so a swapped scenario cannot resume.
+    if count == 0 || count > 5 || saved.prefix.len() > 5 { return invalid("InvalidCapsule") }
+    let key = if scenario == 0 { LEASE_KEY } else { DECK_KEY }
+    let siblings: Vec<Sibling> = []
+    let prefix_trace: Vec<Step> = []
+    let all = index == std.u32.MAX
+    let first = if all { 0u64 } else { index.to_u64() }
+    let end = if all { count } else { first + 1 }
+    for choice in first..end {
+        let run = try { verify.fork_probe_from(saved, key, choice, .{})? } catch {
+            std.effect.ContCodecError.Unauthenticated => return invalid("Tampered")
+            std.effect.ContCodecError.ProgramMismatch | std.effect.ContCodecError.RootMismatch =>
+                return invalid("FingerprintMismatch")
+            std.effect.ContCodecError.WrongMagic | std.effect.ContCodecError.WrongVersion |
+            std.effect.ContCodecError.InvalidChain | std.effect.ContCodecError.InvalidOccupancy |
+            std.effect.ContCodecError.MalformedPayload | std.effect.ContCodecError.BudgetExceeded |
+            std.effect.ContCodecError.NonPortable => return invalid("InvalidCapsule")
+        }
+        if choice >= count { return invalid("InvalidChoice") }
+        let steps = sibling_trace(scenario, run, saved, choice) ?? return invalid("InvalidCapsule")
+        if choice == first {
+            if steps.len() < saved.prefix.len() { return invalid("InvalidCapsule") }
+            prefix_trace = steps.slice(0, saved.prefix.len())
+        }
+        siblings.push(Sibling { choice, verdict: verdict(run), stats: metrics(run.stats), trace: steps })
+    }
+    std.json.encode(Probe { choice_label: saved.choice_label(), choice_count: count, prefix_trace, siblings })
+}

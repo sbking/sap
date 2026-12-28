@@ -1,0 +1,68 @@
+namespace verify_fork_web
+
+test "BFS freezes the first stale write and cancelling proves the sibling" {
+    let run = race()
+    assert run.verdict is .Violated { witness: .Trace { steps, .. }, .. } && steps.len() == 6
+    assert run.capsule is .Some
+    if run.capsule is .Some(saved) {
+        assert saved.at_step == 5
+        assert saved.choice_count() == 3
+        let write = verify.fork_probe_from(saved, LEASE_KEY, 0, .{})?
+        assert write.verdict is .Violated
+        assert write.stats.decisions == 1
+        let cancel = verify.fork_probe_from(saved, LEASE_KEY, 1, .{})?
+        assert cancel.verdict is .Proved
+        assert cancel.stats.decisions == 2
+    }
+}
+
+test "Rally preserves the reusable hand across two shots" {
+    let saved = after_rally()?
+    let mark = verify.fork_probe_from(saved, DECK_KEY, 1, .{})?
+    let parry = verify.fork_probe_from(saved, DECK_KEY, 2, .{})?
+    assert mark.verdict is .Violated { witness: .Trace { steps, .. }, .. } && steps.len() == 4
+    assert parry.verdict is .Violated { witness: .Trace { steps, .. }, .. } && steps.len() == 5
+}
+
+test "the reported traces carry the states of the winning shots" {
+    let race_json = run_scenario(0, 0, 0, 0)?
+    assert race_json.contains("A write")
+    let puzzle_json = run_scenario(1, 0, 0, 0)?
+    assert puzzle_json.contains("47 damage")
+    let beam = run_scenario(1, 1, 0, 6)?
+    assert beam.contains("94 damage")
+    let maps = run_scenario(2, 0, 0, 0)?
+    assert maps.contains("Proved")
+}
+
+test "the capsule boundary rejects changed payloads and truncated envelopes" {
+    let run = race()
+    let .Some(saved) = run.capsule else { fail Error.MissingCapsule }
+    let bytes = pack(saved)
+    let siblings = probe(0, bytes.view_of(), std.u32.MAX)
+    assert siblings.contains("Proved")
+    assert siblings.contains("Violated")
+    assert probe(0, bytes[0..bytes.len() - 1], 0).contains("InvalidCapsule")
+    saved.bytes[0] ^= 1
+    assert probe(0, pack(saved).view_of(), 0).contains("Tampered")
+}
+
+test "bounded searches cannot violate either goal one decision earlier" {
+    let buggy = Program.Lease { enforce_fencing: false, dedup: true }
+    let short = verify.try_fork(buggy, max_depth: .Some(5))
+    assert short.verdict is .Bounded { reason: .MaxDepth, .. }
+    let three = verify.try_fork(puzzle(), max_depth: .Some(3))
+    assert three.verdict is .Bounded { reason: .MaxDepth, .. }
+}
+
+test "fencing survives folding and both kinds of handoff are observed" {
+    let full = verify.try_fork(Program.Lease { enforce_fencing: true, dedup: false }, .{})
+    let folded = verify.try_fork(Program.Lease { enforce_fencing: true, dedup: true }, .{})
+    assert full.verdict is .Proved
+    assert full.stats.completed == 178
+    assert folded.verdict is .Proved
+    assert folded.stats.deduped == 52
+    for name in ["stale_write_rejected", "clean_handoff"] {
+        assert folded.reach.site(name) is .Some(site) && site.true_hits > 0
+    }
+}

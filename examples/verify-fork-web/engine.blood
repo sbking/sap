@@ -1,0 +1,120 @@
+namespace verify_fork_web
+
+@derive(Copy, Show)
+priv enum Error { InvalidInput, MissingTrace, MissingCapsule }
+
+@derive(Copy, std.Json)
+priv struct Stats {
+    priv branches: u64
+    priv states: u64
+    priv decisions: u64
+    priv completed: u64
+    priv rejected: u64
+    priv dedup_hits: u64
+    priv pruned: u64
+    priv max_depth: u32
+}
+
+priv fn metrics(s: verify.ForkStats) -> Stats {
+    // verify.fork's Graph proof counts each branch entry as one state.
+    Stats {
+        branches: s.branches, states: s.branches, decisions: s.decisions, completed: s.completed,
+        rejected: s.rejected, dedup_hits: s.deduped, pruned: s.pruned, max_depth: s.max_depth,
+    }
+}
+
+priv fn verdict(run: verify.ForkResult) -> str {
+    match run.verdict {
+        .Proved => "Proved"
+        .Violated => "Violated"
+        .Sampled => "Sampled"
+        .Bounded => "Bounded"
+        .Unknown => "Unknown"
+    }
+}
+
+@derive(std.Json)
+priv struct Observation {
+    priv name: str
+    priv hits: u64
+    priv true_hits: u64
+    priv false_hits: u64
+}
+
+priv fn observations(run: verify.ForkResult, names: [str]) -> Vec<Observation> {
+    let rows: Vec<Observation> = []
+    for name in names {
+        if run.reach.site(name) is .Some(s) {
+            rows.push(Observation { name: name.clone(), hits: s.hits, true_hits: s.true_hits, false_hits: s.false_hits() })
+        }
+    }
+    rows
+}
+
+@derive(std.Json)
+priv struct LeaseReport {
+    priv verdict: str
+    priv stats: Stats
+    priv reach: Vec<Observation>
+    priv trace: Vec<Step> = []
+    @std.Json(omit_empty) priv capsule_hex: str = ""
+}
+
+priv fn lease_report(mode: u32, strategy: u32) -> str fails { Error } {
+    let run = if mode == 0 { race() } else {
+        verify.try_fork(Program.Lease { enforce_fencing: true, dedup: strategy == 0 }, .{})
+    }
+    let report = LeaseReport {
+        verdict: verdict(run), stats: metrics(run.stats),
+        reach: observations(run, ["no_stale_write", "stale_write_rejected", "clean_handoff"]),
+    }
+    if mode == 0 {
+        let .Some(saved) = run.capsule else { fail .MissingCapsule }
+        report.capsule_hex = std.enc.hex_str(pack(saved).view_of())
+        report.trace = witness(0, run)?
+    }
+    std.json.encode(report)
+}
+
+@derive(std.Json)
+priv struct DeckReport {
+    priv verdict: str
+    priv stats: Stats
+    priv hand: Vec<Card>
+    priv trace: Vec<Step>
+    priv max_damage: u64
+    @std.Json(omit_empty) priv width: Option<u64> = .None
+    @std.Json(omit_empty) priv capsule_hex: str = ""
+}
+
+priv fn deck_report(mode: u32, param: u64) -> str fails { Error } {
+    if mode == 0 {
+        let run = verify.try_fork(puzzle(), strategy: .Bfs)
+        let saved = after_rally() ?? fail Error.MissingCapsule
+        let .Some(score) = run.reach.watermark("damage_progress") else { fail .MissingTrace }
+        return std.json.encode(DeckReport {
+            verdict: verdict(run), stats: metrics(run.stats), hand: cards(), trace: witness(1, run)?,
+            max_damage: score.best.to_u64(), capsule_hex: std.enc.hex_str(pack(saved).view_of()),
+        })
+    }
+    let width = if param == 0 { 6u64 } else { std.num.min(param, 16u64) }
+    let run = challenge(width, .None)
+    let .Some(score) = run.reach.watermark("damage_progress") else { fail .MissingTrace }
+    let best = score.best.to_u64()
+    // The second search supplies only a witness. Keep the first verdict and cuts.
+    let line = challenge(width, .Some(best))
+    std.json.encode(DeckReport {
+        verdict: verdict(run), stats: metrics(run.stats), hand: cards(), trace: witness(1, line)?,
+        max_damage: best, width: .Some(width),
+    })
+}
+
+priv fn run_scenario(scenario: u32, mode: u32, strategy: u32, param: u64) -> str fails { Error } {
+    if mode > 1 || strategy > 1 || (strategy != 0 && (scenario != 0 || mode != 1)) { fail .InvalidInput }
+    match scenario {
+        0 => lease_report(mode, strategy)?
+        1 => deck_report(mode, param)?
+        2 => dungeon_report(mode, param)
+        _ => fail Error.InvalidInput
+    }
+}

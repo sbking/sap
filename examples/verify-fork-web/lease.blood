@@ -1,0 +1,125 @@
+namespace verify_fork_web
+
+@derive(Copy, Eq)
+priv enum Phase { Waiting, Ready, Paused, Written, Done }
+
+@derive(Copy)
+priv struct Client {
+    priv phase: Phase = .Waiting
+    priv token: u64 = 0
+}
+
+@derive(Copy)
+priv enum Action { Acquire, Pause, Expire, Write, Cancel, Release }
+
+@derive(Copy)
+priv struct Event {
+    priv who: u64
+    priv action: Action
+}
+
+priv fn event_names(events: [Event]) -> str {
+    let names = ""
+    for e in events {
+        if !names.is_empty() { names.push("|") }
+        let client = if e.who == 0 { "A" } else { "B" }
+        let action = match e.action {
+            .Acquire => "acquire"
+            .Pause => "GC pause"
+            .Expire => "TTL expires"
+            .Write => "write"
+            .Cancel => "cancel"
+            .Release => "release"
+        }
+        names.push("$client $action")
+    }
+    names
+}
+
+priv fn lease(move enforce_fencing: bool, move dedup: bool) needs { verify.Fork } {
+    let clients: [Client; 2] = [Client {}, Client {}]
+    let issued = 0u64
+    let active = 0u64
+    let stored = 0u64
+    let rejected = false
+    let handoff = false
+    let step = 0u64
+    while clients[0].phase != .Done || clients[1].phase != .Done {
+        // The scheduler can advance to the TTL while a client is paused.
+        // Expiry leaves that client's local token intact.
+        let events: Vec<Event> = []
+        for who in 0..2u64 {
+            let c = clients[who]
+            match c.phase {
+                .Waiting => if active == 0 { events.push(Event { who, action: .Acquire }) }
+                .Ready => {
+                    events.push(Event { who, action: .Write })
+                    events.push(Event { who, action: .Pause })
+                }
+                .Paused => {
+                    events.push(Event { who, action: .Write })
+                    let action: Action = if c.token == active { .Expire } else { .Cancel }
+                    events.push(Event { who, action })
+                }
+                .Written => events.push(Event { who, action: .Release })
+                .Done => ()
+            }
+        }
+        if dedup {
+            // Five phases, three possible tokens, two pending observations.
+            let state = (issued * 3 + active) * 3 + stored
+            for c in clients {
+                let phase = match c.phase {
+                    .Waiting => 0u64, .Ready => 1, .Paused => 2, .Written => 3, .Done => 4,
+                }
+                state = (state * 5 + phase) * 3 + c.token
+            }
+            state = state * 4 + (if rejected { 2 } else { 0 }) + (if handoff { 1 } else { 0 })
+            verify.fork_dedup("schedule", state)
+        }
+        let next = verify.Fork.choose(event_names(events.view_of()), events.len())
+        let Event { who, action } = events[next]
+        let token = clients[who].token
+        let before = stored
+        let wrote = action is .Write
+        match action {
+            .Acquire => {
+                issued += 1
+                active = issued
+                clients[who] = Client { phase: .Ready, token: issued }
+            }
+            .Pause => clients[who].phase = .Paused
+            .Expire => active = 0
+            .Cancel => clients[who].phase = .Done
+            .Write => {
+                if enforce_fencing && token < stored { rejected = true }
+                else { stored = token }
+                clients[who].phase = .Written
+            }
+            .Release => {
+                if active == token {
+                    if token == 1 { handoff = true }
+                    active = 0
+                }
+                clients[who].phase = .Done
+            }
+        }
+        step += 1
+        // A proof has no witness. Record the forced release after cancellation.
+        let state = stored | (active << 8) | (clients[0].token << 16) | (clients[1].token << 24)
+        if events.len() == 1 && action is .Release { state |= (who + 1) << 32 }
+        verify.Fork.guide(step_name(step), state.to_i64(), .Maximize)
+        if wrote {
+            verify.fork_always("no_stale_write", stored >= before, "a stale token overwrote a newer value")
+        }
+    }
+    if enforce_fencing {
+        verify.fork_sometimes("stale_write_rejected", rejected)
+        verify.fork_sometimes("clean_handoff", handoff && stored == 2)
+    }
+}
+
+priv fn race() -> verify.ForkResult {
+    let buggy = Program.Lease { enforce_fencing: false, dedup: true }
+    verify.try_fork(buggy, strategy: .Bfs, freeze_key: .Some(std.bytes.of_str(LEASE_KEY)))
+}

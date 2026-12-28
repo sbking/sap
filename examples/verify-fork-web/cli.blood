@@ -1,0 +1,24 @@
+namespace verify_fork_web
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed, Error } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let args = std.os.args_bytes()
+        if args.len() == 2 {
+            let command = args[0].to_str()?
+            let path = std.path.OsPath.from_bytes(args[1].view_of())
+            if command == "freeze" {
+                let .Some(saved) = race().capsule else { fail .MissingCapsule }
+                std.sys.Fs.write_os(path, pack(saved))?
+                return 0
+            }
+            if command == "thaw" {
+                let bytes = std.sys.Fs.read_os(path)?
+                let result = probe(0, bytes.view_of(), std.u32.MAX)
+                std.sys.Stdio.write_out(result)?
+                return 0
+            }
+        }
+        std.sys.Stdio.eprintln("Usage: sap-fork freeze PATH | thaw PATH")
+        2
+    }
+}

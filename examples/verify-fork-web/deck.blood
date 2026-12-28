@@ -1,0 +1,72 @@
+namespace verify_fork_web
+
+@derive(std.Json)
+priv struct Card {
+    priv name: str
+    priv cost: u64 = 1
+    priv damage: u64 = 0
+    priv hits: u64 = 1
+    priv block: u64 = 0
+    priv strength: u64 = 0
+    priv expose: bool = false
+}
+
+priv fn cards() -> Vec<Card> {
+    [
+        Card { name: "Rally", strength: 4, hits: 0 },
+        Card { name: "Mark", damage: 4, expose: true },
+        Card { name: "Parry", damage: 4, block: 8 },
+        Card { name: "Twins", damage: 3, hits: 2 },
+        Card { name: "Hammer", cost: 2, damage: 14 },
+    ]
+}
+
+priv fn puzzle() -> Program {
+    .Deck { hand: cards(), hp: 47, energy: 5, goal: .Some(47) }
+}
+
+priv fn challenge(width: u64, goal: Option<u64>) -> verify.ForkResult {
+    let boss = Program.Deck { hand: cards(), hp: 110, energy: 10, goal }
+    verify.try_fork(boss, strategy: .Beam { width })
+}
+
+priv fn after_rally() -> verify.ForkCapsule fails { verify.ForkReplayError } {
+    let opening = verify.ForkDecision { label: "card", choice: 0, count: cards().len() }
+    verify.fork_freeze_at(puzzle(), [opening], 1, DECK_KEY)?
+}
+
+// The enemy retaliates for eight after our third play. Survive it or
+// finish the fight first. Each shot borrows the same read-only card table.
+priv fn combat(move hand: Vec<Card>, move hp: u64, move energy: u64, move goal: Option<u64>) needs { verify.Fork } {
+    let remaining = hp
+    let block = 0u64
+    let strength = 0u64
+    let vulnerable = false
+    let plays = 0u64
+    while energy > 0 && remaining > 0 {
+        // Each field fits in one byte in both encounters. The hand is reusable.
+        let state = remaining | (energy << 8) | (plays << 16) | (block << 24) |
+            (strength << 32) | (if vulnerable { 1u64 << 40 } else { 0 })
+        verify.fork_dedup("play", state)
+        let pick = verify.Fork.choose("card", hand.len())
+        verify.fork_assume(hand[pick].cost <= energy)
+        energy -= hand[pick].cost
+        plays += 1
+        let hit = hand[pick].damage + strength
+        if vulnerable { hit += hit / 2 }
+        let dealt = hit * hand[pick].hits
+        remaining = if dealt >= remaining { 0 } else { remaining - dealt }
+        block += hand[pick].block
+        strength += hand[pick].strength
+        if hand[pick].expose { vulnerable = true }
+        verify.fork_assume(plays != 3 || block >= 8 || remaining == 0)
+        let damage = hp - remaining
+        // End with the damage guide so only damage ranks the next beam.
+        let snapshot = damage | (energy << 8) | (block << 16) | (strength << 24) | (if vulnerable { 1u64 << 32 } else { 0 })
+        verify.Fork.guide(step_name(plays), snapshot.to_i64(), .Maximize)
+        verify.fork_maximize("damage_progress", damage.to_i64())
+        if goal is .Some(target) && damage >= target {
+            verify.fork_fail("combat", "target", "damage target reached")
+        }
+    }
+}

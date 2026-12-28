@@ -1,0 +1,7 @@
+Package {
+    name: "verify-fork-web"
+    entry: "verify_fork_web.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "verify", caps: [] }]
+    ffi: Ffi { symbols: ["sap_fork_*"] }
+}

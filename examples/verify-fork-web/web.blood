@@ -1,0 +1,35 @@
+namespace verify_fork_web
+
+priv fn write_json(text: str, mut out: [u8]) -> i32 {
+    if text.len() > out.len() { return -2 }
+    std.slice.copy_bytes(mut out, text).to_i32()
+}
+
+/// Caller owns the output slice. Returns bytes written, -1 for invalid
+/// arguments, -2 for insufficient capacity or -3 for missing evidence.
+@export("sap_fork_run")
+pub fn run(scenario: u32, mode: u32, strategy: u32, param: u64, mut out: [u8]) -> i32 {
+    let json = try { run_scenario(scenario, mode, strategy, param)? } catch {
+        Error.InvalidInput => return -1
+        Error.MissingTrace | Error.MissingCapsule => return -3
+    }
+    write_json(json, mut out)
+}
+
+/// Input and output must be disjoint. Pass u32.MAX for all siblings.
+@export("sap_fork_probe_capsule")
+pub fn probe_capsule(scenario: u32, bytes: [u8], choice: u32, mut out: [u8]) -> i32 {
+    if scenario > 1 { return -1 }
+    write_json(probe(scenario, bytes, choice), mut out)
+}
+
+/// Keep both entry points in the freestanding link closure.
+@export("sap_fork_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 1 {
+        let out: [u8; 1] = [0]
+        let _ = run(0, 0, 0, 0, mut out)
+        let _ = probe_capsule(0, [0u8], 0, mut out)
+    }
+    1
+}
