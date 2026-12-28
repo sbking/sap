@@ -1,0 +1,206 @@
+/// The VM and native runtime share this entire envelope and validation pass.
+/// The compiler builds the manifest from checked code. No address, frame size,
+/// physical type or host identifier enters the authenticated message.
+namespace std.rt
+
+// Metadata is compiler-generated Pack, independent of the snapshot. Reading
+// it still needs to respect the caller's heap budget. Reserve each table
+// exactly once through the same fallible buffer path as restored values.
+pub struct ContTable<T> { pub rows: Vec<T> }
+
+impl<T: bind.Pack> bind.Pack for ContTable<T> {
+    fn pack(x: Self, mut out: buf<u8>) { bind.Pack.pack(x.rows, mut out) }
+
+    fn unpack(bytes: [u8], mut r: bind.Reader) -> ContTable<T> fails { Malformed } {
+        bind.enter(mut r)?
+        defer bind.leave(mut r)
+        let n: u64 = bind.Pack.unpack(bytes, mut r)?
+        bind.charge(mut r, n)?
+        let rows = cont_vec<T>(n) ?? fail Malformed { at: r.at }
+        for _ in 0..n { rows.push(bind.Pack.unpack(bytes, mut r)?) }
+        ContTable { rows }
+    }
+}
+
+@derive(Eq, Copy, bind.Pack)
+pub struct ContId { pub a: u64, pub b: u64, pub c: u64, pub d: u64 }
+
+@derive(Eq, bind.Pack)
+pub struct ContExpected { pub resume: ContId, pub result: ContId, pub lo: u64, pub hi: u64 }
+
+@derive(bind.Pack)
+pub struct ContOperation {
+    pub op: u32
+    pub expected: ContExpected
+    pub schema: ContId
+}
+
+@derive(bind.Pack)
+pub struct ContRoot {
+    pub id: ContId
+    pub entry: ContId
+    pub effect: ContId
+    pub sites: ContTable<u64>
+    pub operations: ContTable<ContOperation>
+}
+
+@derive(bind.Pack)
+pub struct ContSite {
+    pub routine: ContId
+    pub ordinal: u32
+    pub schema: ContId
+    pub next: ContId
+    pub perform: Option<u32>
+    pub masks: ContTable<ContTable<u8>>
+}
+
+@derive(bind.Pack)
+pub struct ContManifest {
+    pub program: ContId
+    pub roots: ContTable<ContRoot>
+    pub sites: ContTable<ContSite>
+}
+
+pub struct ContRecord {
+    pub site: u64
+    pub mask: Vec<u8>
+    pub start: u64 = 0
+    pub end: u64 = 0
+}
+
+pub struct ContChain {
+    pub root: u64
+    pub op: u32
+    pub frames: Vec<ContRecord>
+}
+
+pub const CONT_MAX_FRAMES: u64 = 4096
+pub const CONT_MAX_WORK: u64 = 1_048_576
+pub const CONT_MAX_DEPTH: u64 = 128
+priv const CONT_MAGIC: str = "BLOODK"
+priv const CONT_VERSION: u8 = 1
+
+priv fn cont_put_id(mut out: buf<u8>, id: ContId) {
+    bind.put_le(mut out, id.a, 8)
+    bind.put_le(mut out, id.b, 8)
+    bind.put_le(mut out, id.c, 8)
+    bind.put_le(mut out, id.d, 8)
+}
+
+priv fn cont_get_id(bytes: [u8], mut r: bind.Reader) -> ContId fails { Malformed } {
+    ContId { a: bind.get_le(bytes, mut r, 8)?, b: bind.get_le(bytes, mut r, 8)?,
+        c: bind.get_le(bytes, mut r, 8)?, d: bind.get_le(bytes, mut r, 8)? }
+}
+
+pub fn cont_mask_bit(mask: [u8], bit: u32) -> bool {
+    let i = bit.to_u64()
+    i / 8 < mask.len && (mask[i / 8] & (1u8 << (i % 8).to_u8())) != 0
+}
+
+priv fn cont_path(image: ContManifest, chain: ContChain) fails { std.effect.ContCodecError } {
+    let root = image.roots.rows[chain.root]
+    let next = root.entry
+    for i in 0..chain.frames.len() {
+        let frame = chain.frames[i]
+        if !root.sites.rows.contains(frame.site) { fail .InvalidChain }
+        let site = image.sites.rows[frame.site]
+        if site.routine != next { fail .InvalidChain }
+        if !site.masks.rows.any({ mask => mask.rows == frame.mask }) { fail .InvalidOccupancy }
+        if i + 1 == chain.frames.len() {
+            if site.perform != .Some(chain.op) || site.next != root.effect { fail .InvalidChain }
+        } else if site.perform.is_some() { fail .InvalidChain }
+        next = site.next
+    }
+}
+
+/// Frame payload lengths delimit bounded Pack readers. They let the complete
+/// topology and all legal masks be checked before the first frame allocation.
+pub fn cont_pack(
+    image: ContManifest, chain: ContChain, payload: [u8], key: [u8], mut out: buf<u8>,
+) fails { std.effect.ContCodecError } {
+    if chain.frames.is_empty() || chain.root >= image.roots.rows.len() { fail .NonPortable }
+    if chain.frames.len() > CONT_MAX_FRAMES { fail .BudgetExceeded }
+    cont_path(image, chain)?
+    let root = image.roots.rows[chain.root]
+    let schema = for op in root.operations.rows { if op.op == chain.op { break op.schema } } else { fail .NonPortable }
+    out.push_str(CONT_MAGIC)
+    out.push(CONT_VERSION)
+    cont_put_id(mut out, image.program)
+    cont_put_id(mut out, root.id)
+    cont_put_id(mut out, schema)
+    bind.put_le(mut out, chain.op.to_u64(), 4)
+    out.push(2)
+    bind.put_le(mut out, chain.frames.len(), 4)
+    for frame in chain.frames {
+        let site = image.sites.rows[frame.site]
+        cont_put_id(mut out, site.routine)
+        bind.put_le(mut out, site.ordinal.to_u64(), 4)
+        cont_put_id(mut out, site.schema)
+        bind.pack_u8_vec(frame.mask, mut out)
+        let n = frame.end - frame.start
+        if out.len() + 4 + n + 32 > bind.MAX_PACK_BYTES { fail .BudgetExceeded }
+        bind.put_le(mut out, n, 4)
+        out.reserve(n)
+        out.copy_from_slice(out.len(), payload, frame.start, n)
+    }
+    let tag = std.crypto.hmac_sha256(key, out.view_of())
+    out.reserve(32)
+    out.copy_from_slice(out.len(), tag, 0, 32)
+}
+
+priv fn cont_parse(image: ContManifest, bytes: [u8], expected: ContExpected) -> ContChain fails { Malformed, std.effect.ContCodecError } {
+    let r = bind.reader_with_budget(0, CONT_MAX_WORK, CONT_MAX_WORK)
+    for i in 0..CONT_MAGIC.len {
+        if bind.byte(bytes, mut r)? != CONT_MAGIC.byte(i) { fail std.effect.ContCodecError.WrongMagic }
+    }
+    if bind.byte(bytes, mut r)? != CONT_VERSION { fail std.effect.ContCodecError.WrongVersion }
+    if cont_get_id(bytes, mut r)? != image.program { fail std.effect.ContCodecError.ProgramMismatch }
+    let id = cont_get_id(bytes, mut r)?
+    let ri = for i in 0..image.roots.rows.len() { if image.roots.rows[i].id == id { break i } } else { fail std.effect.ContCodecError.RootMismatch }
+    let root = image.roots.rows[ri]
+    let schema = cont_get_id(bytes, mut r)?
+    let op = bind.get_le(bytes, mut r, 4)?.to_u32()
+    if !root.operations.rows.any({ o => o.op == op && o.schema == schema && o.expected == expected }) {
+        fail std.effect.ContCodecError.RootMismatch
+    }
+    if bind.byte(bytes, mut r)? != 2 { fail std.effect.ContCodecError.InvalidChain }
+    let n = bind.get_le(bytes, mut r, 4)?
+    if n == 0 { fail std.effect.ContCodecError.InvalidChain }
+    if n > CONT_MAX_FRAMES { fail std.effect.ContCodecError.BudgetExceeded }
+    let frames = cont_vec<ContRecord>(n) ?? fail std.effect.ContCodecError.BudgetExceeded
+    for _ in 0..n {
+        let routine = cont_get_id(bytes, mut r)?
+        let ordinal = bind.get_le(bytes, mut r, 4)?.to_u32()
+        let site = for j in root.sites.rows {
+            if image.sites.rows[j].routine == routine && image.sites.rows[j].ordinal == ordinal { break j }
+        } else { fail std.effect.ContCodecError.InvalidChain }
+        if cont_get_id(bytes, mut r)? != image.sites.rows[site].schema { fail std.effect.ContCodecError.InvalidChain }
+        let size: u64 = bind.Pack.unpack(bytes, mut r)?
+        if !image.sites.rows[site].masks.rows.any({ mask => mask.rows.len() == size }) { fail std.effect.ContCodecError.InvalidOccupancy }
+        if size > bytes.len - r.at { fail Malformed { at: r.at } }
+        let mask = cont_vec<u8>(size) ?? fail std.effect.ContCodecError.BudgetExceeded
+        for k in 0..size { mask.push(bytes[r.at + k]) }
+        r.at += size
+        let len = bind.get_le(bytes, mut r, 4)?
+        if len > bytes.len - r.at { fail Malformed { at: r.at } }
+        frames.push(ContRecord { site, mask, start: r.at, end: r.at + len })
+        r.at += len
+    }
+    bind.finished(bytes, r)?
+    let chain = ContChain { root: ri, op, frames }
+    cont_path(image, chain)?
+    chain
+}
+
+/// Only total length and the fixed tag boundary are observed before verification.
+pub fn cont_authenticate(bytes: [u8], key: [u8]) fails { std.effect.ContCodecError } {
+    if bytes.len > bind.MAX_PACK_BYTES { fail .BudgetExceeded }
+    if bytes.len < 32 { fail .Unauthenticated }
+    let end = bytes.len - 32
+    if !std.crypto.hmac_sha256_verify(key, bytes[0..end], bytes[end..bytes.len]) { fail .Unauthenticated }
+}
+
+pub fn cont_authenticated_chain(image: ContManifest, bytes: [u8], expected: ContExpected) -> ContChain fails { std.effect.ContCodecError } {
+    if bytes.len < 32 { fail .Unauthenticated }
+    try { cont_parse(image, bytes[0..bytes.len - 32], expected)? } catch { Malformed { .. } => fail .MalformedPayload, _ => ? }
+}

@@ -687,3 +687,53 @@ test "cont: portable lookup compares all 256 bits and the logical ordinal" {
     cell_store_at<u32>(registry + CONT_PORTABLE_SITE_COUNT, 0)
     assert cont_portable_fingerprint(registry) == 0 && cont_portable_lookup(registry, id, 37) == 0
 }
+
+priv multishot effect Checkpoint {
+    fn next() -> bool
+}
+
+priv linear enum Saved {
+    Done(u64)
+    Paused(OwnedMultiCont<bool, Saved>)
+}
+
+priv fn save_checkpoint(key: [u8]) -> Vec<u8> fails { std.effect.ContCodecError } {
+    let step = handle closed {
+        let row: Vec<str> = ["first string long enough to own a buffer", "second string long enough to own a buffer"]
+        if Checkpoint.next() { row[0].len() } else { row[1].len() }
+    } with Checkpoint {
+        return(n) => Saved.Done(n)
+        next(k) => Saved.Paused(move k)
+    }
+    match move step {
+        .Done(_) => fail .InvalidChain
+        .Paused(k) => {
+            defer std.effect.abort(move k)
+            std.effect.to_bytes(k, key)?
+        }
+    }
+}
+
+test "cont: denying each allocation rolls back the entire restore" {
+    if std.perf.steps() != 0 { return }
+    let key = std.bytes.of_str("snapshot test key")
+    let bytes = save_checkpoint(key.view_of())?
+    let deadline = rt_state_get(STATE_HEAP_DEADLINE)
+    // Restore the deadline before asserting, reporting, or running an abort.
+    let restored = false
+    for allowance in 0..512 {
+        rt_state_set(STATE_HEAP_DEADLINE, rt_state_get(STATE_HEAP_ALLOCS) + allowance)
+        let k = try { std.effect.from_bytes<bool, Saved>(bytes.view_of(), key.view_of())? } catch {
+            problem => {
+                rt_state_set(STATE_HEAP_DEADLINE, deadline)
+                assert problem == .BudgetExceeded
+                continue
+            }
+        }
+        rt_state_set(STATE_HEAP_DEADLINE, deadline)
+        std.effect.abort(move k)
+        restored = allowance > 0
+        break
+    }
+    assert restored
+}

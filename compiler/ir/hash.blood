@@ -279,9 +279,9 @@ pub fn effect_identity(env: Sigs, types: Types, path: SlotPath, scope: EffectSco
     .Some(EffectIdentity { declaration, applied: derived_def_hash(declaration, "control-effect.v1", bytes.view_of()) })
 }
 
-/// Domain separation for the four independently compared suspension records.
+/// Domain separation for the independently compared suspension records.
 @derive(Copy)
-pub enum SuspensionDigest { Frame, Constant, Body, Program }
+pub enum SuspensionDigest { Frame, Constant, Body, Program, Root, Operation }
 
 pub fn suspension_digest(kind: SuspensionDigest, bytes: [u8]) -> Hash {
     digest(match kind {
@@ -289,5 +289,7 @@ pub fn suspension_digest(kind: SuspensionDigest, bytes: [u8]) -> Hash {
         .Constant => "blood.continuation.constant.v1"
         .Body => "blood.continuation.body.v1"
         .Program => "blood.continuation.program.v1"
+        .Root => "blood.continuation.root.v1"
+        .Operation => "blood.continuation.operation.v1"
     }, bytes)
 }

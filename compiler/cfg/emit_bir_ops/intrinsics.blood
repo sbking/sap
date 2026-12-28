@@ -19,7 +19,7 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
         | blood.intrinsics.IntrinsicId.TypeIdLo | blood.intrinsics.IntrinsicId.TypeIdHi
         | blood.intrinsics.IntrinsicId.StateAbiLo | blood.intrinsics.IntrinsicId.StateAbiHi
         | blood.intrinsics.IntrinsicId.UnwindBegin | blood.intrinsics.IntrinsicId.UnwindEnd
-        | .InterruptTake | .OffsetOf => .Meta
+        | .InterruptTake | .OffsetOf | .StateAbiC | .StateAbiD | .ContToken | .ContAdopt => .Meta
         blood.intrinsics.IntrinsicId.F32Abs | blood.intrinsics.IntrinsicId.F32Sqrt
         | blood.intrinsics.IntrinsicId.F32Floor | blood.intrinsics.IntrinsicId.F32Ceil
         | blood.intrinsics.IntrinsicId.F32Trunc
@@ -184,13 +184,21 @@ priv fn write_meta_intrinsic(ctx: IntrinsicCtx, row: blood.intrinsics.IntrinsicI
             let bits = if row is .TypeIdLo { id.lo } else { id.hi }
             .Const { dst, value: .Scalar { scalar: .U64, bits } }
         }
-        .StateAbiLo | .StateAbiHi => {
+        .ContToken => {
+            let base = write_arg(ctx.args[0])?
+            .ExtractField { dst, base_ty: ctx.regs[base.to_u64()], base, field_idx: 0 }
+        }
+        .ContAdopt => {
+            let .Struct { def } = ctx.env.module.types[dt.to_u64()] else { fail .Shape }
+            .MakeStruct { dst, struct_hash: def, fields: [write_arg(ctx.args[0])?] }
+        }
+        .StateAbiLo | .StateAbiHi | .StateAbiC | .StateAbiD => {
             // Only a type this unit lays out whole has a state ABI: a nominal withheld or deferred
             // to link would hash a stand-in every such type shares.
             let ty = write_type_arg(ctx.env, ctx.type_args)?
             let _ = write_layout(ctx.env.module, mut memo.m64, .B64, ty)?
             let h = compiler.state_abi_hash_ty(compiler.layout_env_from_module(ctx.env.module), ty) ?? fail .Shape
-            let bits = if row is .StateAbiLo { h.a } else { h.b }
+            let bits = match row { .StateAbiLo => h.a, .StateAbiHi => h.b, .StateAbiC => h.c, _ => h.d }
             .Const { dst, value: .Scalar { scalar: .U64, bits } }
         }
         .SiteHere => .SiteHere { dst }

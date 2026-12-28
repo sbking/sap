@@ -2834,8 +2834,15 @@ pub fn buf_alloc_checked(want: u64, elem_size: u64, site: u64) -> u64 {
 @inline(always)
 @overflow(trap)
 priv fn buf_alloc_checked_finish(items_bytes: u64, total: u64, elem_size: u64, elem_align: u64, site: u64, flags: u64) -> u64 {
-    let raw: u64 = buf_block_flags(total, elem_align, flags);
-    if raw == 0u64 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
+    let raw = buf_try_finish(items_bytes, total, elem_size, elem_align, site, flags)
+    if raw == 0 { rt_trap(TRAP_ARENA_OUT_OF_MEMORY, site) }
+    raw
+}
+
+@inline(always)
+priv fn buf_try_finish(items_bytes: u64, total: u64, elem_size: u64, elem_align: u64, site: u64, flags: u64) -> u64 {
+    let raw = buf_block_flags(total, elem_align, flags)
+    if raw == 0 { return 0 }
     buf_heap_bytes_add(total);
     if std.os.target_os() < 2u8 && (flags & CACHE_PROF_SITES_ON) != 0u64 {
         rt_prof_record_alloc(raw, site, elem_size, total, flags);

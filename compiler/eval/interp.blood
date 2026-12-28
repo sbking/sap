@@ -115,6 +115,21 @@ priv fn eval_spare(mut pool: Vec<EvalFrame>) -> EvalFrame {
 }
 
 priv fn eval_frame_prep(fn_: compiler.BirFunction, i: u32, mut clock: EvalClock, mut f: EvalFrame) {
+    eval_frame_storage(fn_, i, mut f)
+    eval_frame_enter(fn_, mut clock, mut f)
+}
+
+priv fn eval_frame_enter(fn_: compiler.BirFunction, mut clock: EvalClock, mut f: EvalFrame) {
+    f.steps = clock.steps
+    clock.frames += 1
+    f.id = clock.frames
+    if fn_.budget is Option.Some(value) {
+        if value.max_steps is Option.Some(lim) { step_scope_enter(mut clock, lim) }
+        if value.max_heap_allocs is Option.Some(lim) { let p = pool_take(mut clock.alloc_pools, mut clock.alloc_free, lim); clock.alloc_chain.push(p) }
+    }
+}
+
+priv fn eval_frame_storage(fn_: compiler.BirFunction, i: u32, mut f: EvalFrame) {
     f.occupied.clear()
     if fn_.counted.is_some() && fn_.abort_sites.any({ s => s.multi }) {
         f.occupied = compiler.initial_occupancy(fn_)
@@ -122,10 +137,6 @@ priv fn eval_frame_prep(fn_: compiler.BirFunction, i: u32, mut clock: EvalClock,
     if f.lent_bytes != 0u64 { eval_frame_clear_lent(mut f) }
     if f.lent.len() > 0u64 { f.lent.clear() }
     if f.slot_lent.len() > 0u64 { f.slot_lent.clear() }
-    if fn_.budget is Option.Some(value) {
-        if value.max_steps is Option.Some(lim) { step_scope_enter(mut clock, lim) }
-        if value.max_heap_allocs is Option.Some(lim) { let p = pool_take(mut clock.alloc_pools, mut clock.alloc_free, lim); clock.alloc_chain.push(p) }
-    }
     let ns = fn_.slots.len(); let nr = fn_.reg_types.len(); let cs = f.slots.len(); let cr = f.words.len()
     if cs > ns { f.slots.truncate(ns) }
     let ks = if cs < ns { cs } else { ns }
@@ -135,7 +146,7 @@ priv fn eval_frame_prep(fn_: compiler.BirFunction, i: u32, mut clock: EvalClock,
     let kr = if cr < nr { cr } else { nr }
     for k in 0..kr { if f.kinds[k] is RegKind.Boxed { f.boxed[k] = Val.Unit }; f.kinds[k] = RegKind.Unit }
     for _k in cr..nr { f.words.push(0); f.kinds.push(RegKind.Unit); f.boxed.push(Val.Unit) }
-    f.func = i; f.steps = clock.steps; clock.frames = clock.frames + 1; f.id = clock.frames
+    f.func = i
 }
 
 /// `fn_`'s frame for function `i`, refilled in `spare`'s vectors.
@@ -2894,7 +2905,11 @@ priv fn eval_run_loop<C: EvalDeadline>(m: compiler.BirModule, index: Vec<Option<
                             } else {
                                 let cstr_done: bool = if cstr_is_op(fib, func) {
                                     let dst_i = eval_at(f, dst)?
-                                    if fib.cstr_ops.str_reserve is .Some(sr) && sr == func {
+                                    if vm_is_cont_codec(fib, func) {
+                                        let code = vm_cont_codec(m, func, call_args, vals, mut fib, mut f, mut h, mut clk)?
+                                        eval_put(mut f, dst_i, move Val.Bits(code))
+                                        true
+                                    } else if fib.cstr_ops.str_reserve is .Some(sr) && sr == func {
                                         vm_str_reserve(call_args, vals, mut f, mut h, mut clk)?
                                         eval_put(mut f, dst_i, move Val.Unit)
                                         true

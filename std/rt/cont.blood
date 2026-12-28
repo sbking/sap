@@ -192,6 +192,7 @@ pub fn cont_prompt_find(effect_id: u64) -> u64 {
 }
 
 priv shareable extern service ContCleanup {
+    @indirect fn visit(fp: u64, frame: u64, ordinal: u64, extra: u64) -> u64
     @indirect fn drop_prefix(fp: u64, payload: std.ffi.MutPtr<u8>)
     @indirect fn drop_frame(fp: u64, frame: std.ffi.MutPtr<u8>, state_id: u16)
     @indirect fn clone_frame(fp: u64, dst: std.ffi.MutPtr<u8>, src: std.ffi.Ptr<u8>, state_id: u16)
@@ -464,6 +465,13 @@ priv fn cont_prefix_alloc_c(
     }
     let size = space + payload_size
     let seg = cont_block_alloc(size)
+    cont_prefix_init(seg, size, payload_align, drop_fn)
+}
+
+@overflow(wrap)
+priv fn cont_prefix_init(
+    seg: u64, size: u64, payload_align: u64, drop_fn: Option<std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()>>,
+) -> std.ffi.MutPtr<u8> {
     let pad = (0u64 - (seg + CONT_PREFIX_BYTES)) & (payload_align - 1)
     provide { std.Unsafe } {
         cell_store_at<ContPrefixRef>(seg, ContPrefixRef {
@@ -1188,7 +1196,8 @@ pub fn cont_portable_fingerprint(registry: u64) -> u64 {
 
 /// Look up all four words of the function identity and its logical site.
 /// The returned PortableSiteDesc has a local binding at CONT_PORTABLE_LOCAL.
-/// Its first two fields are the native ContFrameDesc pointer and state id.
+/// The binding holds the native ContFrameDesc pointer, Pack plan and length,
+/// state id and per-ordinal prefix drop functions.
 @c_fn("blood_rt_cont_portable_lookup")
 pub fn cont_portable_lookup(registry: u64, fn_id: u64, logical_site_id: u32) -> u64 {
     if registry == 0 || fn_id == 0 { return 0 }

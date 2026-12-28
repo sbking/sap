@@ -148,8 +148,20 @@ priv fn portable_root(
             }
         }
     }
+    // The body returns its unhandled result. The operation's continuation
+    // returns the dispatcher's result, which may be a linear recursive step.
+    let dispatch = m.functions[index.lookup(prompt.handler) ?? fail issue.clone()].function
+    let handler_result = state_abi_hash_ty(env, dispatch.return_type) ?? fail issue.clone()
+    let handles: Vec<(u32, u64, u64)> = []
+    for block in dispatch.blocks {
+        for inst in block.insts {
+            if inst.op is .HandlerEvent { part: .Cont { op, nominal_lo, nominal_hi } } && (nominal_lo != 0 || nominal_hi != 0) {
+                handles.push((op, nominal_lo, nominal_hi))
+            }
+        }
+    }
     let binding = PortableRoot { owner: prompt.owner, prompt: prompt.reg, root, handler, effect: prompt.effect,
-        inputs, result, sites: [s.schema.key for s in sites] }
+        inputs, result, handler_result, handles, sites: [s.schema.key for s in sites] }
     (move binding, move sites)
 }
 

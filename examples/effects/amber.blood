@@ -1,0 +1,64 @@
+/// Freeze in Amber. A search can leave the process between decisions.
+/// The key here is public test data. A host supplies a secret in a real run.
+namespace effects
+
+priv const AMBER_KEY: str = "example key for a replayable search"
+
+pub fn amber() -> u64 fails { std.effect.ContCodecError } {
+    let key = std.bytes.of_str(AMBER_KEY)
+    let xs: Vec<u64> = [17, 42]
+    let label = "under the branches of an ancient tree"
+    label.push("!")
+    match start_search(move xs, move label, 3) {
+        .Done(_) => return 0
+        .Flip(k) => {
+            let frozen = try { std.effect.to_bytes(k, key.view_of())? } catch {
+                problem => { std.effect.abort(move k); fail problem }
+            }
+            let original = finish_step(std.effect.resume(move k, false))
+            let restored = std.effect.from_bytes<bool, Step>(frozen.view_of(), key.view_of())?
+            let left = finish_step(std.effect.resume(mut restored, false))
+            let right = finish_step(std.effect.resume(move restored, true))
+            let unused = std.effect.from_bytes<bool, Step>(frozen.view_of(), key.view_of())?
+            std.effect.abort(move unused)
+            if original != left || right != left + 1 { return 0 }
+            left * 100 + right
+        }
+    }
+}
+
+pub fn freeze_search() -> u8 {
+    try {
+        let left = 20 + "under the branches of an ancient tree!".len()
+        if amber()? == left * 100 + left + 1 { 0u8 } else { 1u8 }
+    } catch { problem => 10 + problem.index().to_u8() }
+}
+
+/// One saved turn, two different final positions. Each restore is independent.
+priv fn final_score(move timeline: Timeline, last: u64) -> u64 {
+    match move timeline {
+        .Finished(score) => score
+        .At(_, k) => match std.effect.resume(move k, last) {
+            .Finished(score) => score
+            .At(_, extra) => { std.effect.abort(move extra); 0 }
+        }
+    }
+}
+
+pub fn freeze_game(key: [u8]) -> (u64, u64) fails { std.effect.ContCodecError } {
+    let turn = match new_game() {
+        .Finished(_) => return (0, 0)
+        .At(_, first) => std.effect.resume(move first, 1)
+    }
+    let bytes = match move turn {
+        .Finished(_) => return (0, 0)
+        .At(_, k) => {
+            defer std.effect.abort(move k)
+            std.effect.to_bytes(k, key)?
+        }
+    }
+    let fork = std.effect.from_bytes<u64, Timeline>(bytes.view_of(), key)?
+    let left = final_score(std.effect.resume(mut fork, 2), 3)
+    let right = final_score(std.effect.resume(move fork, 3), 1)
+    (left, right)
+}

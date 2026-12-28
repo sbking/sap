@@ -5,7 +5,7 @@ description: Write, test and ship Blood code, or work on the Blood compiler. Use
 
 # Blood
 
-Store-backed `.blood` language (store in the user cache; `--db DIR` / `$BLOOD_DB`). Verdicts auto-sync disk edits on the default branch unless `--read-only-store`.
+Store in user cache (`--db DIR` / `$BLOOD_DB`). Verdicts auto-sync disk edits on the default branch unless `--read-only-store`.
 
 - **Inner loop:** edit, run `blood test` (skip `check`/`lint`; checks selected tests & what they reach; may skip untested `main()`).
 - **Finish gate (once at end):** `blood check` + `blood lint` (plus `blood build` for binaries).
@@ -13,9 +13,7 @@ Store-backed `.blood` language (store in the user cache; `--db DIR` / `$BLOOD_DB
 
 > **Pre-alpha:** No back-compat before 1.0. Crypto (`std.crypto`, `std.hash` BLAKE3, `pkg/bls`, `pkg/jwt`, `pkg/kzg`, `pkg/merkle`, `pkg/secp256k1`) and TLS (`pkg/tls`, `pkg/tls/io`, `pkg/http/tls`) are unaudited — **not for production**.
 
-The `v0.0.23` snapshot matches the syntax below.
-
-## Write this
+## Write this (`v0.0.23`)
 
 | Write | Not |
 |---|---|
@@ -114,6 +112,7 @@ Needs **Clang 16+** (`$BLOOD_CC`); **macOS 15+** arm64, **Linux x86-64-v3**, or 
 
 - **Zero-RC 24B buffers:** `buf<T>` (`{ ptr, len, cap }`) and `str` (<=23B inline); `Vec`/`Box<T>` wrap one buffer; recursive enum cells are uniquely owned (stackless `.clone()`). No hidden refcounts/CoW.
 - **Sharing:** `Shared<T>`, `Channel<T>`/`Sink<T>`, `std.sys.Waker` use atomic RC. `Shared<T>` is `linear` (`release*`, `try_unwrap_mutex`); call `x.share()` inside `fork { ... }`. Linear `Vec`: `Vec.new_linear<T>()`, `push_linear`/`pop_linear`, `drain_with`.
+- `std.effect.to_bytes(k, key)` borrows a portable `OwnedMultiCont<T, R>`. `std.effect.from_bytes<T, R>(bytes, key)` restores a replayable copy. Both can fail with `ContCodecError`.
 - **Modes:** bare borrows; `mut` exclusive; `move` takes ownership. Views do not keep buffers alive.
 
 ## Naming
@@ -207,10 +206,10 @@ Intel macOS is cross-compile only. `blood guide` prints a minimal package, workf
 | Need | Read |
 |---|---|
 | One topic, offline | `blood guide packages\|ffi\|effects\|bytes\|concurrency\|testing\|ui\|perf` |
-| A `std` function | Signatures above; in a project, `blood map --sig 'std.text.*'` or `'std.*gzip*'` |
-| One definition | `blood show --docs std.sys.run_bytes std.time.parse_rfc3339`; plain `blood show` adds fields/variants |
-| A package | `README.md` under `pkg/`, or `blood map --sig 'csv.*'` once added |
-| A whole program | `examples/` |
+| `std` signatures | `blood map --sig 'std.text.*' 'std.*gzip*'` |
+| One definition | `blood show --docs std.sys.run_bytes` or `blood show` for fields/variants |
+| Package | `pkg/` README or `blood map --sig 'csv.*'` |
+| Programs | `examples/` |
 | Language rules, errors, surprises | `references/{language,errors,traps}.md` |
 | Style and naming | `blood guide style\|naming` |
 | Upgrading Blood | `blood guide upgrading` (`UPGRADE.md`, `api-diff.txt`, `blood rewrite`, `blood pkg update`) |

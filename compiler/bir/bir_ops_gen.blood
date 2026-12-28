@@ -274,7 +274,7 @@ pub enum BirEventPart {
     /// Argument `index` of operation `op`.
     Arg { @compiler.BirIds(role: "plain") op: u32, @compiler.BirIds(role: "plain") index: u32 },
     /// The continuation of operation `op`.
-    Cont { @compiler.BirIds(role: "plain") op: u32 },
+    Cont { @compiler.BirIds(role: "plain") op: u32, @compiler.BirIds(role: "plain") nominal_lo: u64 = 0, @compiler.BirIds(role: "plain") nominal_hi: u64 = 0 },
 }
 
 /// The two zeroed runtime singletons: one per process, one per thread.

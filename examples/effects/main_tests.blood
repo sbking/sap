@@ -112,3 +112,12 @@ test "ForkGame branches from an older turn while preserving both futures" {
 }
 
 test "closed branches keep structured rows and conditional cleanup owners" { assert saved_rows() }
+
+test "Freeze in Amber preserves a branch across independent restores" {
+    assert freeze_search() == 0
+}
+
+test "a frozen turn forks into two later timelines" {
+    let key = std.bytes.of_str(AMBER_KEY)
+    assert freeze_game(key.view_of())? == (123, 131)
+}

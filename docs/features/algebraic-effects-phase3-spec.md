@@ -98,18 +98,31 @@ Step<E, A> =
 
 ### 3.2 Portable Authenticated Serialization (`to_bytes` / `from_bytes`)
 
-Freeze a closed, replay-safe `OwnedMultiCont` to authenticated bytes and restore it in a fresh process, worker, or across native / `wasm32` / VM:
+A host can save a suspended search, move it to another worker and try several answers. [Freeze in Amber](../../examples/effects/amber.blood) does this with a search and a game timeline. The key in the example is public test data.
 
-1. **Logical Suspension Schema:** Attach a target-independent logical suspension schema at checked BIR (before register demotion and physical frame packing), carrying full 256-bit `SymbolHash` function-instance identity, stable logical site ID, ordered logical live values (including cleanup-only owners), canonical occupancy flags, field type/codec identities, and allowed caller->callee edges.
-2. **Link-Time Portable Descriptor Registry:** Emit companion `PortableSite` descriptors (`serialize_fn`, `deserialize_fn`, `cleanup_partial_fn`, `local_frame_descriptor`) rooted in the program entry / library unit so dead stripping and LTO retain them; compute a deterministic **portable program fingerprint** over reachable code, effect signatures, and schemas via `pkg/core/identity.blood` / `compiler/ir/hash.blood`.
-3. **Compiler-Certified `std/bind` Codec Subset:** Admit fixed-width scalars, validated UTF-8 `str`, owned `Vec`/`buf`, tuples, and recursively eligible structs/enums; statically reject raw pointers, views/slices, closures, FFI handles, `@interior_mut`, opaque linear resources, and nested live continuations.
-4. **Authenticated Envelope:**
-   - Canonical little-endian framed header: `magic`, `wire_version`, `program_fingerprint[32]`, `root_identity[32]`, `effect_result_schema[32]`, `op_id`, `shot_mode`, `frame_count`, followed outermost-to-innermost by per-frame `(fn_id[32], logical_site_id, frame_schema_id[32], occupancy_bitmap, occupied_fields)`, ending with a 32-byte host-keyed `HMAC-SHA256` tag (`std.crypto.hmac_sha256` / `hmac_sha256_verify`).
-   - Initially export only **replay-safe closed `OwnedMultiCont`** snapshots (honest about replayability of copied bytes; durable one-shot workflows require an external atomic-consume protocol).
-5. **Fail-Closed Transactional Restoration (`from_bytes`):**
-   - Authenticate full buffer before parsing variable-length fields; verify magic, version, fingerprint, root/effect/op/mode; validate chain topology, legal occupancy bits, and strict decode/allocation budgets.
-   - Construct target-local frames via fallible checked allocation (`blood_rt_cont_alloc_checked`); on any decode failure, drop only already-constructed values without running user abort code.
-   - Reconstruct matching VM `EvalFrame` / `DetachedCont` state with explicit canonical occupancy tracking (never inferring occupancy from `Val.Unit`).
+- `std.effect.to_bytes(k, key)` borrows a closed `OwnedMultiCont<T, R>` and returns `Vec<u8>`. The caller can still take another shot, finish, or abort.
+- `std.effect.from_bytes<T, R>(bytes, key)` creates an independent `OwnedMultiCont<T, R>` in the receiving process. Both functions take a host key of type `[u8]` and declare `fails { std.effect.ContCodecError }`.
+- A copy can be replayed. Durable one-shot execution requires an external atomic consume protocol covering the snapshot and its effects. HMAC authenticates the contents without encrypting them. Use a secret host key. Blood's early `std.crypto.hmac_sha256` implementation is unaudited.
+
+The compiler builds each site's logical schema before register demotion and physical frame packing. It includes cleanup-only owners, the exact sets of reachable occupancy bits and the allowed call or perform edge. The program fingerprint covers reachable code, signatures and schemas. The operation schema binds the effect and operation, both concrete state ABI hashes and the nominal continuation type. Restoring a different result type fails even when its memory layout is identical.
+
+The positional codec accepts fixed-width scalars, UTF-8 strings, owned vectors and buffers, arrays, tuples and recursively eligible records and enums. Views, raw pointers, foreign handles, functions, interior mutation, opaque linear resources and nested continuations are outside this subset. Rejection leaves ordinary in-memory stepping available. Native code links the descriptor table and its target-local callbacks only when serialization is reachable.
+
+#### Envelope version 1
+
+Fixed-width integers use little-endian order. Digest words appear in their canonical order. The following parts occur consecutively.
+
+| Part | Encoding |
+| --- | --- |
+| Header | Six ASCII bytes `BLOODK`, version byte `1`, then the 32-byte program fingerprint, 32-byte root identity and 32-byte operation schema |
+| Suspended operation | Operation ordinal (u32), shot mode (byte `2`), frame count (u32, 1–4096) |
+| Each frame, outermost first | Function identity (32 bytes), logical site (u32), frame schema identity (32 bytes), Pack byte vector of occupancy bits, payload byte length (u32), payload |
+| Payload | Positional `bind.Pack` values in schema order, including every unconditional field and only the conditional fields whose bits are set |
+| Authentication | 32-byte HMAC-SHA256 tag over every preceding byte |
+
+Decoding caps the message at 16 MiB and verifies the tag before reading counts or lengths. The decoder checks the root, types, every edge from the entry through the innermost operation, and exact bitmap membership before allocating any continuation frames. Bounded readers must consume each payload and the full envelope exactly. The value traversal admits at most 1,048,576 visits and 128 nested levels.
+
+Native restoration uses `blood_rt_cont_alloc_checked` and reconstructs aligned frames, fresh shared prefixes and the saved prompt from linked descriptors. A failed decode frees allocations from the unfinished field, drops completed fields, then frees the uncommitted block without invoking user `defer` or `errdefer`. The VM restores its own frames, resume destinations, prompt and explicit occupancy from the same logical records. A failed restore rolls back the VM heap and accounting.
 
 ---
 

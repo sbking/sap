@@ -596,7 +596,7 @@ priv fn cont_emit_frame_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entr
         cont_push_decl_once(mut run.state, global_row(desc, row, true))
         if sf.multishot {
             if m.runtime.any({ row => row.name == "std.rt.cont_portable_lookup" }) {
-                portable_frame_binding(mut run.state, e.memo.syms.unit_name, active.layout, sf, desc)
+                portable_frame_binding(mut run.state, run.ctx, m, mut e.memo, active.layout, sf, desc)?
             }
             cont_emit_clone(mut run.state, run.ctx, m, mut e.memo, active.layout, sf, clone)?
         }

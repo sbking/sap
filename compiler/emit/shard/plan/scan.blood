@@ -250,7 +250,7 @@ priv fn emit_target_reach_scan(
     let seen_c = Set.new<str>()
     let target_bit = emit_target_os_bit_opt(target)
     let binds_objc = false
-    let closed_multi = false
+    let portable_codec = false
     let live_opt = match target {
         Option.Some(on) => compiler.target_live_blocks(f, types, on)
         Option.None => Option<Vec<bool>>.None
@@ -259,14 +259,14 @@ priv fn emit_target_reach_scan(
         Option.None => {
             for b in f.blocks {
                 for inst in b.insts {
-                    if inst.op is .PromptPush { closed: true, multi: true, .. } { closed_multi = true }
                     if inst.op is compiler.BirOp.CCall { sig, .. } {
+                        if sig.symbol == blood.link.PORTABLE_REGISTRY_SYMBOL { portable_codec = true }
                         if seen_c.insert_str_view(sig.symbol) { c_syms.push(sig.symbol.clone()) }
                         if !binds_objc && emit_ccall_binds_objc(sig, target_bit) { binds_objc = true }
                     }
                 }
             }
-            TargetReachScan { pruned_callees: Option.None, pruned_any: false, c_syms, export_name, binds_objc, closed_multi }
+            TargetReachScan { pruned_callees: Option.None, pruned_any: false, c_syms, export_name, binds_objc, portable_codec }
         }
         Option.Some(live) => {
             let live_callees: Vec<blood.link.UnitId> = []
@@ -276,7 +276,6 @@ priv fn emit_target_reach_scan(
             for bi in 0..f.blocks.len() {
                 let is_live = bi < live.len() && live[bi]
                 for inst in f.blocks[bi].insts {
-                    if is_live && inst.op is .PromptPush { closed: true, multi: true, .. } { closed_multi = true }
                     ops_buf.truncate(0u64)
                     compiler.bir_op_operands(inst.op, mut ops_buf)
                     for operand in ops_buf {
@@ -293,6 +292,7 @@ priv fn emit_target_reach_scan(
                     }
                     if inst.op is compiler.BirOp.CCall { sig, .. } {
                         if is_live {
+                            if sig.symbol == blood.link.PORTABLE_REGISTRY_SYMBOL { portable_codec = true }
                             if seen_c.insert_str_view(sig.symbol) { c_syms.push(sig.symbol.clone()) }
                             if !binds_objc && emit_ccall_binds_objc(sig, target_bit) { binds_objc = true }
                         } else {
@@ -306,7 +306,7 @@ priv fn emit_target_reach_scan(
                 pruned_any,
                 c_syms,
                 export_name,
-                binds_objc, closed_multi,
+                binds_objc, portable_codec,
             }
         }
     }
@@ -430,7 +430,7 @@ priv fn TargetDeadWalk.push_edges(
     edge: blood.link.UnitEdges,
     reach: TargetReachScan,
 ) {
-    if reach.closed_multi {
+    if reach.portable_codec {
         for id in w.portable_hooks { TargetDeadWalk.mark_live(w.index, bundle_by_id, id, mut w.work) }
     }
     match reach.pruned_callees {
@@ -647,7 +647,7 @@ priv fn emit_scan_flags(prog: blood.query.ClosedBundle, const_by_hash: Map<blood
     let arena = ArenaUse.Absent; let proc = blood.link.ProcessUse.Absent
     let arena_pre_adopt = false
     let unit_binds_objc = false
-    let closed_multi = false
+    let portable_codec = false
     let leaves: Vec<LeafCandSummary> = []
     let wops = Map.new<blood.link.UnitId, u64>()
     let calls = Map.new<blood.link.UnitId, Vec<(blood.link.UnitId, u64)>>()
@@ -658,7 +658,7 @@ priv fn emit_scan_flags(prog: blood.query.ClosedBundle, const_by_hash: Map<blood
         let uid = row.id
         if has_dead && dead.contains(uid) { i += 1u64; continue }
         if reaches[i].binds_objc { unit_binds_objc = true }
-        if reaches[i].closed_multi { closed_multi = true }
+        if reaches[i].portable_codec { portable_codec = true }
         if row.uses_arena { arena = ArenaUse.Used }
         if row.arena_pre_adopt { arena_pre_adopt = true }
         if row.process { proc = blood.link.ProcessUse.Used }
@@ -684,7 +684,7 @@ priv fn emit_scan_flags(prog: blood.query.ClosedBundle, const_by_hash: Map<blood
         step_cone: cones.step_cone, step_impure: cones.step_impure,
         arena_cone: cones.arena_cone, frame_cone: cones.frame_cone,
         alloc_cone: cones.alloc_cone, heap_budget_units, target_dead_units: dead,
-        unit_binds_objc, closed_multi,
+        unit_binds_objc, portable_codec,
     }, leaves, ReleaseShardHints { wops, calls, inline_class })
 }
 

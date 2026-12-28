@@ -54,3 +54,58 @@ pub fn std.effect.resume<T, R>(move k: std.effect.Resume<T, R>, move value: T) -
 pub fn std.effect.abort<T, R>(move k: std.effect.Resume<T, R>) {
     std.effect.abort(move k)
 }
+
+/// A rejected snapshot never starts, resumes or unwinds a computation.
+@derive(Eq, Copy, Show, std.arena.Ordinal)
+pub enum std.effect.ContCodecError {
+    Unauthenticated, WrongMagic, WrongVersion, ProgramMismatch, RootMismatch,
+    InvalidChain, InvalidOccupancy, MalformedPayload, BudgetExceeded, NonPortable,
+}
+
+priv fn cont_token<T: ?Discard, R: ?Discard>(k: std.effect.OwnedMultiCont<T, R>) -> u64 = @intrinsic("cont_token")
+priv fn cont_adopt<T: ?Discard, R: ?Discard>(token: u64) -> std.effect.OwnedMultiCont<T, R> = @intrinsic("cont_adopt")
+priv fn cont_type_lo<T: ?Discard>() -> u64 = @intrinsic("type_id_lo")
+priv fn cont_type_hi<T: ?Discard>() -> u64 = @intrinsic("type_id_hi")
+priv fn cont_abi_a<T: ?Discard>() -> u64 = @intrinsic("state_abi_lo")
+priv fn cont_abi_b<T: ?Discard>() -> u64 = @intrinsic("state_abi_hi")
+priv fn cont_abi_c<T: ?Discard>() -> u64 = @intrinsic("state_abi_c")
+priv fn cont_abi_d<T: ?Discard>() -> u64 = @intrinsic("state_abi_d")
+
+priv fn cont_abi<T: ?Discard>() -> std.rt.ContId {
+    std.rt.ContId { a: cont_abi_a<T>(), b: cont_abi_b<T>(), c: cont_abi_c<T>(), d: cont_abi_d<T>() }
+}
+
+priv fn cont_codec_result(code: u64) fails { std.effect.ContCodecError } {
+    if code == 0 { return }
+    if code - 1 > std.effect.ContCodecError.NonPortable.index() { fail .MalformedPayload }
+    fail std.arena.Ordinal.of<std.effect.ContCodecError>(code - 1)
+}
+
+/// Freeze a certified closed multi-shot continuation without taking a shot.
+/// Supply a secret host key. HMAC-SHA256 authenticates the contents but does
+/// not encrypt them. The early std.crypto implementation is unaudited.
+/// Copies are replayable. Durable one-shot execution requires an external
+/// atomic consume protocol covering the snapshot and its effects.
+pub fn std.effect.to_bytes<T: ?Discard, R: ?Discard>(
+    k: std.effect.OwnedMultiCont<T, R>, key: [u8],
+) -> Vec<u8> fails { std.effect.ContCodecError } {
+    let out = std.buf.new<u8>()
+    cont_codec_result(std.rt.cont_encode(cont_token(k), key, mut out))?
+    Vec { items: move out }
+}
+
+/// Authenticate a snapshot and restore an independent continuation in the
+/// same program. Both type arguments must match the suspended operation.
+/// Failure discards only decoder-owned storage, without running user defers.
+pub fn std.effect.from_bytes<T: ?Discard, R: ?Discard>(
+    bytes: [u8], key: [u8],
+) -> std.effect.OwnedMultiCont<T, R> fails { std.effect.ContCodecError } {
+    let expected = std.rt.ContExpected {
+        resume: cont_abi<T>(), result: cont_abi<R>(),
+        lo: cont_type_lo<std.effect.OwnedMultiCont<T, R>>(),
+        hi: cont_type_hi<std.effect.OwnedMultiCont<T, R>>(),
+    }
+    let token = 0u64
+    cont_codec_result(std.rt.cont_decode(bytes, key, expected, mut token))?
+    cont_adopt<T, R>(token)
+}

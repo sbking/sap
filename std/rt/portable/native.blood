@@ -1,0 +1,192 @@
+/// Registry pointers originate in the linked image. Only validated table
+/// indices, never a word from an envelope, select a target-local callback.
+namespace std.rt
+
+priv shareable extern service ContImage {
+    priv fn registry() -> u64 = "blood_portable_registry"
+}
+
+priv fn cont_word_bytes() -> u64 { if std.os.target_os() == 3 { 4 } else { 8 } }
+
+priv fn cont_table<T: bind.Pack>(ptr: u64) -> T fails { std.effect.ContCodecError } {
+    let data = cont_ptr_load(ptr)
+    let len = cell_load_at<u32>(ptr + cont_word_bytes()).to_u64()
+    if data == 0 || len == 0 { fail .NonPortable }
+    let pin = DiagBytes { addr: data, bytes: len }
+    let bytes = diag_slice(pin, data, len)
+    let r = bind.reader_with_budget(0, std.u64.MAX, std.u64.MAX)
+    try { bind.Pack.unpack(bytes, mut r)? } catch { Malformed { .. } => fail .BudgetExceeded }
+}
+
+priv fn cont_image(registry: u64) -> ContManifest fails { std.effect.ContCodecError } {
+    if registry == 0 { fail .NonPortable }
+    cont_table<ContManifest>(registry + CONT_PORTABLE_SITES + 2 * cont_word_bytes())?
+}
+
+priv fn cont_site(registry: u64, i: u64) -> u64 {
+    cont_ptr_load(cont_ptr_load(registry + CONT_PORTABLE_SITES) + i * cont_word_bytes()) + CONT_PORTABLE_LOCAL
+}
+
+priv fn cont_root(registry: u64, i: u64) -> u64 {
+    let roots = cont_ptr_load(registry + CONT_PORTABLE_SITES + cont_word_bytes())
+    cont_ptr_load(cont_ptr_load(roots + i * cont_word_bytes()) + 96)
+}
+
+@derive(Copy, std.arena.Ordinal)
+priv enum ContVisit { Serialize, Deserialize, Cleanup }
+
+priv fn cont_visit(site: u64, mode: ContVisit, frame: u64, i: u64, extra: u64) -> u64 {
+    let fn_ptr = cont_ptr_load(site + (1 + mode.index()) * cont_word_bytes())
+    provide { ContCleanup } { ContCleanup.visit(fn_ptr, frame, i, extra) }
+}
+
+priv fn cont_freeze(hdr: u64, key: [u8], mut out: buf<u8>) fails { std.effect.ContCodecError } {
+    let registry = provide { ContImage } { ContImage.registry() }
+    let image = cont_image(registry)?
+    let width = cont_word_bytes()
+    let prompt = hdr + CONT_PROMPT_SAVED
+    let root = for i in 0..image.roots.rows.len() {
+        let local = cont_root(registry, i)
+        if cont_ptr_load(local + 2 * width) == cont_ptr_load(prompt + CONT_PROMPT_REENTER)
+            && cont_ptr_load(local + 3 * width) == cont_ptr_load(prompt + CONT_PROMPT_DISPATCH) { break i }
+    } else { fail .NonPortable }
+    let op = cell_load_at<u32>(prompt + CONT_PROMPT_OP)
+    let chain = ContChain { root, op, frames: [] }
+    let frame = hdr + rt_load_u64(hdr, CONT_PAYLOAD_OFF)
+    let end = frame + cont_frame_payload_bytes(hdr)
+    let payload = std.buf.new<u8>()
+    let work = CONT_MAX_WORK
+    while frame < end {
+        if chain.frames.len() >= CONT_MAX_FRAMES { fail .BudgetExceeded }
+        let (_, step) = cont_frame_step(frame, end, width) ?? fail .InvalidChain
+        let desc = cont_ptr_load(frame + width)
+        let idx = for i in image.roots.rows[root].sites.rows {
+            if cont_ptr_load(cont_ptr_load(cont_site(registry, i))) == desc { break i }
+        } else { fail .NonPortable }
+        let site = cont_site(registry, idx)
+        let plan = cont_table<ContPlan>(cont_ptr_load(site) + width)?
+        let mask = Vec.filled<u8>(image.sites.rows[idx].masks.rows[0].rows.len(), 0)
+        let start = payload.len()
+        for i in 0..plan.fields.rows.len() {
+            let field = plan.fields.rows[i]
+            let addr = cont_visit(site, .Serialize, frame, i, 0)
+            if addr == 0 {
+                if field.bit.is_none() { fail .InvalidOccupancy }
+                continue
+            }
+            if field.bit is .Some(bit) { mask[bit.to_u64() / 8] |= 1u8 << (bit & 7).to_u8() }
+            cont_write_value(plan, field.ty, addr, mut payload, 0, mut work)?
+        }
+        chain.frames.push(ContRecord { site: idx, mask, start, end: payload.len() })
+        frame += step
+    }
+    cont_pack(image, chain, payload.view_of(), key, mut out)?
+}
+
+priv struct ContBuild {
+    priv site: u64
+    priv plan: ContPlan
+    priv used: u64
+    priv pad: u64
+    priv done: u64 = 0
+}
+
+priv fn cont_new_prefix(mut dec: ContDecoder, ty: ContType, drop_fn: u64) -> u64 fails { std.effect.ContCodecError } {
+    let size = ty.size + std.num.max(ty.align, CONT_PREFIX_BYTES)
+    cont_charge_heap(mut dec, size + CONT_FRAME_ALIGN + CELL_BASE_WORD)?
+    let seg = host_cell_alloc_into(size, CONT_FRAME_ALIGN, 0, 0)
+    if seg == 0 { fail .BudgetExceeded }
+    cont_record(mut dec, .Prefix { addr: seg, bytes: size })?
+    let drop: std.ffi.CFn<fn(std.ffi.MutPtr<u8>) -> ()> = provide { std.Unsafe } { std.ffi.CFn.from_raw(drop_fn) }
+    let _ = cont_prefix_init(seg, size, ty.align, .Some(drop))
+    zero_bytes(cont_prefix_payload_ptr(seg), ty.size)
+    seg
+}
+
+priv fn cont_read_frame(
+    mut build: ContBuild, record: ContRecord, frame: u64, bytes: [u8], mut dec: ContDecoder,
+) fails { Malformed, std.effect.ContCodecError } {
+    let site = build.site
+    let width = cont_word_bytes()
+    let _ = cont_visit(site, .Deserialize, frame, std.u64.MAX, build.pad)
+    dec.r.at = record.start
+    for i in 0..build.plan.fields.rows.len() {
+        let field = build.plan.fields.rows[i]
+        if field.bit is .Some(bit) && !cont_mask_bit(record.mask.view_of(), bit) { continue }
+        let seg = if field.shared {
+            let drops = cont_ptr_load(cont_ptr_load(site) + 2 * width + 8)
+            cont_new_prefix(mut dec, build.plan.types.rows[field.ty], cont_ptr_load(drops + i * width))?
+        } else { 0u64 }
+        let addr = cont_visit(site, .Deserialize, frame, i, seg)
+        cont_read_value(build.plan, field.ty, addr, bytes[0..record.end], mut dec)?
+        dec.pending.clear()
+        build.done = i + 1
+    }
+    if dec.r.at != record.end { fail Malformed { at: dec.r.at } }
+}
+
+priv fn cont_thaw(bytes: [u8], key: [u8], expected: ContExpected) -> u64 fails { std.effect.ContCodecError } {
+    cont_authenticate(bytes, key)?
+    let registry = provide { ContImage } { ContImage.registry() }
+    let image = cont_image(registry)?
+    let chain = cont_authenticated_chain(image, bytes, expected)?
+    let builds = cont_vec<ContBuild>(chain.frames.len()) ?? fail .BudgetExceeded
+    let used = 0u64
+    let width = cont_word_bytes()
+    for k in 0..chain.frames.len() {
+        let site = cont_site(registry, chain.frames[chain.frames.len() - k - 1].site)
+        let plan = cont_table<ContPlan>(cont_ptr_load(site) + width)?
+        let pad = (plan.align - used % plan.align) % plan.align
+        used += pad + plan.size
+        if used > bind.MAX_PACK_BYTES { fail .BudgetExceeded }
+        builds.push(ContBuild { site, plan, used, pad })
+    }
+    let lead = (CONT_SCRATCH_MAX_ALIGN - used % CONT_SCRATCH_MAX_ALIGN) % CONT_SCRATCH_MAX_ALIGN
+    let block = cont_alloc_checked(CONT_PROMPT_BYTES + lead + used, bind.MAX_PACK_BYTES) ?? fail .BudgetExceeded
+    let hdr = block.raw()
+    let prompt = hdr + CONT_PROMPT_SAVED
+    let end = prompt + CONT_PROMPT_BYTES + lead + used
+    let dec = ContDecoder {}
+    errdefer {
+        cont_discard(mut dec)
+        for i in 0..builds.len() {
+            let build = builds[i]
+            if build.done != 0 { let _ = cont_visit(build.site, .Cleanup, end - build.used, build.done, 0) }
+        }
+        cont_free_raw(hdr)
+    }
+    for i in 0..chain.frames.len() {
+        let k = chain.frames.len() - i - 1
+        let frame = end - builds[k].used
+        try { cont_read_frame(mut builds[k], chain.frames[i], frame, bytes, mut dec)? } catch {
+            Malformed { .. } => fail .MalformedPayload
+            _ => ?
+        }
+    }
+    let local = cont_root(registry, chain.root)
+    let effect = image.roots.rows[chain.root].effect
+    rt_store_u64(hdr, CONT_LAYOUT, used)
+    rt_store_u64(hdr, CONT_PAYLOAD_OFF, CONT_PROMPT_SAVED + CONT_PROMPT_BYTES + lead)
+    cont_ptr_store(hdr + CONT_ROOT_CODE, cont_ptr_load(local))
+    cont_ptr_store(prompt + CONT_PROMPT_ROOT_CODE, cont_ptr_load(local))
+    cont_ptr_store(prompt + CONT_PROMPT_CODE, cont_ptr_load(local + width))
+    cont_ptr_store(prompt + CONT_PROMPT_REENTER, cont_ptr_load(local + 2 * width))
+    cont_ptr_store(prompt + CONT_PROMPT_DISPATCH, cont_ptr_load(local + 3 * width))
+    rt_store_u64(prompt, CONT_PROMPT_EFFECT, effect.a)
+    rt_store_u64(prompt, CONT_PROMPT_DIGEST, effect.b)
+    rt_store_u64(prompt, CONT_PROMPT_DIGEST + 8, effect.c)
+    rt_store_u64(prompt, CONT_PROMPT_DIGEST + 16, effect.d)
+    cell_store_at<u32>(prompt + CONT_PROMPT_OP, chain.op)
+    hdr
+}
+
+/// The VM intercepts these sealed runtime calls before their native bodies.
+@inline(never)
+pub fn cont_encode(hdr: u64, key: [u8], mut out: buf<u8>) -> u64 {
+    try { cont_freeze(hdr, key, mut out)?; 0u64 } catch { problem => problem.index() + 1 }
+}
+
+@inline(never)
+pub fn cont_decode(bytes: [u8], key: [u8], expected: ContExpected, mut token: u64) -> u64 {
+    try { token = cont_thaw(bytes, key, expected)?; 0u64 } catch { problem => problem.index() + 1 }
+}

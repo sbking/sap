@@ -14,6 +14,7 @@ pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Appen
 /// One runtime helper: its std.rt name and why the emitter asks for it.
 pub struct RtName { name: str, need: RtNeed }
 
+pub const PORTABLE_REGISTRY_SYMBOL: str = "blood_portable_registry"
 pub const RT_CONT_PORTABLE_LOOKUP: str = "std.rt.cont_portable_lookup"
 pub const RT_CLOCK: str = "std.rt.monotonic_ns";
 pub const RT_WALL: str = "std.rt.wall_ns";
@@ -255,6 +256,7 @@ pub fn rt_op_bits(op: compiler.BirOp) -> u64 {
         compiler.BirOp.CCall { sig } => {
             let b: u64 = 0
             for row in RT_MARKERS { if sig.symbol == row.symbol { b = b | rt_need_bit(row.need) } }
+            if sig.symbol == PORTABLE_REGISTRY_SYMBOL { b = b | rt_need_bit(.ContPortable) }
             if sig.ret is compiler.CRet.NullableCStr { b = b | rt_need_bit(RtNeed.CopyBytes) | rt_need_bit(RtNeed.Utf8) }
             b
         }
@@ -273,7 +275,6 @@ pub fn rt_op_bits(op: compiler.BirOp) -> u64 {
         compiler.BirOp.BufStrView => rt_need_bit(RtNeed.Utf8) | rt_need_bit(RtNeed.CopyBytes)
         compiler.BirOp.ArenaAllocSlice => rt_need_bit(RtNeed.Arena)
         compiler.BirOp.RtFreeGuarded => rt_need_bit(RtNeed.RtFree)
-        .PromptPush { closed: true, multi: true, .. } => rt_need_bit(RT_CONT) | rt_need_bit(.ContPortable)
         .ContResume { multi: true, by_move: false, .. } => rt_need_bit(RT_CONT) | rt_need_bit(RT_CONT_CLONE)
         .PromptPush | .PromptPop | .EffectPerform | .ContResume | .ContAbort => rt_need_bit(RT_CONT)
         _ => 0

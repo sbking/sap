@@ -99,13 +99,21 @@ test "portable checked sites agree with native and wasm split maps including con
             let sf = req.layout.sites[0]
             assert sf.state_id == 1 && sf.logical_site_id == .Some(site.schema.key.logical_site_id)
             assert sf.locations.len() == site.schema.values.len()
+            let .Some(native) = portable_plan(m, mut memo, f, req.layout, sf) else { assert false; return }
+            let .Some(vm) = portable_logical_plan(m, mut memo, f, site.schema) else { assert false; return }
+            assert native.fields.rows.len() == vm.fields.rows.len() && native.fields.rows.len() == sf.locations.len()
             for i in 0..sf.locations.len() {
+                assert native.fields.rows[i].ty == vm.fields.rows[i].ty && native.fields.rows[i].bit == vm.fields.rows[i].bit
+                assert !vm.fields.rows[i].shared
                 let location = sf.locations[i]
                 assert location.cell == site.schema.values[i].cell && location.occupancy == site.schema.values[i].occupancy
                 let .Some(at) = location.field else { assert false; return }
                 assert sf.logical_index(at) == .Some(i)
                 let field = req.layout.fields[at]
-                if location.occupancy is .Maybe(bit) { assert field.drop_flag_bit == .Some(bit) }
+                assert native.fields.rows[i].shared == field.shared
+                if location.occupancy is .Maybe(bit) {
+                    assert field.drop_flag_bit == .Some(bit) && native.fields.rows[i].bit == .Some(bit)
+                }
                 if location.cell is .Slot(0) { assert field.shared && field.size == ptr_bytes(width) }
                 if location.cell is .Reg { assert field.kind is .Slot }
             }
@@ -144,6 +152,10 @@ test "portable eligibility names the rejected input, cleanup owner and operation
     assert linear.rejected.len() == 1 && linear.rejected[0].reason == .LinearResource
     assert linear.rejected[0].subject == .Field(.Slot(1)) && linear.roots.is_empty()
     m.structs[0].linear = false
+    let boxed = m.clone()
+    boxed.structs[0].fields = fields([("slot", 3)])
+    boxed.structs[0].field_ranges = [.Some(STD_BOX_FIELD_RANGE)]
+    assert portable_registry(boxed).rejected[0].reason == .UnsupportedType
     let payload = BirCallArg.ByValue { reg: 3, convention: .Inout }
     m.functions[2].function.blocks[3].insts[0].op = .EffectPerform { dst: 4, effect: as_def(1, 2, 3, 4), op: 8, args: [payload] }
     let inout = portable_registry(m)

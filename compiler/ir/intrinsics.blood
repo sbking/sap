@@ -263,6 +263,11 @@ pub enum IntrinsicId {
     /// to `OffsetOf<T>(field_idx: u64)` so CFG operands match `Slot.Index` / `Want.Index`. Appended
     /// after `VolatileStoreAt` so existing `IntrinsicId` wire ordinals stay unchanged.
     OffsetOf,
+    StateAbiC,
+    StateAbiD,
+    /// The private boundary between a checked owned multi-shot value and the runtime codec.
+    ContToken,
+    ContAdopt,
 }
 
 pub struct Row {
@@ -496,7 +501,12 @@ priv const ROW_VOLATILE_LOAD_AT: Row = Row { id: .VolatileLoadAt, total: false, 
 priv const ROW_VOLATILE_STORE_AT: Row = Row { id: .VolatileStoreAt, total: false, deterministic: false, result: .Absent, args: [.AnyView, .AnyView], caps: blood.Cap.Unsafe.bit(), types: [.Index, .Uint], ret: .Unit }
 priv const ROW_OFFSET_OF: Row = Row { id: .OffsetOf, total: true, deterministic: true, result: .Index, args: [.Index], transient: true, target_abi: true, types: [.Index], ret: .Index }
 
-pub const ROWS: [Row; 172] = [
+priv const ROW_STATE_ABI_C: Row = Row { id: .StateAbiC, total: true, deterministic: true, result: .Absent, args: [], types: [], ret: .Index }
+priv const ROW_STATE_ABI_D: Row = Row { id: .StateAbiD, total: true, deterministic: true, result: .Absent, args: [], types: [], ret: .Index }
+priv const ROW_CONT_TOKEN: Row = Row { id: .ContToken, total: true, deterministic: true, result: .Absent, args: [.AnyView], types: [.Wrapper], ret: .Index, caps: blood.Cap.Unsafe.bit() }
+priv const ROW_CONT_ADOPT: Row = Row { id: .ContAdopt, total: true, deterministic: true, result: .Absent, args: [.Index], types: [.Index], ret: .Wrapper, caps: blood.Cap.Unsafe.bit() }
+
+pub const ROWS: [Row; 176] = [
     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
@@ -529,7 +539,7 @@ pub const ROWS: [Row; 172] = [
     ROW_CPU_HAS, ROW_INTERRUPT_TAKE,
     ROW_BUF_PUSH_WITHIN_CAP, ROW_SLICE_SPLIT_AT_MUT,
     ROW_VOLATILE_LOAD_AT, ROW_VOLATILE_STORE_AT,
-    ROW_OFFSET_OF,
+    ROW_OFFSET_OF, ROW_STATE_ABI_C, ROW_STATE_ABI_D, ROW_CONT_TOKEN, ROW_CONT_ADOPT,
 ]
 
 /// Packed copy metadata word per intrinsic row, derived at compile time from `ROWS` so
@@ -547,11 +557,11 @@ priv const META_TOTAL: u64 = 1 << 8
 priv const META_DETERMINISTIC: u64 = 1 << 9
 priv const META_TARGET_ABI: u64 = 1 << 10
 
-priv const ROW_META: [u64; 172] = {
-    let out: [u64; 172] = [0; 172]
+priv const ROW_META: [u64; 176] = {
+    let out: [u64; 176] = [0; 176]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
-    for k in 0..172 {
+    for k in 0..176 {
         let r = rows[k]
         let argc = r.args.len()
         let _ = out[if argc <= 10 { 0 } else { out.len }]
@@ -581,8 +591,8 @@ priv const ROW_META: [u64; 172] = {
 
 /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
 /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
-priv const ROW_IDS: [IntrinsicId; 172] = {
-    let out: [IntrinsicId; 172] = [.SizeOf; 172]
+priv const ROW_IDS: [IntrinsicId; 176] = {
+    let out: [IntrinsicId; 176] = [.SizeOf; 176]
     let rows = ROWS
     let _ = out[if rows.len == out.len { 0 } else { out.len }]
     for k in 0..out.len {
@@ -673,6 +683,8 @@ pub fn row_at(id: IntrinsicId) -> Row {
         IntrinsicId.SliceSplitAtMut => ROW_SLICE_SPLIT_AT_MUT,
         .VolatileLoadAt => ROW_VOLATILE_LOAD_AT, .VolatileStoreAt => ROW_VOLATILE_STORE_AT,
         .OffsetOf => ROW_OFFSET_OF,
+        .StateAbiC => ROW_STATE_ABI_C, .StateAbiD => ROW_STATE_ABI_D,
+        .ContToken => ROW_CONT_TOKEN, .ContAdopt => ROW_CONT_ADOPT,
     }
 }
 
@@ -757,6 +769,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             _ => Option.None
         },
         10 => match text {
+            "cont_token" => .Some(.ContToken), "cont_adopt" => .Some(.ContAdopt),
             "buf_filled" => Option.Some(IntrinsicId.BufFilled), "heap_bytes" => Option.Some(IntrinsicId.HeapBytes), "rt_load_u8" => Option.Some(IntrinsicId.RtLoadU8),
             "rt_memmove" => Option.Some(IntrinsicId.RtMemmove), "simd_splat" => Option.Some(IntrinsicId.SimdSplat), "simd_store" => Option.Some(IntrinsicId.SimdStore), "simd_usdot" => Option.Some(IntrinsicId.SimdUsdot),
             "slice_swap" => Option.Some(IntrinsicId.SliceSwap), "str_concat" => Option.Some(IntrinsicId.StrConcat),
@@ -765,6 +778,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
             _ => Option.None
         },
         11 => match text {
+            "state_abi_c" => .Some(.StateAbiC), "state_abi_d" => .Some(.StateAbiD),
             "atomic_addr" => Option.Some(IntrinsicId.AtomicAddr), "atomic_load" => Option.Some(IntrinsicId.AtomicLoad),
             "atomic_swap" => Option.Some(IntrinsicId.AtomicSwap), "buf_grow_u8" => Option.Some(IntrinsicId.BufGrowU8),
             "heap_allocs" => Option.Some(IntrinsicId.HeapAllocs), "load_u32_le" => Option.Some(IntrinsicId.LoadU32Le),

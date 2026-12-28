@@ -82,6 +82,8 @@ pub struct PortableRoot {
     pub effect: blood.Hash
     pub inputs: Vec<StateAbiHash>
     pub result: StateAbiHash
+    pub handler_result: StateAbiHash
+    pub handles: Vec<(u32, u64, u64)>
     pub sites: Vec<PortableSiteKey>
 }
 
@@ -127,6 +129,9 @@ pub fn portable_rejection(env: LayoutEnv, ty: u32) -> Option<PortableRejection> 
             .Struct { def } => {
                 let .Some(s) = env.structs.get_view(def) else { return .Some(.UnsupportedType) }
                 if s.interior_mut { return .Some(.InteriorMutable) }
+                // Box has a specialized one-word native representation. Its
+                // private slot is not the buffer advertised by the BIR field.
+                if is_std_box_struct(s.fields, s.field_ranges, env.types) { return .Some(.UnsupportedType) }
                 if s.linear {
                     if s.fields.len() == 1 && s.fields[0].private && s.fields[0].name == "handle" { return .Some(.Continuation) }
                     return .Some(.LinearResource)

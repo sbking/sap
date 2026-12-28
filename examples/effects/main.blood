@@ -249,5 +249,8 @@ pub fn main() -> u8 {
     if fork_game() != [0, 1, 12, 123, 13, 121] { return 54 }
     if scalar_result() != 42 { return 55 }
     if !saved_rows() { return 56 }
+    if freeze_search() != 0 { return 57 }
+    let key = std.bytes.of_str(AMBER_KEY)
+    if (freeze_game(key.view_of()) ?? (0, 0)) != (123, 131) { return 58 }
     0
 }

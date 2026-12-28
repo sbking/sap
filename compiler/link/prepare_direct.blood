@@ -637,7 +637,7 @@ priv fn db_walk_fn(
     db_rt_bits(mut b, env, rt_frame_bits(f), .Required)?
     // The presence of this helper in the program's runtime set also
     // participates in the shard digest. Scoped-only builds need no bindings.
-    if f.abort_sites.any({ site => site.multi }) {
+    if f.abort_sites.any({ site => site.multi }) || f.blocks.any({ b => b.insts.any({ i => i.op is .PromptPush { closed: true, multi: true } }) }) {
         db_rt(mut b, env, RT_CONT_PORTABLE_LOOKUP, .IfPresent)?
     }
     db_unit_ty(mut b, env, types, src_defs, f.return_type)?

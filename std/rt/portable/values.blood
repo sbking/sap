@@ -1,0 +1,282 @@
+/// Positional Pack operations for compiler-certified logical fields. Indices
+/// refer only to the immutable site plan, including recursive enum back edges.
+namespace std.rt
+
+@derive(bind.Pack, Copy)
+pub enum ContScalar { Bool, Unsigned, Signed, Float }
+
+@derive(bind.Pack, Copy)
+pub struct ContMember {
+    pub ty: u64
+    pub offset: u64
+    pub range: Option<(u64, u64)> = .None
+}
+
+@derive(bind.Pack)
+pub struct ContVariant {
+    pub tag: Option<u64>
+    pub offset: u64
+    pub cell: bool
+    pub size: u64
+    pub align: u64
+    pub members: ContTable<ContMember>
+}
+
+@derive(bind.Pack)
+pub enum ContKind {
+    Unit, Scalar(ContScalar), Text, Record(ContTable<ContMember>),
+    Sequence { elem: u64, count: Option<u64> },
+    Choice { offset: u64, width: u64, variants: ContTable<ContVariant> },
+}
+
+@derive(bind.Pack)
+pub struct ContType {
+    pub size: u64
+    pub align: u64
+    pub kind: ContKind
+}
+
+@derive(bind.Pack, Copy)
+pub struct ContField { pub ty: u64, pub bit: Option<u32>, pub shared: bool }
+
+@derive(bind.Pack)
+pub struct ContPlan {
+    pub size: u64
+    pub align: u64
+    pub fields: ContTable<ContField>
+    pub types: ContTable<ContType>
+}
+
+@overflow(wrap)
+pub fn cont_pack_scalar(mut out: buf<u8>, kind: ContScalar, width: u64, bits: u64) {
+    match kind {
+        .Bool | .Unsigned if width == 1 => bind.Pack.pack(bits.to_u8(), mut out)
+        .Signed => {
+            let shift = 64 - width * 8
+            bind.Pack.pack((bits << shift).to_i64() >> shift.to_i64(), mut out)
+        }
+        .Float => bind.put_le(mut out, bits, width)
+        _ => bind.Pack.pack(bits, mut out)
+    }
+}
+
+@overflow(wrap)
+pub fn cont_unpack_scalar(bytes: [u8], mut r: bind.Reader, kind: ContScalar, width: u64) -> u64 fails { Malformed } {
+    let mask = std.u64.MAX >> (64 - width * 8)
+    match kind {
+        .Bool => { let value: bool = bind.Pack.unpack(bytes, mut r)?; if value { 1 } else { 0 } }
+        .Unsigned => if width == 1 { bind.byte(bytes, mut r)?.to_u64() } else { bind.unsigned(bytes, mut r, mask)? }
+        .Signed => bind.signed(bytes, mut r, mask)?.to_u64() & mask
+        .Float => bind.get_le(bytes, mut r, width)?
+    }
+}
+
+priv fn cont_bits(addr: u64, width: u64) -> u64 {
+    let bits = 0u64
+    for i in 0..width { bits |= rt_load_u8(addr, i).to_u64() << (8 * i) }
+    bits
+}
+
+priv fn cont_store_bits(addr: u64, width: u64, bits: u64) {
+    for i in 0..width { rt_store_u8(addr, i, (bits >> (8 * i)).to_u8()) }
+}
+
+priv fn cont_variant(variants: Vec<ContVariant>, tag: u64) -> u64 fails { std.effect.ContCodecError } {
+    let other = variants.len()
+    for i in 0..variants.len() {
+        if variants[i].tag is .None { other = i }
+        else if variants[i].tag == .Some(tag) { return i }
+    }
+    if other == variants.len() { fail .MalformedPayload }
+    other
+}
+
+priv fn cont_write_value(
+    plan: ContPlan, ty: u64, addr: u64, mut out: buf<u8>, depth: u64, mut work: u64,
+) fails { std.effect.ContCodecError } {
+    if work == 0 || depth >= CONT_MAX_DEPTH || out.len() >= bind.MAX_PACK_BYTES { fail .BudgetExceeded }
+    work -= 1
+    let t = plan.types.rows[ty]
+    match t.kind {
+        .Unit => ()
+        .Scalar(kind) => cont_pack_scalar(mut out, kind, t.size, cont_bits(addr, t.size))
+        .Text => {
+            let (data, len, _) = str_place_parts(addr)
+            if len > work || len > bind.MAX_PACK_BYTES - out.len() { fail .BudgetExceeded }
+            work -= len
+            bind.Pack.pack(len, mut out)
+            if len != 0 {
+                let pin = DiagBytes { addr: data, bytes: len }
+                out.reserve(len)
+                out.copy_from_slice(out.len(), diag_slice(pin, data, len), 0, len)
+            }
+        }
+        .Sequence { elem, count } => {
+            let n = count ?? rt_load_u64(addr, 8)
+            if n > work { fail .BudgetExceeded }
+            let base = if count.is_none() { bind.Pack.pack(n, mut out); cont_ptr_load(addr) } else { addr }
+            let size = plan.types.rows[elem].size
+            for i in 0..n { cont_write_value(plan, elem, base + i * size, mut out, depth + 1, mut work)? }
+        }
+        .Record(members) => for field in members.rows {
+            cont_write_value(plan, field.ty, addr + field.offset, mut out, depth + 1, mut work)?
+        }
+        .Choice { offset, width, variants } => {
+            let i = cont_variant(variants.rows, cont_bits(addr + offset, width))?
+            bind.Pack.pack(i, mut out)
+            let v = variants.rows[i]
+            let base = if v.cell { cont_ptr_load(addr + v.offset) } else { addr + v.offset }
+            for field in v.members.rows { cont_write_value(plan, field.ty, base + field.offset, mut out, depth + 1, mut work)? }
+        }
+    }
+}
+
+/// Until a whole field is initialized its typed glue cannot run. Keep the
+/// exact raw allocations for that one field, including nested buffers.
+@derive(Copy)
+priv enum ContAllocation {
+    Buffer { data: u64, count: u64, size: u64 }
+    Cell(u64)
+    Prefix { addr: u64, bytes: u64 }
+}
+
+priv struct ContDecoder {
+    priv r: bind.Reader = bind.reader_with_budget(0, CONT_MAX_WORK, CONT_MAX_WORK)
+    priv space: u64 = bind.MAX_PACK_BYTES
+    priv pending: Vec<ContAllocation> = []
+}
+
+priv fn cont_release(block: ContAllocation) {
+    match block {
+        .Buffer { data, count, size } => buf_free_sized(data, count, size)
+        .Cell(data) => cell_free_native(data)
+        .Prefix { addr, bytes } => cont_block_free(addr, bytes)
+    }
+}
+
+priv fn cont_discard(mut dec: ContDecoder) {
+    while !dec.pending.is_empty() { cont_release(dec.pending.pop() ?? break) }
+}
+
+priv fn cont_buf_from_parts<T>(data: u64, len: u64, cap: u64) -> buf<T> = @intrinsic("rt_buf_from_parts")
+
+/// Empty, with exactly n slots. No element is treated as initialized until
+/// pushed. The allocation and its eventual typed free agree on capacity.
+priv fn cont_vec<T>(n: u64) -> Option<Vec<T>> {
+    if n == 0 { return .Some([]) }
+    let size = std.mem.size_of<T>()
+    if n > bind.MAX_PACK_BYTES || size > bind.MAX_PACK_BYTES / n { return .None }
+    let data = cont_try_buffer(n, size, std.num.max(item_align(size), std.mem.align_of<T>())) ?? return .None
+    .Some(Vec { items: cont_buf_from_parts<T>(data, 0, n) })
+}
+
+priv fn cont_try_buffer(n: u64, size: u64, align: u64) -> Option<u64> {
+    if rt_state_get(STATE_HEAP_ALLOCS) >= rt_state_get(STATE_HEAP_DEADLINE)
+        || rt_state_get(STATE_HEAP_BYTES) > std.u64.MAX - (n * size + BUF_GUARD_BYTES) { return .None }
+    let (items, total) = buf_alloc_spanned(n, size, 0)
+    let data = buf_try_finish(items, total, size, align, 0, rt_sanitize_flags())
+    if data == 0 { .None } else { .Some(data) }
+}
+
+/// A journal growth failure also owns the block that did not fit.
+priv fn cont_record(mut dec: ContDecoder, block: ContAllocation) fails { std.effect.ContCodecError } {
+    if dec.pending.try_push(block).is_ok() { return }
+    errdefer cont_release(block)
+    let more = cont_vec<ContAllocation>(std.num.max(4u64, dec.pending.len() * 2)) ?? fail .BudgetExceeded
+    for old in dec.pending { more.push(old) }
+    more.push(block)
+    dec.pending = move more
+}
+
+priv fn cont_charge_heap(mut dec: ContDecoder, bytes: u64) fails { std.effect.ContCodecError } {
+    if bytes > dec.space || rt_state_get(STATE_HEAP_ALLOCS) >= rt_state_get(STATE_HEAP_DEADLINE)
+        || rt_state_get(STATE_HEAP_BYTES) > std.u64.MAX - bytes { fail .BudgetExceeded }
+    dec.space -= bytes
+}
+
+priv fn cont_buffer(mut dec: ContDecoder, addr: u64, count: u64, size: u64, align: u64) -> u64 fails { std.effect.ContCodecError } {
+    if count == 0 { return 0 }
+    if size > bind.MAX_PACK_BYTES / count { fail .BudgetExceeded }
+    let bytes = count * size
+    cont_charge_heap(mut dec, bytes + BUF_GUARD_BYTES)?
+    let data = cont_try_buffer(count, size, align) ?? fail .BudgetExceeded
+    cont_record(mut dec, .Buffer { data, count, size })?
+    zero_bytes(data, bytes)
+    cont_ptr_store(addr, data)
+    rt_store_u64(addr, 8, count)
+    rt_store_u64(addr, 16, count)
+    data
+}
+
+priv fn cont_read_members(
+    plan: ContPlan, members: Vec<ContMember>, base: u64, bytes: [u8], mut dec: ContDecoder,
+) fails { Malformed, std.effect.ContCodecError } {
+    for field in members {
+        let addr = base + field.offset
+        cont_read_value(plan, field.ty, addr, bytes, mut dec)?
+        if field.range is .Some((lo, hi)) {
+            let value = cont_bits(addr, plan.types.rows[field.ty].size)
+            if (lo <= hi && (value < lo || value > hi)) || (lo > hi && value < lo && value > hi) {
+                fail Malformed { at: dec.r.at }
+            }
+        }
+    }
+}
+
+/// The same length and work checks apply before either runtime copies text.
+pub fn cont_read_text(bytes: [u8], mut r: bind.Reader) -> [u8] from { bytes } fails { Malformed, std.effect.ContCodecError } {
+    let n: u64 = bind.Pack.unpack(bytes, mut r)?
+    let start = r.at
+    if n > bytes.len - start { fail Malformed { at: start } }
+    if n > bind.remaining_budget(r) { fail std.effect.ContCodecError.BudgetExceeded }
+    bind.charge(mut r, n)?
+    r.at += n
+    bytes[start..r.at]
+}
+
+priv fn cont_read_value(
+    plan: ContPlan, ty: u64, addr: u64, bytes: [u8], mut dec: ContDecoder,
+) fails { Malformed, std.effect.ContCodecError } {
+    if dec.r.depth >= CONT_MAX_DEPTH || bind.remaining_budget(dec.r) == 0 { fail std.effect.ContCodecError.BudgetExceeded }
+    bind.enter(mut dec.r)?
+    defer bind.leave(mut dec.r)
+    let t = plan.types.rows[ty]
+    match t.kind {
+        .Unit => ()
+        .Scalar(kind) => cont_store_bits(addr, t.size, cont_unpack_scalar(bytes, mut dec.r, kind, t.size)?)
+        .Text => {
+            let data = cont_read_text(bytes, mut dec.r)?
+            std.bytes.validate_utf8(data)?
+            if data.len != 0 {
+                let dst = cont_buffer(mut dec, addr, data.len, 1, 1)?
+                rt_memcpy(dst, 0, rt_slice_ptr(data), 0, data.len)
+            }
+        }
+        .Sequence { elem, count } => {
+            let n: u64 = count ?? bind.Pack.unpack(bytes, mut dec.r)?
+            if n > bind.remaining_budget(dec.r) { fail std.effect.ContCodecError.BudgetExceeded }
+            let child = plan.types.rows[elem]
+            let base = if count.is_some() { addr } else { cont_buffer(mut dec, addr, n, child.size, child.align)? }
+            for i in 0..n { cont_read_value(plan, elem, base + i * child.size, bytes, mut dec)? }
+        }
+        .Record(members) => cont_read_members(plan, members.rows, addr, bytes, mut dec)?
+        .Choice { offset, width, variants } => {
+            let i: u64 = bind.Pack.unpack(bytes, mut dec.r)?
+            if i >= variants.rows.len() { fail Malformed { at: dec.r.at } }
+            let v = variants.rows[i]
+            let base = addr + v.offset
+            if v.cell {
+                cont_charge_heap(mut dec, v.size)?
+                let cell = cell_alloc_native(v.size, v.align)
+                if cell == 0 { fail std.effect.ContCodecError.BudgetExceeded }
+                cont_record(mut dec, .Cell(cell))?
+                zero_bytes(cell, v.size)
+                cont_ptr_store(base, cell)
+                base = cell
+            }
+            cont_read_members(plan, v.members.rows, base, bytes, mut dec)?
+            if v.tag is .Some(tag) { cont_store_bits(addr + offset, width, tag) }
+            else if cont_variant(variants.rows, cont_bits(addr + offset, width))? != i { fail Malformed { at: dec.r.at } }
+        }
+    }
+}

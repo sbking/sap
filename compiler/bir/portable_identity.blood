@@ -116,3 +116,63 @@ priv fn portable_program(
     for site in registry.sites { bind.Pack.pack(site.frame_schema_id, mut bytes) }
     .Some(blood.suspension_digest(.Program, bytes.view_of()))
 }
+
+priv fn cont_digest(h: blood.Hash) -> std.rt.ContId {
+    std.rt.ContId { a: h.a, b: h.b, c: h.c, d: h.d }
+}
+
+priv fn cont_symbol(h: SymbolHash) -> std.rt.ContId {
+    std.rt.ContId { a: h.a, b: h.b, c: h.c, d: h.d }
+}
+
+priv fn cont_type(h: StateAbiHash) -> std.rt.ContId {
+    std.rt.ContId { a: h.a, b: h.b, c: h.c, d: h.d }
+}
+
+/// One projection for both the VM and the linked read-only manifest. Site
+/// indices are local to this table. Only logical identities go on the wire.
+pub fn PortableRegistry.manifest(registry: PortableRegistry) -> Option<std.rt.ContManifest> {
+    let program = cont_digest(registry.fingerprint ?? return .None)
+    let sites: Vec<std.rt.ContSite> = []
+    let indices = Map.new<PortableSiteKey, u64>()
+    for site in registry.sites {
+        let key = site.schema.key
+        indices.insert(key, sites.len())
+        let (next, perform) = match site.schema.edge {
+            .Call(callee) => (cont_symbol(callee), Option<u32>.None)
+            .Perform { effect, op } => (cont_digest(effect), Option.Some(op))
+        }
+        let masks: Vec<std.rt.ContTable<u8>> = []
+        for mask in site.schema.legal_occupancy { masks.push(std.rt.ContTable { rows: mask.clone() }) }
+        sites.push(std.rt.ContSite { routine: cont_symbol(key.fn_id), ordinal: key.logical_site_id,
+            schema: cont_digest(site.frame_schema_id), next, perform, masks: std.rt.ContTable { rows: masks } })
+    }
+    let roots: Vec<std.rt.ContRoot> = []
+    for root in registry.roots {
+        let bytes = std.buf.new<u8>()
+        bind.Pack.pack(root, mut bytes)
+        let id = cont_digest(blood.suspension_digest(.Root, bytes.view_of()))
+        let effect = cont_digest(root.effect)
+        let reachable: Vec<u64> = []
+        let operations: Vec<std.rt.ContOperation> = []
+        for key in root.sites {
+            let i = indices.lookup(key) ?? return .None
+            reachable.push(i)
+            let .Some(op) = sites[i].perform else { continue }
+            let resume = cont_type(registry.sites[i].schema.resume)
+            for (ordinal, lo, hi) in root.handles {
+                if ordinal != op { continue }
+                let expected = std.rt.ContExpected { resume, result: cont_type(root.handler_result), lo, hi }
+                let encoded = std.buf.new<u8>()
+                bind.Pack.pack(effect, mut encoded)
+                bind.Pack.pack(op, mut encoded)
+                bind.Pack.pack(expected, mut encoded)
+                let schema = cont_digest(blood.suspension_digest(.Operation, encoded.view_of()))
+                operations.push(std.rt.ContOperation { op, expected, schema })
+            }
+        }
+        roots.push(std.rt.ContRoot { id, entry: cont_symbol(root.root), effect,
+            sites: std.rt.ContTable { rows: reachable }, operations: std.rt.ContTable { rows: operations } })
+    }
+    .Some(std.rt.ContManifest { program, roots: std.rt.ContTable { rows: roots }, sites: std.rt.ContTable { rows: sites } })
+}

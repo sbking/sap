@@ -669,7 +669,10 @@ priv fn write_op(
                 EventPart.Tag => compiler.BirEventPart.Tag
                 EventPart.Value => compiler.BirEventPart.Value
                 EventPart.Arg { op, index } => compiler.BirEventPart.Arg { op, index }
-                EventPart.Cont { op } => compiler.BirEventPart.Cont { op }
+                EventPart.Cont { op } => {
+                    let id = env.type_facts.ids.lookup(blood.Ordinal.index(g.temp_ty(dst))) ?? TypeIdWords { lo: 0, hi: 0 }
+                    compiler.BirEventPart.Cont { op, nominal_lo: id.lo, nominal_hi: id.hi }
+                }
             }
             out.push(write_inst(compiler.BirOp.HandlerEvent { dst: write_id(dst), event: write_id(event), part: p }, Option.None, origin))
         }

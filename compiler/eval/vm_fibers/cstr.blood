@@ -44,6 +44,7 @@ pub fn cstr_is_op(fib: Fibers, func: u32) -> bool {
         || (fib.cstr_ops.rt_free is .Some(r) && r == func)
         || (fib.cstr_ops.slice_eq_u8 is .Some(e) && e == func)
         || (fib.cstr_ops.str_with_capacity is .Some(w) && w == func)
+        || vm_is_cont_codec(fib, func)
         || (fib.cstr_ops.str_reserve is .Some(r) && r == func)
 }
 

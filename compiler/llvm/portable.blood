@@ -5,39 +5,128 @@ namespace compiler
 priv fn portable_frame_sym(unit: str, id: u32) -> str { "@__blood_portable_frame_${unit}_$id" }
 priv fn portable_prompt_sym(unit: str, reg: u32) -> str { "@__blood_portable_prompt_${unit}_$reg" }
 
-priv fn portable_frame_binding(mut fe: FnEmitter, unit: str, layout: FnFrameLayout, site: SiteFrameLayout, desc: str) {
-    let .Some(id) = site.logical_site_id else { return }
-    if unit.is_empty() { return }
-    let sym = portable_frame_sym(unit, id)
-    let n = site.locations.len()
-    // Each mapping gives logical cell kind and index, physical byte offset,
-    // local occupancy bit and prefix indirection. -1 means no storage or bit.
-    let field_ty = "{ i32, i32, i32, i32, i32 }"
-    let ty = "{ ptr, i32, i32, i32, [$n x $field_ty] }"
-    let row = "$sym = hidden constant $ty { ptr $desc, i32 ${site.state_id}, i32 ${site.drop_flags_offset}, i32 $n, [$n x $field_ty] ["
-    for i in 0..n {
-        if i != 0 { row.push(", ") }
-        let loc = site.locations[i]
-        let (kind, index) = match loc.cell { .Reg(r) => (0u32, r), .Slot(s) => (1u32, s) }
-        let offset = std.u32.MAX
-        let bit = std.u32.MAX
-        let shared = 0u32
-        if loc.field is .Some(at) {
-            let field = layout.fields[at]
-            offset = field.offset.to_u32()
-            bit = field.drop_flag_bit ?? std.u32.MAX
-            if field.shared { shared = 1 }
-        }
-        row.push("$field_ty { i32 $kind, i32 $index, i32 $offset, i32 $bit, i32 $shared }")
+@derive(Copy)
+priv enum PortableVisit { Serialize, Deserialize }
+
+/// Each call visits one schema ordinal. The serializer returns zero only
+/// for an absent field. The deserializer installs the descriptor on its
+/// initial visit and binds fresh segments as their fields are constructed.
+priv fn portable_visit(
+    mut fe: FnEmitter, sym: str, layout: FnFrameLayout, site: SiteFrameLayout, desc: str, visit: PortableVisit,
+) {
+    let writing = visit is .Deserialize
+    let out = "define hidden i64 $sym(i64 %raw, i64 %ordinal, i64 %extra) {\nentry:\n  %frame = inttoptr i64 %raw to ptr\n"
+    out.push("  switch i64 %ordinal, label %absent [\n")
+    if writing { out.push("    i64 -1, label %header\n") }
+    for i in 0..site.locations.len() { out.push("    i64 $i, label %field_$i\n") }
+    out.push("  ]\nabsent:\n  ret i64 0\n")
+    if writing {
+        out.push("header:\n  store i16 ${site.state_id}, ptr %frame, align 2\n")
+        let pad = cont_addr_ir(mut out, mut fe, "%frame", 2)
+        out.push("  %pad = trunc i64 %extra to i16\n  store i16 %pad, ptr $pad, align 2\n")
+        let slot = cont_addr_ir(mut out, mut fe, "%frame", layout.ptr_bytes)
+        push_ir_store(mut out, fe, "ptr", desc, slot, layout.ptr_bytes)
+        out.push("  ret i64 0\n")
     }
-    row.push("] }, align 8")
-    cont_push_decl_once(mut fe, global_row(sym, move row, false))
+    for i in 0..site.locations.len() {
+        push_ir_label(mut out, "field_$i")
+        let .Some(at) = site.locations[i].field else { out.push("  ret i64 %raw\n"); continue }
+        let field = layout.fields[at]
+        if field.drop_flag_bit is .Some(bit) {
+            let flag = cont_addr_ir(mut out, mut fe, "%frame", site.drop_flags_offset + bit.to_u64() / 8)
+            let mask = 1u64 << (bit.to_u64() % 8)
+            push_ir_load(mut out, fe, "%flags_$i", "i8", flag, 1)
+            if writing {
+                out.push("  %set_$i = or i8 %flags_$i, $mask\n  store i8 %set_$i, ptr $flag, align 1\n")
+            } else {
+                out.push("  %bit_$i = and i8 %flags_$i, $mask\n  %live_$i = icmp ne i8 %bit_$i, 0\n")
+                push_ir_cond_br(mut out, fe, "%live_$i", "read_$i", "absent")
+                push_ir_label(mut out, "read_$i")
+            }
+        }
+        let addr = cont_addr_ir(mut out, mut fe, "%frame", field.offset)
+        if field.shared {
+            if writing {
+                out.push("  %seg_$i = inttoptr i64 %extra to ptr\n")
+                push_ir_store(mut out, fe, "ptr", "%seg_$i", addr, field.align)
+            } else { push_ir_load(mut out, fe, "%seg_$i", "ptr", addr, field.align) }
+            addr = cont_prefix_data(mut out, mut fe, "%seg_$i")
+        }
+        out.push("  %word_$i = ptrtoint ptr $addr to i64\n  ret i64 %word_$i\n")
+    }
+    out.push("}\n")
+    cont_push_decl_once(mut fe, text_def_row(sym, move out, false))
+}
+
+/// No abort edge is reachable here. Only completed and occupied ordinals
+/// own values, even if the next field failed halfway through a nested buffer.
+priv fn portable_cleanup(
+    mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo,
+    sym: str, layout: FnFrameLayout, site: SiteFrameLayout,
+) fails { BodyGap } {
+    let out = "define hidden i64 $sym(i64 %raw, i64 %done, i64 %extra) {\nentry:\n  %frame = inttoptr i64 %raw to ptr\n"
+    for k in 0..site.locations.len() {
+        let i = site.locations.len() - 1 - k
+        let .Some(at) = site.locations[i].field else { continue }
+        let field = layout.fields[at]
+        if !(field.ownership is .Owned | .OwnedMaybe) || field.size == 0 { continue }
+        out.push("  %ready_$i = icmp ugt i64 %done, $i\n")
+        if field.drop_flag_bit is .Some(bit) {
+            let flag = cont_addr_ir(mut out, mut fe, "%frame", site.drop_flags_offset + bit.to_u64() / 8)
+            push_ir_load(mut out, fe, "%flags_$i", "i8", flag, 1)
+            out.push("  %bit_$i = and i8 %flags_$i, ${1u64 << (bit.to_u64() % 8)}\n  %live_$i = icmp ne i8 %bit_$i, 0\n")
+            out.push("  %own_$i = and i1 %ready_$i, %live_$i\n")
+            push_ir_cond_br(mut out, fe, "%own_$i", "drop_$i", "skip_$i")
+        } else { push_ir_cond_br(mut out, fe, "%ready_$i", "drop_$i", "skip_$i") }
+        push_ir_label(mut out, "drop_$i")
+        let addr = cont_addr_ir(mut out, mut fe, "%frame", field.offset)
+        if field.shared {
+            push_ir_load(mut out, fe, "%seg_$i", "ptr", addr, field.align)
+            out.push("  call void @${RT_HOOK_CONT_PREFIX_RELEASE}(ptr %seg_$i)\n")
+        } else { glue_drop(mut out, mut fe, c, m, mut memo, field.ty, addr)? }
+        push_ir_br(mut out, fe, "skip_$i")
+        push_ir_label(mut out, "skip_$i")
+    }
+    out.push("  ret i64 0\n}\n")
+    cont_push_decl_once(mut fe, text_def_row(sym, move out, false))
+}
+
+priv fn portable_frame_binding(
+    mut fe: FnEmitter, c: FnCtx, m: BirModule, mut memo: EmitMemo, layout: FnFrameLayout, site: SiteFrameLayout, desc: str,
+) fails { BodyGap } {
+    let .Some(id) = site.logical_site_id else { return }
+    if memo.syms.unit_name.is_empty() { return }
+    let sym = portable_frame_sym(memo.syms.unit_name, id)
+    let n = site.locations.len()
+    let bytes = std.buf.new<u8>()
+    // Uncertified sites may coexist with a portable root in the same program.
+    let .Some(plan) = portable_plan(m, mut memo.abi, c.f, layout, site) else { return }
+    bind.Pack.pack(plan, mut bytes)
+    let encoded = ""
+    portable_schema_bytes(mut encoded, "${sym}_plan", bytes.view_of())
+    cont_push_decl_once(mut fe, global_row("${sym}_plan", move encoded, true))
+    let drops: Vec<str> = []
+    for loc in site.locations {
+        let drop = "null"
+        if loc.field is .Some(at) && layout.fields[at].shared && layout.fields[at].kind is .Slot(slot) {
+            let .Some(prefix) = fe.cont_prefixes[slot.to_u64()] else { fail BodyGap { reason: "missing portable prefix destructor" } }
+            drop = prefix.drop.clone()
+        }
+        drops.push("ptr $drop")
+    }
+    let row = "${sym}_drops = private constant [$n x ptr] [${std.text.join(drops, ", ")}]"
+    cont_push_decl_once(mut fe, global_row("${sym}_drops", move row, true))
+    let binding = "$sym = hidden constant { ptr, ptr, i32, i32, ptr } { ptr $desc, ptr ${sym}_plan, i32 ${bytes.len()}, i32 ${site.state_id}, ptr ${sym}_drops }, align 8"
+    cont_push_decl_once(mut fe, global_row(sym, move binding, false))
+    portable_visit(mut fe, "${sym}_serialize", layout, site, desc, .Serialize)
+    portable_visit(mut fe, "${sym}_deserialize", layout, site, desc, .Deserialize)
+    portable_cleanup(mut fe, c, m, mut memo, "${sym}_cleanup", layout, site)?
 }
 
 priv fn portable_prompt_binding(
     mut fe: FnEmitter, m: BirModule, memo: EmitMemo, f: BirFunction, reg: u32, callee: u32,
 ) fails { BodyGap } {
-    if memo.syms.unit_name.is_empty() { return }
+    if memo.syms.unit_name.is_empty() || !m.runtime.any({ row => row.name == "std.rt.cont_portable_lookup" }) { return }
     for block in f.blocks {
         for inst in block.insts {
             let .PromptPush { dst, handler, closed: true, multi: true, .. } = inst.op else { continue }
@@ -76,10 +165,13 @@ priv fn portable_schema_bytes(mut out: str, sym: str, bytes: [u8]) {
 
 /// PortableSiteDesc starts with the full function id, logical ordinal, shot
 /// mode, schema id, edge identity, op ordinal and edge tag. The local binding
-/// follows, then reserved serialize, deserialize and partial cleanup pointers.
+/// follows, then serialize, deserialize and partial cleanup pointers.
 /// Root records are separate because several prompts can reach one leaf.
 pub fn push_portable_registry(mut out: str, registry: PortableRegistry, target: LlvmTarget) fails { BodyGap } {
-    let .Some(fingerprint) = registry.fingerprint else { return }
+    let .Some(fingerprint) = registry.fingerprint else {
+        out.push("define hidden i64 @blood_portable_registry() { ret i64 0 }\n")
+        return
+    }
     let n = registry.sites.len()
     let r = registry.roots.len()
     let sites: Vec<str> = []
@@ -99,8 +191,11 @@ pub fn push_portable_registry(mut out: str, registry: PortableRegistry, target: 
         bind.Pack.pack(site.schema, mut bytes)
         portable_schema_bytes(mut out, "@__blood_schema_$i", bytes.view_of())
         out.push("$local = external hidden constant i8\n")
+        for suffix in ["serialize", "deserialize", "cleanup"] {
+            out.push("declare hidden i64 ${local}_$suffix(i64, i64, i64)\n")
+        }
         let name = "@__blood_portable_site_$i"
-        out.push("$name = private constant $site_ty { ${portable_symbol_ir(key.fn_id)}, i32 ${key.logical_site_id}, i32 2, ${portable_hash_ir(site.frame_schema_id)}, $edge, i32 $op, i32 $tag, ptr $local, ptr null, ptr null, ptr null, ptr @__blood_schema_$i, i64 ${bytes.len()} }, align 8\n")
+        out.push("$name = private constant $site_ty { ${portable_symbol_ir(key.fn_id)}, i32 ${key.logical_site_id}, i32 2, ${portable_hash_ir(site.frame_schema_id)}, $edge, i32 $op, i32 $tag, ptr $local, ptr ${local}_serialize, ptr ${local}_deserialize, ptr ${local}_cleanup, ptr @__blood_schema_$i, i64 ${bytes.len()} }, align 8\n")
         sites.push("ptr $name")
     }
     for i in 0..r {
@@ -117,7 +212,11 @@ pub fn push_portable_registry(mut out: str, registry: PortableRegistry, target: 
     }
     out.push("@__blood_portable_sites = private constant [$n x ptr] [${std.text.join(sites, ", ")}]\n")
     out.push("@__blood_portable_roots = private constant [$r x ptr] [${std.text.join(roots, ", ")}]\n")
-    out.push("@__blood_portable_registry = constant { [4 x i64], i32, i32, ptr, ptr } { ${portable_hash_ir(fingerprint)}, i32 $n, i32 $r, ptr @__blood_portable_sites, ptr @__blood_portable_roots }, align 8\n")
+    let manifest = registry.manifest() ?? fail BodyGap { reason: "incomplete portable manifest" }
+    let data = std.buf.new<u8>()
+    bind.Pack.pack(manifest, mut data)
+    portable_schema_bytes(mut out, "@__blood_portable_manifest", data.view_of())
+    out.push("@__blood_portable_registry = constant { [4 x i64], i32, i32, ptr, ptr, ptr, i32 } { ${portable_hash_ir(fingerprint)}, i32 $n, i32 $r, ptr @__blood_portable_sites, ptr @__blood_portable_roots, ptr @__blood_portable_manifest, i32 ${data.len()} }, align 8\n")
     push_portable_accessors(mut out, target)
     push_sorted_used_list(mut out, "@llvm.used", ["@__blood_portable_registry", "@blood_portable_lookup", "@blood_portable_fingerprint"])
 }

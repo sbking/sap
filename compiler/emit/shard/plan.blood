@@ -906,7 +906,7 @@ priv fn emit_finish_direct_input_with(move prog: blood.query.ClosedBundle, const
 }
 
 priv fn emit_finish_direct_input_core(move prog: blood.query.ClosedBundle, const_by_hash: Map<blood.Hash, blood.link.UnitId>, move all_refs: Vec<Vec<Option<blood.link.DefRef>>>, flags: EmitFlags, move leaf_cands: Vec<LeafCandSummary>, move rel_hints: ReleaseShardHints, target: compiler.LlvmTarget, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, nominal_labels: Map<blood.link.LayoutId, str>, drain_cache: bool, keep_rows: bool, move cached_entry: Option<CachedEntryUnit>, move cached_stamps: Option<CachedPlanStamps>, want_save: bool, omit_blames: bool, mut cache: Map<blood.link.UnitId, ResolvedCallee>) -> (ShardPlan, DirectEmitInput, blood.Hash, Vec<CachedFnRow>, Option<CachedEntryUnit>, Option<CachedPlanStamps>) fails { EmitFault } {
-    if flags.closed_multi {
+    if flags.portable_codec {
         prepare_portable_registry(mut prog)?
     } else {
         prog.portable = .None

@@ -472,6 +472,10 @@ pub struct TypeArgFacts { ids: Map<u64, TypeIdWords> = Map.new(), langs: Map<u64
 pub fn type_arg_facts(g: Cfg, env: blood.Sigs) -> TypeArgFacts {
     let out = TypeArgFacts {}
     for op in g.ops.rows {
+        if op is .HandlerEvent { dst, part: .Cont } {
+            let ty = g.temp_ty(dst)
+            if type_id_of(env, g.types, ty) is .Some(id) { out.ids.insert(blood.Ordinal.index(ty), id) }
+        }
         let Op.Intrinsic { row, type_args, .. } = op else { continue }
         if type_args.len() != 1 { continue }
         let k = blood.Ordinal.index(type_args[0])

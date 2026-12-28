@@ -164,7 +164,7 @@ priv fn eff_event_read(mut eff: VmEffects, token: u64, part: compiler.BirEventPa
                 let v = std.mem.replace<Val>(mut args[i], .Unit)
                 (i, v, EffEvent.Perform { op, args, cont })
             }
-            .Cont { op: want } => {
+            .Cont { op: want, .. } => {
                 if want != op { fail eff_gap("the continuation of another operation") }
                 (args.len(), Val.Bits { bits: cont }, EffEvent.Perform { op, args, cont })
             }

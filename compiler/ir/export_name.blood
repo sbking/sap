@@ -74,7 +74,7 @@ pub fn internal_runtime_symbol(name: str) -> bool {
 /// runtime hooks checked separately via `is_internal_export_hook`). Kept separate from
 /// `export_name_ok` so codec and runtime-bridge identifier checks keep their grammar.
 pub fn is_reserved_runtime_export(name: str) -> bool {
-    name == "blood_portable_lookup" || name == "blood_portable_fingerprint"
+    name == "blood_portable_registry" || name == "blood_portable_lookup" || name == "blood_portable_fingerprint"
         || (!is_internal_export_hook(name) && compiler.is_c_runtime_sym(name))
 }
 

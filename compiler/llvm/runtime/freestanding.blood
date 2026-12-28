@@ -1188,6 +1188,7 @@ priv fn push_freestanding_cont_reserve(mut out: str, link: str) {
 /// Only an entry with a registry emits these exports. LLVM zero-extends a
 /// wasm32 pointer to the runtime word and truncates it on the return path.
 priv fn push_portable_accessors(mut out: str, target: LlvmTarget) {
+    out.push("define hidden i64 @blood_portable_registry() { ret i64 ptrtoint (ptr @__blood_portable_registry to i64) }\n")
     let fingerprint = freestanding_export_attr(target, "blood_portable_fingerprint")
     let lookup = freestanding_export_attr(target, "blood_portable_lookup")
     out.push("declare i64 @${RT_HOOK_CONT_PORTABLE_FINGERPRINT}(i64)\n")
