@@ -112,7 +112,7 @@ Needs **Clang 16+** (`$BLOOD_CC`); **macOS 15+** arm64, **Linux x86-64-v3**, or 
 
 - **Zero-RC 24B buffers:** `buf<T>` (`{ ptr, len, cap }`) and `str` (<=23B inline); `Vec`/`Box<T>` wrap one buffer; recursive enum cells are uniquely owned (stackless `.clone()`). No hidden refcounts/CoW.
 - **Sharing:** `Shared<T>`, `Channel<T>`/`Sink<T>`, `std.sys.Waker` use atomic RC. `Shared<T>` is `linear` (`release*`, `try_unwrap_mutex`); call `x.share()` inside `fork { ... }`. Linear `Vec`: `Vec.new_linear<T>()`, `push_linear`/`pop_linear`, `drain_with`.
-- `std.effect.to_bytes(k, key)` borrows a portable `OwnedMultiCont<T, R>`. `std.effect.from_bytes<T, R>(bytes, key)` restores a replayable copy. Both can fail with `ContCodecError`.
+- `std.effect.to_bytes` borrows a portable `OwnedMultiCont`. `std.effect.from_bytes` restores a replayable copy. Both can fail with `ContCodecError`. See `verify.fork` in `examples/verify-fork/`.
 - **Modes:** bare borrows; `mut` exclusive; `move` takes ownership. Views do not keep buffers alive.
 
 ## Naming

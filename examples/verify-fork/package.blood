@@ -1,0 +1,6 @@
+Package {
+    name: "verify-fork"
+    entry: "verify_fork.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "verify", caps: [] }]
+}

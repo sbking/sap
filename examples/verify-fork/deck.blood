@@ -1,0 +1,100 @@
+namespace verify_fork
+
+priv struct Card {
+    priv name: str
+    priv cost: u64 = 1
+    priv damage: u64 = 0
+    priv hits: u64 = 1
+    priv block: u64 = 0
+    priv strength: u64 = 0
+    priv expose: bool = false
+}
+
+priv fn cards() -> Vec<Card> {
+    [
+        Card { name: "Rally", strength: 4, hits: 0 },
+        Card { name: "Mark", damage: 4, expose: true },
+        Card { name: "Parry", damage: 4, block: 8 },
+        Card { name: "Twins", damage: 3, hits: 2 },
+        Card { name: "Hammer", cost: 2, damage: 14 },
+    ]
+}
+
+// The enemy retaliates for eight after our third play. Survive it or
+// finish the fight first. Each shot borrows the same read-only card table.
+priv fn combat(move hand: Vec<Card>, move hp: u64, move energy: u64, move goal: Option<u64>) needs { verify.Fork } {
+    let remaining = hp
+    let block = 0u64
+    let strength = 0u64
+    let vulnerable = false
+    let plays = 0u64
+    while energy > 0 && remaining > 0 {
+        // Each field fits in one byte in both encounters. The hand is reusable.
+        let state = remaining | (energy << 8) | (plays << 16) | (block << 24) |
+            (strength << 32) | (if vulnerable { 1u64 << 40 } else { 0 })
+        verify.fork_dedup("play", state)
+        let pick = verify.Fork.choose("card", hand.len())
+        verify.fork_assume(hand[pick].cost <= energy)
+        energy -= hand[pick].cost
+        plays += 1
+        let hit = hand[pick].damage + strength
+        if vulnerable { hit += hit / 2 }
+        let dealt = hit * hand[pick].hits
+        remaining = if dealt >= remaining { 0 } else { remaining - dealt }
+        block += hand[pick].block
+        strength += hand[pick].strength
+        if hand[pick].expose { vulnerable = true }
+        verify.fork_assume(plays != 3 || block >= 8 || remaining == 0)
+        let damage = hp - remaining
+        verify.fork_maximize("damage_progress", damage.to_i64())
+        if goal is .Some(target) && damage >= target {
+            verify.fork_fail("combat", "target", "damage target reached")
+        }
+    }
+}
+
+priv fn puzzle() -> Program {
+    let hp = 47u64
+    .Deck { hand: cards(), hp, energy: 5, goal: .Some(hp) }
+}
+
+priv fn boss(goal: Option<u64>) -> Program {
+    .Deck { hand: cards(), hp: 110, energy: 10, goal }
+}
+
+priv fn challenge(goal: Option<u64>) -> verify.ForkResult {
+    verify.try_fork(boss(goal), strategy: .Beam { width: 6 })
+}
+
+priv fn line(run: verify.ForkResult) -> str fails { Error } {
+    let .Violated { id, witness: .Trace { steps, .. }, .. } = run.verdict else { fail .NoLine }
+    if id.op != "combat" || id.kind != .Custom("target") { fail .NoLine }
+    let hand = cards()
+    let names: Vec<str> = []
+    for d in steps { names.push(hand[d.choice].name.clone()) }
+    std.text.join(names, " -> ")
+}
+
+priv fn after_rally() -> verify.ForkCapsule fails { verify.ForkReplayError } {
+    let opening = verify.ForkDecision { label: "card", choice: 0, count: cards().len() }
+    verify.fork_freeze_at(puzzle(), [opening], 1, KEY)?
+}
+
+priv fn deck_demo() -> str fails { Error, verify.ForkReplayError, std.effect.ContCodecError } {
+    let shortest = verify.try_fork(puzzle(), strategy: .Bfs)
+    let saved = after_rally()?
+    let mark = verify.fork_probe_from(saved, KEY, 1, .{})?
+    let parry = verify.fork_probe_from(saved, KEY, 2, .{})?
+    let win = line(shortest)?
+    if line(mark)? != win { fail .NoLine }
+    let text = "Deck   Shortest lethal   $win\n"
+    text.push("       After Rally, try Parry instead   ${line(parry)?}\n")
+
+    // A watermark gives the score. Search for its witness with the same beam.
+    let beam = challenge(.None)
+    if !(beam.verdict is .Bounded) { fail .NoLine }
+    let .Some(score) = beam.reach.watermark("damage_progress") else { fail .NoLine }
+    let best = challenge(.Some(score.best.to_u64()))
+    text.push("       Beam   Bounded   ${beam.stats.pruned} pruned   ${score.best} damage   ${line(best)?}\n")
+    text
+}

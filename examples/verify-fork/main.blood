@@ -1,0 +1,94 @@
+namespace verify_fork
+
+// Public fixture. Only open files you trust.
+priv const KEY: str = "verify-fork demonstration key"
+
+priv enum Program {
+    Dungeon
+    Lease { enforce_fencing: bool, dedup: bool }
+    Deck { hand: Vec<Card>, hp: u64, energy: u64, goal: Option<u64> }
+}
+
+impl verify.ForkProgram for Program {
+    fn expect(p: Program, mut rt: verify.ReachTracker) {
+        match p {
+            .Dungeon => {
+                rt.expect(.Always, "exit_reachable_with_key")
+                rt.expect(.Sometimes, "has_shortcut_loop")
+            }
+            .Deck => ()
+            .Lease { enforce_fencing, .. } => {
+                rt.expect(.Always, "no_stale_write")
+                if enforce_fencing {
+                    rt.expect(.Sometimes, "stale_write_rejected")
+                    rt.expect(.Sometimes, "clean_handoff")
+                }
+            }
+        }
+    }
+
+    fn start(move p: Program) -> verify.ForkStep {
+        handle closed {
+            match move p {
+                .Dungeon => dungeon()
+                .Deck { hand, hp, energy, goal } => combat(move hand, move hp, move energy, move goal)
+                .Lease { enforce_fencing, dedup } => lease(move enforce_fencing, move dedup)
+            }
+        } with verify.Fork {
+            return(_v) => verify.ForkStep.done()
+            choose(label, count, k) => verify.ForkStep.choose(move label, count, move k)
+            reach(kind, name, ok, detail, k) => verify.ForkStep.reach(kind, move name, ok, move detail, move k)
+            guide(name, value, dir, k) => verify.ForkStep.guide(move name, value, dir, move k)
+            dedup(tag, hash, k) => verify.ForkStep.dedup(move tag, hash, move k)
+            fail(op, kind, detail, k) => verify.ForkStep.fail(move op, move kind, move detail, move k)
+        }
+    }
+}
+
+@derive(Copy, Show)
+priv enum Error { MissingRace, BadSibling, Unproved, NoLine, NoLayout }
+
+pub fn main() -> u8 fails {
+    Error, bind.TooLarge, std.Malformed, std.sys.IoError, std.effect.ContCodecError, verify.ForkReplayError,
+} {
+    if std.os.target_os() == 3 { provide { std.sys.SystemStdio } { return wasi() } }
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio } {
+        let args = std.os.args_bytes()
+        if args.is_empty() {
+            std.sys.Stdio.write_out(lease_demo()?)?
+            std.sys.Stdio.write_out(deck_demo()?)?
+            std.sys.Stdio.write_out(dungeon_demo()?)?
+            return 0
+        }
+        if args.len() == 2 {
+            let mode = args[0].to_str()?
+            let path = std.path.OsPath.from_bytes(args[1].view_of())
+            if mode == "freeze" {
+                let bytes = freeze()?
+                std.sys.Fs.write_os(path, bytes)?
+                std.sys.Stdio.write_out("Saved ${bytes.len()} bytes to ${path.display_safe()}\n")?
+                return 0
+            }
+            if mode == "thaw" {
+                let bytes = std.sys.Fs.read_os(path)?
+                std.sys.Stdio.write_out(thaw(bytes.view_of())?)?
+                return 0
+            }
+        }
+        std.sys.Stdio.eprintln("Usage: verify-fork [freeze PATH | thaw PATH]")
+        2
+    }
+}
+
+// Blood's WASI target exposes stdio. The host opens the file.
+priv fn wasi() -> u8 needs { std.sys.Stdio } {
+    let input = std.sys.Stdio.read_all_bytes(65536) ?? return 1
+    if input.is_empty() {
+        let bytes = freeze() ?? return 1
+        std.sys.Stdio.write_out(bytes.view_of()) ?? return 1
+    } else {
+        let text = thaw(input.view_of()) ?? return 1
+        std.sys.Stdio.write_out(text) ?? return 1
+    }
+    0
+}

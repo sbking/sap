@@ -30,6 +30,7 @@ its own build steps.
 | [`c-host/`](c-host/README.md) | Calling a Blood library from a C program: buffers, callbacks, threads and traps |
 | [`easyracer/`](easyracer/README.md) | All 15 [EasyRacer](https://github.com/jamesward/easyracer) structured-concurrency scenarios on `std.tasks.PoolTasks` and `pkg/http` |
 | [`llm-gateway/`](llm-gateway/README.md) | Streaming LLM reverse proxy on `pkg/http` with a 1,024-stream loopback self-test |
+| [`verify-fork/`](verify-fork/README.md) | Find a stale lease write, resume it on WASI, solve a card battle and generate solvable dungeons with `verify.fork` |
 
 CI does not build this folder. Use the steps in each README to try it.
 

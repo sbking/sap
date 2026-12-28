@@ -1,0 +1,118 @@
+namespace verify_fork
+
+test "BFS finds the first stale write and no shorter schedule can fail" {
+    let buggy = Program.Lease { enforce_fencing: false, dedup: true }
+    let short = verify.try_fork(buggy, max_depth: .Some(5))
+    assert short.verdict is .Bounded { reason: .MaxDepth, .. }
+
+    let run = race()
+    caught(run).assert_caught()
+    assert run.verdict is .Violated { witness: .Trace { steps, .. }, .. } &&
+        schedule(steps.view_of()) == "A acquire -> A GC pause -> A TTL expires -> B acquire -> B write -> A write"
+    assert run.capsule is .Some(saved) && saved.at_step == 5 && saved.prefix.len() == 5
+}
+
+test "both handoff and rejection survive folding the fenced schedules" {
+    let plain = verify.fork(Program.Lease { enforce_fencing: true, dedup: false }, .{})
+    let fixed = verify.fork(Program.Lease { enforce_fencing: true, dedup: true }, .{})
+    assert plain.stats.completed == 178
+    assert plain.stats.deduped == 0
+    assert fixed.verdict is .Proved
+    assert fixed.stats.deduped == 52
+    assert fixed.stats.branches * 2 < plain.stats.branches
+    assert fixed.reach.site("no_stale_write") is .Some(site) && site.hits > 0 && site.false_hits() == 0
+    for name in ["clean_handoff", "stale_write_rejected"] {
+        assert fixed.reach.site(name) is .Some(site) && site.true_hits > 0
+    }
+    assert caught(fixed) is .Survived
+    let mutant = verify.try_fork(Program.Lease { enforce_fencing: false, dedup: true }, .{})
+    caught(mutant).assert_caught()
+}
+
+test "the packed lease resumes at the write or cancels from the same prefix" {
+    let bytes = freeze()?
+    let saved = unpack(bytes.view_of())?
+    assert saved.failing_decision is .Some(d) && d.choice == 0 && d.count == 3
+    let bad = verify.fork_probe_from(saved, KEY, 0, .{})?
+    caught(bad).assert_caught()
+    assert bad.stats.branches == 1
+    assert bad.stats.decisions == 1
+    assert bad.verdict is .Violated { witness: .Trace { steps, .. }, .. } &&
+        steps.slice(0, 5) == saved.prefix && saved.failing_decision == .Some(steps[5].clone())
+
+    let safe = verify.fork_probe_from(saved, KEY, 1, .{})?
+    safe.verdict.assert_proved()
+    assert safe.stats.completed == 1
+    assert safe.stats.decisions == 2
+    assert safe.reach.site("no_stale_write") is .Some(s) && s.hits == 1
+    assert pack(saved) == bytes
+    assert thaw(bytes.view_of())?.contains("A cancel proved safe")
+}
+
+test "a changed frame or prefix cannot authorize a probe" {
+    let saved = unpack(freeze()?.view_of())?
+    let changed = saved.clone()
+    changed.bytes[0] ^= 1
+    let frame = try verify.fork_probe_from(changed, KEY, 0, .{})
+    assert frame is .Err(.Unauthenticated)
+    saved.prefix[0].choice = 1
+    let history = try verify.fork_probe_from(saved, KEY, 0, .{})
+    assert history is .Err(.Unauthenticated)
+}
+
+test "the shortest lethal line survives the third play and spends exactly five energy" {
+    let short = verify.try_fork(puzzle(), max_depth: .Some(3))
+    assert short.verdict is .Bounded { reason: .MaxDepth, .. }
+    let run = verify.try_fork(puzzle(), strategy: .Bfs)
+    assert run.stats.deduped > 0
+    assert line(run)? == "Rally -> Mark -> Parry -> Hammer"
+    assert run.verdict is .Violated { witness: .Trace { steps, .. }, .. } && steps.len() == 4
+}
+
+test "a width cut withholds proof even when the beam finds a strong line" {
+    let beam = challenge(.None)
+    assert beam.verdict is .Bounded { reason: .MaxStates, .. }
+    assert beam.stats.pruned > 0
+    assert beam.reach.watermark("damage_progress") is .Some(w) && w.best == 94
+    let best = challenge(.Some(94))
+    assert line(best)? == "Mark -> Hammer -> Parry -> Hammer -> Hammer -> Hammer"
+    let .Violated { witness: .Trace { steps, .. }, .. } = best.verdict else { fail Error.NoLine }
+    let replay = verify.fork_replay(boss(.None), steps.view_of(), .{})
+    assert replay.verdict is .Sampled { accepted: 1, .. }
+    assert replay.reach.watermark("damage_progress") is .Some(w) && w.last == 94
+}
+
+test "two continuations of Rally win at different depths" {
+    let saved = after_rally()?
+    assert saved.at_step == 1
+    assert saved.failing_decision.is_none()
+    let mark = verify.fork_probe_from(saved, KEY, 1, .{})?
+    let parry = verify.fork_probe_from(saved, KEY, 2, .{})?
+    assert line(mark)? == "Rally -> Mark -> Parry -> Hammer"
+    assert line(parry)? == "Rally -> Parry -> Rally -> Mark -> Twins"
+    assert mark.stats.max_depth == 4
+    assert parry.stats.max_depth == 5
+}
+
+test "all eight corridor plans admit four key rooms and half contain a loop" {
+    let run = verify.fork(Program.Dungeon, .{})
+    assert run.verdict is .Proved
+    assert run.stats.completed == 32
+    assert run.stats.rejected == 16
+    assert run.stats.deduped == 8
+    assert run.reach.site("exit_reachable_with_key") is .Some(s) && s.true_hits == 32
+    assert run.reach.site("has_shortcut_loop") is .Some(s) && s.true_hits == 16
+    assert !solvable(0b1110000, 3)
+    assert !solvable(0b1110011, 6)
+}
+
+test "the same seed reproduces the layout itself" {
+    let a = generate(2)
+    let b = generate(2)
+    assert a.verdict is .Sampled { accepted, rejected, .. } && accepted + rejected == 24
+    assert a.stats == b.stats
+    assert a.reach.watermark("layout") is .Some(x) && b.reach.watermark("layout") is .Some(y) &&
+        x.best == y.best && x.last == y.last && x.last == 635
+    assert generate(1).reach.watermark("layout") is .Some(z) && z.last != 635
+    assert draw(635).contains("S-.-K")
+}

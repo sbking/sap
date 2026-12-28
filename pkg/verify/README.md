@@ -66,7 +66,7 @@ are empty.
 
 | File | Public API | Notes |
 | --- | --- | --- |
-| `fork.blood`, `fork/` | `fork`, `try_fork`, `try_fork_once`, `fork_start`, `fork_replay`, `fork_freeze_at`, `fork_thaw`, `fork_probe_from` | Explore a closed `ForkProgram` with breadth-first, depth-first, beam or seeded sampled search. See [Imperative exploration](#imperative-exploration). |
+| [`fork.blood`](fork.blood), [`fork/`](fork/) | `fork`, `try_fork`, `try_fork_once`, `fork_start`, `fork_replay`, `fork_freeze_at`, `fork_thaw`, `fork_probe_from` | [Explore an imperative program](#imperative-exploration), freeze a failing choice and try a different answer. |
 | `space.blood` | `Spec.explore`, `Spec.try_explore`, `ExploreOptions`, `Space<S, A, C>`, `Explored<S, A, C>`, `StateId`, `Arrival<A>` | Breadth-first exploration over `Arena<StateId, S>` + `Map`. `Space` exposes `states_len`, `get_cloned`, `generated_edges`, `is_exhausted`, and `trace`. Folded mode (`spec.fold()`) certifies concrete safety, deadlocks, `canonical` idempotence, and 1-step canonical-successor multiset equivalence up to `max_states` / `max_depth` (returning `Bounded { reason: StopReason.MaxStates | MaxDepth, .. }` if hit) and the internal `SYM_CONCRETE_LIMIT = 32,768` concrete-state cap (returning `Unknown(.BudgetExceeded)` if hit). |
 | `liveness.blood` | `Spec.liveness`, `Spec.try_liveness`, `Spec.liveness_of`, `Spec.try_liveness_of`, `LivenessOptions`, `Temporal<S, A, P, K>`, `Property<P>`, `Fairness<K>` | Decides temporal properties under fairness; see [Liveness semantics](#liveness-semantics) below. |
 | `conform.blood` | `Spec.conform`, `Spec.try_conform`, `Spec.refine`, `Spec.try_refine`, `Spec.refine_out`, `Spec.try_refine_out`, `ConformOptions`, `RefineOptions`, `Sut<S, A>`, `Refused`, `Snapshot<Snap>` | Exact-only conformance replay and refinement; see [Conformance and refinement](#conformance-and-refinement) below. |
@@ -82,28 +82,69 @@ are empty.
 
 ### Imperative exploration
 
-Write an ordinary function with `needs { verify.Fork }`. Install its `handle closed` once
-in `ForkProgram.start` as in [the executable example](fork_tests.blood). Use `expect` to
-declare sites that must be hit even if no path reaches the assertion. The helper functions
-take string literals or owned strings. Bind choices before passing them to another effect.
-For a numeric index kept across a later suspension, call `verify.Fork.choose` directly.
+What if a payment succeeds but its acknowledgement gets lost? This test finds the
+retry that charges twice. Put it in a test file in a package that depends on `verify`.
 
 ```blood
-let run = verify.try_fork(program, freeze_key: .Some(key.clone()))
-if run.capsule is .Some(saved) {
-    let sibling = verify.fork_probe_from(saved, key.view_of(), other_choice, .{})?
-    sibling.verdict.assert_proved()
+namespace checkout
+
+@derive(Copy)
+priv struct Payment {}
+
+priv fn charge() needs { verify.Fork } {
+    let charged = 10u64
+    if verify.fork_flip("ack lost") { charged += 10 }
+    verify.fork_always("charge_once", charged == 10, "duplicate payment")
+}
+
+impl verify.ForkProgram for Payment {
+    fn expect(_p: Payment, mut rt: verify.ReachTracker) {
+        rt.expect(.Always, "charge_once")
+    }
+
+    fn start(move _p: Payment) -> verify.ForkStep {
+        handle closed { charge() } with verify.Fork {
+            return(_v) => verify.ForkStep.done()
+            choose(label, count, k) => verify.ForkStep.choose(move label, count, move k)
+            reach(kind, name, ok, detail, k) => verify.ForkStep.reach(kind, move name, ok, move detail, move k)
+            guide(name, value, dir, k) => verify.ForkStep.guide(move name, value, dir, move k)
+            dedup(tag, hash, k) => verify.ForkStep.dedup(move tag, hash, move k)
+            fail(op, kind, detail, k) => verify.ForkStep.fail(move op, move kind, move detail, move k)
+        }
+    }
+}
+
+test "retrying a successful charge bills twice" {
+    let run = verify.try_fork(Payment {}, .{})
+    assert run.verdict is .Violated { witness: .Trace { steps, .. }, .. } &&
+        verify.format_fork_trace(steps.view_of()) == "ack lost=1/2"
 }
 ```
 
-Breadth-first search returns a shortest failing decision trace. Beam search ranks live
-branches by their last guide and reports `Bounded` if it drops any and finds no failure.
-Only use `fork_dedup` when the tag and state hash determine every relevant future.
+The closed handler hands each suspended computation to the driver. Keep it once in
+`start` and put the logic in ordinary functions like `charge`. Predeclare required sites
+in `expect` so skipping an assertion on every path fails the test. Use owned labels and
+call `verify.Fork.choose` directly for an index kept across another suspension.
 
-For offline replay, transfer the complete `ForkCapsule` with `bind.Pack`. Keep the key
-separate. Authentication covers the snapshot, decisions and prefix observations. Contents
-remain readable and replayable. A probe resumes one choice and checks only its subtree.
-A successful `fork_replay` checks one trace and returns `Sampled`.
+- **Check a fix.** Use `verify.fork(Payment {}, .{})` in a test to require a proof.
+  Use `try_fork` to inspect a failure or an incomplete search.
+- **Choose a search.** BFS finds a shortest failing decision trace. DFS tries lower
+  indices first. A beam ranks branches by their last guide and returns `Bounded` if
+  it prunes any and finds no violation. Seeded trials and a successful `fork_replay`
+  give `Sampled` evidence.
+- **Merge states.** Only call `fork_dedup` when equal tags and keys imply identical
+  possible futures, including reachability observations.
+
+**Resume a choice.** On a violation with a decision trace, `try_fork` with
+`freeze_key: .Some(key.clone())` replays to the last choice to create a `ForkCapsule`.
+If freezing fails, the violation still carries the trace and the reason. Transfer the
+whole capsule with `bind.Pack`. Each `fork_probe_from` resumes one sibling without
+running the prefix again. Its verdict covers only that subtree.
+
+Keep the key secret and separate. Authentication covers the snapshot, decisions
+and prior observations. The contents remain readable and copies are replayable.
+See the [lease race, combat solver and dungeon generator](../../examples/verify-fork/README.md)
+for a native-to-WASI round trip and complete tests.
 
 ### Liveness semantics
 

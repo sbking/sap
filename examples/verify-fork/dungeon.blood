@@ -1,0 +1,88 @@
+namespace verify_fork
+
+// Room numbers run left to right. Four horizontal passages are optional.
+//   0 - 1 - 2
+//   |   |   |
+//   3 - 4 - 5
+//           D
+//           6
+priv const EXIT: u64 = 1 << 6
+priv const DOOR: u64 = 1 << 7
+priv const ALL_ROOMS: u64 = (1 << 7) - 1
+priv const PASSAGES: [(u64, u64); 8] = [
+    (0, 1), (1, 2), (3, 4), (4, 5), (0, 3), (1, 4), (2, 5), (5, 6),
+]
+
+// Flood the actual corridors twice. The last edge is the locked door.
+priv fn flood(corridors: u64) -> u64 {
+    let seen = 1u64
+    loop {
+        let before = seen
+        for i in 0..8u64 {
+            if corridors & (1u64 << i) == 0 { continue }
+            let (a, b) = PASSAGES[i]
+            let pair = (1u64 << a) | (1u64 << b)
+            if seen & pair != 0 { seen |= pair }
+        }
+        if seen == before { return seen }
+    }
+}
+
+priv fn solvable(corridors: u64, key: u64) -> bool {
+    let locked = flood(corridors)
+    if locked & (1u64 << key) == 0 || locked & EXIT != 0 { return false }
+    flood(corridors | DOOR) == ALL_ROOMS
+}
+
+priv fn dungeon() needs { verify.Fork } {
+    // Start with three vertical halls. Each bridge must cross a different
+    // gap. Building them in the opposite order gives the same map.
+    let first = verify.Fork.choose("bridge", 4)
+    let second = verify.Fork.choose("bridge", 4)
+    verify.fork_assume(first % 2 != second % 2)
+    let halls = 0b1110000u64 | (1u64 << first) | (1u64 << second)
+    verify.fork_dedup("halls", halls)
+
+    let extra = verify.Fork.choose("shortcut or stop", 5)
+    let corridors = halls
+    if extra < 4 {
+        verify.fork_assume(halls & (1u64 << extra) == 0)
+        corridors |= 1u64 << extra
+    }
+    verify.fork_dedup("corridors", corridors)
+    let key = 1 + verify.Fork.choose("key room", 4)
+    verify.fork_always("exit_reachable_with_key", solvable(corridors, key), "broken route")
+    verify.fork_sometimes("has_shortcut_loop", corridors != halls)
+    // A lossless layout ID lets the caller draw the last accepted map.
+    verify.fork_maximize("layout", ((key << 8) | corridors).to_i64())
+}
+
+priv fn generate(seed: u64) -> verify.ForkResult {
+    verify.try_fork(Program.Dungeon, strategy: .Sampled { seed, trials: 24 })
+}
+
+priv fn draw(layout: u64) -> str {
+    let key = layout >> 8
+    let map = ""
+    for room in 0..6u64 {
+        if room == 3 { map.push("\n       | | |\n       ") }
+        map.push(if room == 0 { "S" } else if room == key { "K" } else { "." })
+        if room % 3 != 2 {
+            let edge = if room < 3 { room } else { room - 1 }
+            map.push(if layout & (1u64 << edge) != 0 { "-" } else { " " })
+        }
+    }
+    map.push("\n           D\n           E\n")
+    map
+}
+
+priv fn dungeon_demo() -> str fails { Error } {
+    let all = verify.try_fork(Program.Dungeon, strategy: .Bfs)
+    if !(all.verdict is .Proved) { fail .Unproved }
+    let sample = generate(2)
+    if !(sample.verdict is .Sampled) { fail .NoLayout }
+    let .Some(layout) = sample.reach.watermark("layout") else { fail .NoLayout }
+    let text = "Maze   Proved   ${all.stats.completed} solvable maps   ${all.stats.rejected} rejected   ${all.stats.deduped} folded\n"
+    text.push("       Seed 2   last accepted layout ${layout.last}\n       ${draw(layout.last.to_u64())}")
+    text
+}
