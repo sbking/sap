@@ -1,0 +1,276 @@
+namespace verify
+
+/// Operations own their strings so no label borrows the suspended stack.
+/// A zero-way choice rejects the current path.
+pub multishot effect Fork {
+    fn choose(move label: str, count: u64) -> u64
+    fn reach(kind: ReachKind, move name: str, ok: bool, move detail: str) -> ()
+    fn guide(move name: str, value: i64, dir: WatermarkDir) -> ()
+    fn dedup(move tag: str, state_hash: u64) -> ()
+    fn fail(move op: str, move kind: str, move detail: str) -> ()
+}
+
+/// Install a closed handler in start, forwarding each operation to the
+/// matching ForkStep constructor. This keeps the program's direct call
+/// graph visible to the portable continuation checker. Register required
+/// sites in expect so even a site skipped by every path gets checked.
+pub trait ForkProgram {
+    fn start(move p: Self) -> ForkStep;
+    fn expect(_p: Self, mut _rt: ReachTracker) {}
+}
+
+/// Each operation hands ownership of the remaining computation to the caller.
+/// Resume by mut for another shot, then resume by move or abort the last one.
+pub linear enum ForkStep {
+    Done
+    Choose(str, u64, OwnedMultiCont<u64, ForkStep>)
+    Reach(ReachKind, str, bool, str, OwnedMultiCont<(), ForkStep>)
+    Guide(str, i64, WatermarkDir, OwnedMultiCont<(), ForkStep>)
+    Dedup(str, u64, OwnedMultiCont<(), ForkStep>)
+    Fail(str, str, str, OwnedMultiCont<(), ForkStep>)
+}
+
+// Linear variants are sealed to their declaring namespace. These constructors
+// let an external program return its operations from a closed handler.
+pub fn ForkStep.done() -> ForkStep { .Done }
+
+pub fn ForkStep.choose(move label: str, count: u64, move k: OwnedMultiCont<u64, ForkStep>) -> ForkStep {
+    .Choose(move label, count, move k)
+}
+
+pub fn ForkStep.reach(kind: ReachKind, move name: str, ok: bool, move detail: str, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
+    .Reach(kind, move name, ok, move detail, move k)
+}
+
+pub fn ForkStep.guide(move name: str, value: i64, dir: WatermarkDir, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
+    .Guide(move name, value, dir, move k)
+}
+
+pub fn ForkStep.dedup(move tag: str, state_hash: u64, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
+    .Dedup(move tag, state_hash, move k)
+}
+
+pub fn ForkStep.fail(move op: str, move kind: str, move detail: str, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
+    .Fail(move op, move kind, move detail, move k)
+}
+
+/// Consume a step outside the declaring namespace. The selected callback
+/// owns its continuation, including the one delivered on explicit failure.
+pub fn ForkStep.visit<R: ?Discard>(
+    move step: ForkStep,
+    done: () -> R,
+    choose: (move str, u64, move OwnedMultiCont<u64, ForkStep>) -> R,
+    reach: (ReachKind, move str, bool, move str, move OwnedMultiCont<(), ForkStep>) -> R,
+    guide: (move str, i64, WatermarkDir, move OwnedMultiCont<(), ForkStep>) -> R,
+    dedup: (move str, u64, move OwnedMultiCont<(), ForkStep>) -> R,
+    fail_step: (move str, move str, move str, move OwnedMultiCont<(), ForkStep>) -> R,
+) -> R {
+    match move step {
+        .Done => done()
+        .Choose(label, count, k) => choose(move label, count, move k)
+        .Reach(kind, name, ok, detail, k) => reach(kind, move name, ok, move detail, move k)
+        .Guide(name, value, dir, k) => guide(move name, value, dir, move k)
+        .Dedup(tag, hash, k) => dedup(move tag, hash, move k)
+        .Fail(op, kind, detail, k) => fail_step(move op, move kind, move detail, move k)
+    }
+}
+
+pub fn ForkStep.abort(move step: ForkStep) {
+    match move step {
+        .Done => ()
+        .Choose(_, _, k) => std.effect.abort(move k)
+        .Reach(_, _, _, _, k) => std.effect.abort(move k)
+        .Guide(_, _, _, k) => std.effect.abort(move k)
+        .Dedup(_, _, k) => std.effect.abort(move k)
+        .Fail(_, _, _, k) => std.effect.abort(move k)
+    }
+}
+
+pub fn fork_start<P: ForkProgram>(move p: P) -> ForkStep {
+    ForkProgram.start(move p)
+}
+
+/// Choose a zero-based index. Pass a literal or move an owned label.
+/// Use Fork.choose directly for an index that lives across another
+/// suspension so the native backend can certify its origin.
+pub fn fork_choose(move label: str, count: u64) -> u64 needs { Fork } {
+    Fork.choose(move label, count)
+}
+
+pub fn fork_flip(move label: str) -> bool needs { Fork } {
+    Fork.choose(move label, 2) == 1
+}
+
+/// Inclusive. An inverted range rejects the path. The full u64 domain uses
+/// two 32-bit choices, most significant first, since 2^64 cannot be a count.
+pub fn fork_range(move label: str, lo: u64, hi: u64) -> u64 needs { Fork } {
+    if hi < lo { return Fork.choose(move label, 0) }
+    if hi - lo == std.u64.MAX {
+        let high = Fork.choose(label.clone(), 1u64 << 32)
+        let low = Fork.choose(move label, 1u64 << 32)
+        return (high << 32) | low
+    }
+    lo + Fork.choose(move label, hi - lo + 1)
+}
+
+pub fn fork_reject() needs { Fork } { let _ = Fork.choose("", 0) }
+
+pub fn fork_assume(cond: bool) needs { Fork } {
+    if !cond { fork_reject() }
+}
+
+pub fn fork_always(move name: str, ok: bool, move detail: str) needs { Fork } {
+    Fork.reach(.Always, move name, ok, move detail)
+}
+
+pub fn fork_always_or_unreachable(move name: str, ok: bool, move detail: str) needs { Fork } {
+    Fork.reach(.AlwaysOrUnreachable, move name, ok, move detail)
+}
+
+pub fn fork_sometimes(move name: str, ok: bool) needs { Fork } {
+    Fork.reach(.Sometimes, move name, ok, "")
+}
+
+pub fn fork_reachable(move name: str) needs { Fork } {
+    Fork.reach(.Reachable, move name, true, "")
+}
+
+pub fn fork_unreachable(move name: str, move detail: str) needs { Fork } {
+    Fork.reach(.Unreachable, move name, false, move detail)
+}
+
+pub fn fork_maximize(move name: str, value: i64) needs { Fork } {
+    Fork.guide(move name, value, .Maximize)
+}
+
+pub fn fork_minimize(move name: str, value: i64) needs { Fork } {
+    Fork.guide(move name, value, .Minimize)
+}
+
+/// Equal keys promise identical possible futures, including safety and
+/// reachability observations. Include the control point and all relevant state.
+pub fn fork_dedup(move tag: str, state_hash: u64) needs { Fork } {
+    Fork.dedup(move tag, state_hash)
+}
+
+pub fn fork_fail(move op: str, move kind: str, move detail: str) needs { Fork } {
+    Fork.fail(move op, move kind, move detail)
+}
+
+@derive(Eq, bind.Pack)
+pub struct ForkDecision {
+    pub label: str
+    pub choice: u64
+    pub count: u64
+}
+
+impl std.Show for ForkDecision {
+    fn show(d: ForkDecision, mut out: str) {
+        out.push("${d.label}=${d.choice}/${d.count}")
+    }
+}
+
+pub fn format_fork_trace(steps: [ForkDecision]) -> str {
+    let out = ""
+    for i in 0..steps.len() {
+        if i > 0 { out.push(" -> ") }
+        std.Show.show(steps[i], mut out)
+    }
+    out
+}
+
+/// Bfs visits shorter traces first. Dfs exhausts lower indices first.
+/// Beam keeps the best live choices per level by their most recent guide,
+/// preserving discovery order on ties. Sampled draws one index per choice.
+@derive(Copy, Eq)
+pub enum ForkStrategy {
+    Bfs
+    Dfs
+    Beam { width: u64 }
+    Sampled { seed: u64, trials: u64 }
+}
+
+/// Bounds count the root as one branch at depth zero. Disabling check_reach
+/// defers unmet obligations to the caller and withholds an exhaustive proof.
+/// Immediate breaches always stop the search.
+pub struct ForkOptions {
+    pub name: str = ""
+    pub strategy: ForkStrategy = .Bfs
+    pub max_branches: Option<u64> = .None
+    pub max_depth: Option<u64> = .None
+    pub check_reach: bool = true
+    pub freeze_key: Option<Vec<u8>> = .None
+}
+
+/// Branches count entries to the root and resumed subtrees. Decisions count
+/// choices taken. Only width cuts count as pruned.
+@derive(Eq, Copy, Show)
+pub struct ForkStats {
+    pub branches: u64 = 0
+    pub completed: u64 = 0
+    pub decisions: u64 = 0
+    pub deduped: u64 = 0
+    pub rejected: u64 = 0
+    pub pruned: u64 = 0
+    pub max_depth: u32 = 0
+}
+
+pub struct ForkResult {
+    pub verdict: Proof<ForkDecision>
+    pub reach: ReachTracker
+    pub stats: ForkStats
+    pub capsule: Option<ForkCapsule> = .None
+}
+
+/// Consumes one program. All strategies reuse the first suspended choice.
+/// Automatic freezing needs the fresh program supplied by try_fork.
+pub fn try_fork_once<P: ForkProgram>(move p: P, options: ForkOptions) -> ForkResult {
+    if options.freeze_key.is_some() {
+        return fork_unknown(.InvalidSpec, "use try_fork for automatic freezing")
+    }
+    explore_program(move p, options)
+}
+
+priv fn explore_program<P: ForkProgram>(move p: P, options: ForkOptions) -> ForkResult {
+    if invalid_fork(options) is .Some(result) { return result }
+    let reach = ReachTracker.new()
+    ForkProgram.expect(p, mut reach)
+    let search = new_search(options, move reach)
+    if search.reach.failed() { return finish_search(move search, options) }
+    if past(options.max_branches, 0) {
+        search.bound = .Some(.MaxStates)
+        return finish_search(move search, options)
+    }
+    explore_forks(move search, fork_start(move p), ForkPath {}, options)
+}
+
+/// Pure driver. On a decision-backed violation, freeze_key requests a
+/// replay to the last choice. A codec refusal preserves the violation and
+/// reports the problem in its detail.
+pub fn try_fork<P: ForkProgram + std.Clone + std.Storable>(p: P, options: ForkOptions) -> ForkResult {
+    let result = explore_program(p.clone(), options)
+    let .Some(key) = options.freeze_key else { return result }
+    let .Violated { witness: .Trace { steps, .. }, .. } = result.verdict else { return result }
+    if steps.is_empty() { return result }
+
+    let frozen: Result<ForkCapsule, ForkReplayError> = try fork_freeze_at(p.clone(), steps.view_of(), steps.len() - 1, key.view_of())
+    match move frozen {
+        .Ok(capsule) => ForkResult { capsule: .Some(move capsule), ..result }
+        .Err(problem) => {
+            let verdict = match move result.verdict {
+                .Violated { id, detail, witness, secondary } =>
+                    Proof<ForkDecision>.Violated { id, detail: "$detail (freeze failed: $problem)", witness, secondary }
+                other => other
+            }
+            ForkResult { verdict, reach: result.reach, stats: result.stats }
+        }
+    }
+}
+
+/// Fail the enclosing test on any inconclusive result or counterexample.
+pub fn fork<P: ForkProgram + std.Clone + std.Storable>(p: P, options: ForkOptions) -> ForkResult needs { std.test.Asserts } {
+    let result = try_fork(p.clone(), options)
+    if options.strategy is .Sampled { result.verdict.assert_ok() }
+    else { result.verdict.assert_proved() }
+    result
+}

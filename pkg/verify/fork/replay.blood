@@ -1,0 +1,161 @@
+namespace verify
+
+/// The complete Pack value travels between processes. The codec authenticates
+/// the snapshot and binds it to the visible decisions and the prefix's
+/// observations. A secret key provides integrity only. Copies are replayable.
+@derive(bind.Pack)
+pub struct ForkCapsule {
+    pub bytes: Vec<u8>
+    pub at_step: u64
+    pub failing_decision: Option<ForkDecision>
+    pub prefix: Vec<ForkDecision>
+    priv history: ForkHistory
+}
+
+@derive(bind.Pack)
+priv struct ForkHistory {
+    priv label: str
+    priv count: u64
+    priv sites: Vec<ReachSite>
+    priv marks: Vec<Watermark>
+    priv seen: Vec<ForkState>
+    priv score: i64
+}
+
+@derive(Eq, Copy, Show)
+pub enum ForkReplayError {
+    DriftedReplay { at_step: u64 }
+    Codec(std.effect.ContCodecError)
+}
+
+// Use the canonical Pack encoding to bind every field outside the snapshot.
+// A changed count must fail authentication before it can authorize a resume.
+priv fn capsule_key(capsule: ForkCapsule, key: [u8]) -> [u8; 32] {
+    let context = std.buf.new<u8>()
+    bind.Pack.pack("verify.ForkCapsule.v1", mut context)
+    bind.Pack.pack(capsule.at_step, mut context)
+    bind.Pack.pack(capsule.failing_decision, mut context)
+    bind.Pack.pack(capsule.prefix, mut context)
+    bind.Pack.pack(capsule.history, mut context)
+    std.crypto.hmac_sha256(key, context.view_of())
+}
+
+priv fn matches_choice(d: ForkDecision, label: str, count: u64) -> bool {
+    d.label == label && d.count == count && d.choice < count
+}
+
+priv fn follow_trace(mut search: ForkSearch, move root: ForkStep, trace: [ForkDecision], options: ForkOptions) -> Option<ForkBranch> {
+    let pending = advance_fork(mut search, ForkPath {}, move root)
+    for d in trace {
+        let .Some(branch) = move pending else { return .None }
+        let ForkBranch { label, count, path, cont, .. } = move branch
+        if !matches_choice(d, label, count) {
+            std.effect.abort(move cont)
+            return .None
+        }
+        if past(options.max_depth, path.steps.len()) || past(options.max_branches, search.stats.branches) {
+            std.effect.abort(move cont)
+            search.bound = if past(options.max_depth, path.steps.len()) { .Some(.MaxDepth) } else { .Some(.MaxStates) }
+            return .None
+        }
+        take_decision(mut search, mut path, move label, count, d.choice)
+        pending = advance_fork(mut search, move path, std.effect.resume(move cont, d.choice))
+    }
+    move pending
+}
+
+/// Replay exactly one trace. A passing run is evidence for one execution.
+/// Missing, unused, relabelled and out-of-range decisions all report drift.
+pub fn fork_replay<P: ForkProgram>(move p: P, trace: [ForkDecision], options: ForkOptions) -> ForkResult {
+    if invalid_fork(options) is .Some(result) { return result }
+    let reach = ReachTracker.new()
+    ForkProgram.expect(p, mut reach)
+    let replay = ForkOptions {
+        name: options.name.clone(), check_reach: options.check_reach,
+        strategy: .Sampled { seed: 0, trials: 1 },
+    }
+    let search = new_search(replay, move reach)
+    if search.reach.failed() { return finish_search(move search, replay) }
+    if past(options.max_branches, 0) {
+        search.bound = .Some(.MaxStates)
+        return finish_search(move search, replay)
+    }
+    let pending = follow_trace(mut search, fork_start(move p), trace, options)
+    let extra = pending.is_some()
+    if move pending is .Some(branch) { discard_branch(move branch) }
+    let used = search.stats.decisions
+    if search.bound.is_none() && (extra || used != trace.len()) {
+        search.failure = .Some(.Unknown { reason: .DriftedReplay, detail: "trace diverged at decision $used" })
+    }
+    finish_search(move search, replay)
+}
+
+/// Freeze immediately before zero-based decision at_step. A prefix ending
+/// exactly there is sufficient, in which case failing_decision is absent.
+pub fn fork_freeze_at<P: ForkProgram>(
+    move p: P, trace: [ForkDecision], at_step: u64, key: [u8],
+) -> ForkCapsule fails { ForkReplayError } {
+    if at_step > trace.len() { fail .DriftedReplay { at_step } }
+    let reach = ReachTracker.new()
+    ForkProgram.expect(p, mut reach)
+    if reach.failed() { fail .DriftedReplay { at_step: 0 } }
+    let search = new_search(.{}, move reach)
+    let .Some(branch) = follow_trace(mut search, fork_start(move p), trace[0..at_step], .{}) else {
+        fail .DriftedReplay { at_step: search.stats.decisions }
+    }
+    let ForkBranch { path, label, count, cont, .. } = move branch
+    defer std.effect.abort(move cont)
+    let decision: Option<ForkDecision> = if at_step < trace.len() {
+        if !matches_choice(trace[at_step], label, count) { fail .DriftedReplay { at_step } }
+        .Some(trace[at_step].clone())
+    } else { Option<ForkDecision>.None }
+    search.reach.merge(path.reach)
+    let history = ForkHistory {
+        label, count, sites: search.reach.sites, marks: search.reach.marks,
+        score: path.score, seen: search.seen.items_view().to_vec(),
+    }
+    let capsule = ForkCapsule { bytes: [], at_step, failing_decision: decision, prefix: path.steps, history }
+    let subkey = capsule_key(capsule, key)
+    capsule.bytes = try { std.effect.to_bytes(cont, subkey)? } catch {
+        problem => fail ForkReplayError.Codec(problem)
+    }
+    capsule
+}
+
+/// Authenticate before adopting any frame. The caller owns the final shot.
+pub fn fork_thaw(capsule: ForkCapsule, key: [u8]) -> OwnedMultiCont<u64, ForkStep> fails { std.effect.ContCodecError } {
+    let subkey = capsule_key(capsule, key)
+    std.effect.from_bytes<u64, ForkStep>(capsule.bytes.view_of(), subkey)?
+}
+
+/// Resume a chosen sibling without executing its prefix. Depth is absolute,
+/// branch counts are local, and a proof covers only the selected subtree.
+pub fn fork_probe_from(
+    capsule: ForkCapsule, key: [u8], first_choice: u64, options: ForkOptions,
+) -> ForkResult fails { std.effect.ContCodecError } {
+    let cont = fork_thaw(capsule, key)?
+    if invalid_fork(options) is .Some(result) {
+        std.effect.abort(move cont)
+        return result
+    }
+    if first_choice >= capsule.history.count {
+        std.effect.abort(move cont)
+        return fork_unknown(.DriftedReplay, "choice $first_choice is out of range at decision ${capsule.at_step}")
+    }
+    // Rebuild indices from the authenticated rows through the tracker owner.
+    let rows = ReachTracker.new()
+    rows.sites = capsule.history.sites.clone()
+    rows.marks = capsule.history.marks.clone()
+    let reach = ReachTracker.new()
+    reach.merge(rows)
+    let search = new_search(options, move reach)
+    for entry in capsule.history.seen { let _ = search.seen.insert(entry.clone()) }
+    if past(options.max_branches, 0) || past(options.max_depth, capsule.at_step) {
+        std.effect.abort(move cont)
+        search.bound = if past(options.max_branches, 0) { .Some(.MaxStates) } else { .Some(.MaxDepth) }
+        return finish_search(move search, options)
+    }
+    let path = ForkPath { steps: capsule.prefix.clone(), score: capsule.history.score }
+    take_decision(mut search, mut path, capsule.history.label.clone(), capsule.history.count, first_choice)
+    explore_forks(move search, std.effect.resume(move cont, first_choice), move path, options)
+}

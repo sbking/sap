@@ -1,0 +1,298 @@
+namespace verify
+
+@derive(Eq, Hash, bind.Pack)
+priv struct ForkState {
+    priv tag: str
+    priv state_hash: u64
+}
+
+priv struct ForkSearch {
+    priv suite: str
+    priv stats: ForkStats = .{}
+    priv reach: ReachTracker
+    priv declarations: ReachTracker
+    priv seen: Set<ForkState> = Set.new()
+    priv failure: Option<Proof<ForkDecision>> = .None
+    priv bound: Option<StopReason> = .None
+}
+
+priv struct ForkPath {
+    priv steps: Vec<ForkDecision> = []
+    priv reach: ReachTracker = ReachTracker.new()
+    priv score: i64 = 0
+}
+
+// One parked continuation represents all still-untried siblings. Even a
+// choice with a u64-sized domain only needs one queue or stack entry.
+priv linear struct ForkBranch {
+    priv path: ForkPath
+    priv label: str
+    priv count: u64
+    priv next: u64 = 0
+    priv cont: OwnedMultiCont<u64, ForkStep>
+}
+
+priv fn discard_branch(move branch: ForkBranch) {
+    let ForkBranch { cont, .. } = move branch
+    std.effect.abort(move cont)
+}
+
+priv fn new_search(options: ForkOptions, move reach: ReachTracker) -> ForkSearch {
+    ForkSearch {
+        suite: resolve_trial_suite(options.name, "fork"),
+        declarations: reach.clone(),
+        reach,
+    }
+}
+
+priv fn fork_unknown(reason: UnknownReason, move detail: str) -> ForkResult {
+    ForkResult { verdict: .Unknown { reason, detail }, stats: .{}, reach: ReachTracker.new() }
+}
+
+priv fn invalid_fork(options: ForkOptions) -> Option<ForkResult> {
+    match options.strategy {
+        .Beam { width: 0 } => .Some(fork_unknown(.InvalidSpec, "beam width must be positive"))
+        .Sampled { trials: 0, .. } => .Some(fork_unknown(.NoTrials, "no fork trials configured"))
+        _ => .None
+    }
+}
+
+priv fn fork_violation(move id: FailureId, move detail: str, move steps: Vec<ForkDecision>, move secondary: Vec<FailureId>) -> Proof<ForkDecision> {
+    .Violated { id, detail, witness: .Trace { steps }, secondary }
+}
+
+priv fn search_verdict(mut search: ForkSearch, options: ForkOptions) -> Proof<ForkDecision> {
+    if std.mem.take(mut search.failure) is .Some(bug) { return bug }
+    let s = search.stats
+    if search.reach.immediate_failure() is .Some(f) {
+        return fork_violation(reach_failure_id(search.suite, f), f.detail(), [], [])
+    }
+    if search.bound is .Some(reason) {
+        return .Bounded { states: s.branches, edges: s.decisions, depth: s.max_depth, reason }
+    }
+    if s.completed == 0 {
+        return .Unknown { reason: .AllRejected, detail: "${search.suite} had no accepted path" }
+    }
+    if options.check_reach || !(options.strategy is .Sampled) {
+        let failures = search.reach.check_all()
+        if !failures.is_empty() {
+            if !options.check_reach {
+                return .Unknown { reason: .IncompleteSpace, detail: failures[0].detail() }
+            }
+            let id = reach_failure_id(search.suite, failures[0])
+            let secondary: Vec<FailureId> = []
+            for i in 1..failures.len() {
+                let other = reach_failure_id(search.suite, failures[i])
+                if other != id && !has_id(secondary, other) { secondary.push(move other) }
+            }
+            return fork_violation(move id, failures[0].detail(), [], move secondary)
+        }
+    }
+    if options.strategy is .Sampled {
+        return .Sampled { accepted: s.completed, rejected: s.rejected + s.deduped, masked: 0 }
+    }
+    .Proved { stats: .Graph {
+        states: s.branches, edges: s.decisions, depth: s.max_depth, folded: s.deduped, sccs: 0, fair: 0,
+    } }
+}
+
+priv fn finish_search(move search: ForkSearch, options: ForkOptions) -> ForkResult {
+    let verdict = search_verdict(mut search, options)
+    ForkResult { verdict, stats: search.stats, reach: search.reach }
+}
+
+priv fn record_reach(mut rt: ReachTracker, kind: ReachKind, name: str, ok: bool) {
+    match kind {
+        .Always | .AlwaysOrUnreachable => { let _ = record_always(mut rt, name, kind, ok) }
+        .Sometimes => { let _ = rt.sometimes(name, ok) }
+        .Reachable => rt.reachable(name)
+        .Unreachable => rt.unreachable(name)
+    }
+}
+
+// Track declarations globally for immediate mismatches, but only commit
+// observations from completed paths. A rejected path cannot satisfy a site.
+priv fn reach_breached(mut search: ForkSearch, path: ForkPath, detail: str) -> bool {
+    let failure = if search.declarations.failed() {
+        search.declarations.immediate_failure()
+    } else { path.reach.immediate_failure() }
+    let .Some(f) = failure else { return false }
+    search.reach.merge(path.reach)
+    let why = if detail.is_empty() { f.detail() } else { "${f.detail()}: $detail" }
+    search.failure = .Some(fork_violation(reach_failure_id(search.suite, f), move why, path.steps.clone(), []))
+    true
+}
+
+priv fn take_decision(mut search: ForkSearch, mut path: ForkPath, move label: str, count: u64, choice: u64) {
+    path.steps.push(ForkDecision { label, count, choice })
+    search.stats.decisions += 1
+    let depth = std.num.min(path.steps.len(), std.u32.MAX.to_u64()).to_u32()
+    if depth > search.stats.max_depth { search.stats.max_depth = depth }
+}
+
+// Observations never add a level to the search. Search, strict replay and
+// freeze all stop at the very same operation boundary.
+priv fn advance_fork(mut search: ForkSearch, move path: ForkPath, move step: ForkStep) -> Option<ForkBranch> {
+    search.stats.branches += 1
+    loop (cur: ForkStep = move step) {
+        match move cur {
+            .Done => {
+                search.stats.completed += 1
+                search.reach.merge(path.reach)
+                return .None
+            }
+            .Choose(label, count, k) => {
+                if count == 0 {
+                    search.stats.rejected += 1
+                    std.effect.abort(move k)
+                    return .None
+                }
+                return .Some(ForkBranch { path, label, count, cont: k })
+            }
+            .Reach(kind, name, ok, detail, k) => {
+                search.declarations.expect(kind, name)
+                record_reach(mut path.reach, kind, name, ok)
+                if reach_breached(mut search, path, detail) {
+                    std.effect.abort(move k)
+                    return .None
+                }
+                continue(std.effect.resume(move k, ()))
+            }
+            .Guide(name, value, dir, k) => {
+                let _ = record_watermark(mut search.declarations, name, dir, value)
+                let _ = record_watermark(mut path.reach, name, dir, value)
+                if reach_breached(mut search, path, "") {
+                    std.effect.abort(move k)
+                    return .None
+                }
+                // Reverse signed ordering without negating i64.MIN.
+                path.score = if dir is .Maximize { value } else { -1 - value }
+                continue(std.effect.resume(move k, ()))
+            }
+            .Dedup(tag, state_hash, k) => {
+                if !search.seen.insert(ForkState { tag, state_hash }) {
+                    search.stats.deduped += 1
+                    std.effect.abort(move k)
+                    return .None
+                }
+                continue(std.effect.resume(move k, ()))
+            }
+            .Fail(op, kind, detail, k) => {
+                std.effect.abort(move k)
+                search.reach.merge(path.reach)
+                let id = FailureId.in_suite(search.suite, op, .Custom(move kind))
+                search.failure = .Some(fork_violation(move id, move detail, move path.steps, []))
+                return .None
+            }
+        }
+    }
+}
+
+priv linear struct ForkFrontier {
+    priv queue: std.VecDeque<ForkBranch>
+    priv stack: Vec<ForkBranch>
+    priv beam: Vec<ForkBranch>
+}
+
+priv fn ForkFrontier.abort(move work: ForkFrontier) {
+    let ForkFrontier { queue, stack, beam } = move work
+    queue.drain_with { move b => discard_branch(move b) }
+    stack.drain_with { move b => discard_branch(move b) }
+    beam.drain_with { move b => discard_branch(move b) }
+}
+
+priv fn ForkFrontier.pop(mut work: ForkFrontier, strategy: ForkStrategy) -> Option<ForkBranch> {
+    match strategy {
+        .Dfs | .Sampled => work.stack.try_pop()
+        .Bfs => work.queue.pop_front()
+        .Beam => {
+            if work.queue.is_empty() {
+                while work.beam.try_pop() is .Some(b) { work.queue.push_front(move b) }
+            }
+            work.queue.pop_front()
+        }
+    }
+}
+
+priv fn keep_beam(mut work: ForkFrontier, mut search: ForkSearch, width: u64, move branch: ForkBranch) {
+    let i = work.beam.len()
+    work.beam.push_linear(move branch)
+    while i > 0 && work.beam[i].path.score > work.beam[i - 1].path.score {
+        work.beam.swap(i, i - 1)
+        i -= 1
+    }
+    if work.beam.len() > width && work.beam.try_pop() is .Some(cut) {
+        discard_branch(move cut)
+        search.stats.pruned += 1
+        search.bound = .Some(.MaxStates)
+    }
+}
+
+priv fn enqueue_fork(mut work: ForkFrontier, mut search: ForkSearch, options: ForkOptions, move pending: Option<ForkBranch>) {
+    let .Some(branch) = move pending else { return }
+    if past(options.max_depth, branch.path.steps.len()) {
+        search.bound = .Some(.MaxDepth)
+        discard_branch(move branch)
+        return
+    }
+    match options.strategy {
+        .Bfs => work.queue.push_back(move branch)
+        .Dfs | .Sampled => work.stack.push_linear(move branch)
+        .Beam { width } => keep_beam(mut work, mut search, width, move branch)
+    }
+}
+
+priv fn expand_fork(mut work: ForkFrontier, mut search: ForkSearch, options: ForkOptions, move branch: ForkBranch, mut rng: std.rand.Rng, root_depth: u64) {
+    let ForkBranch { path, label, count, next, cont } = move branch
+    let (choice, limit) = match options.strategy {
+        .Sampled { trials, .. } => (rng.below(count), if path.steps.len() == root_depth { trials } else { 1u64 })
+        _ => (next, count)
+    }
+    let (child, step) = if next + 1 == limit {
+        take_decision(mut search, mut path, move label, count, choice)
+        (move path, std.effect.resume(move cont, choice))
+    } else {
+        let copy = path.clone()
+        take_decision(mut search, mut copy, label.clone(), count, choice)
+        let shot = std.effect.resume(mut cont, choice)
+        let rest = ForkBranch { path, label, count, next: next + 1, cont }
+        match options.strategy {
+            .Dfs | .Sampled => work.stack.push_linear(move rest)
+            .Bfs | .Beam => work.queue.push_front(move rest)
+        }
+        (move copy, move shot)
+    }
+    let pending = advance_fork(mut search, move child, move step)
+    enqueue_fork(mut work, mut search, options, move pending)
+}
+
+priv fn explore_forks(move search: ForkSearch, move root: ForkStep, move path: ForkPath, options: ForkOptions) -> ForkResult {
+    let depth = path.steps.len()
+    let first = advance_fork(mut search, move path, move root)
+    if options.strategy is .Sampled { trials, .. } && first.is_none() {
+        // A deterministic prefix that terminates before the first draw has
+        // exactly the same outcome on every trial.
+        if search.stats.completed == 1 { search.stats.completed = trials }
+        if search.stats.rejected == 1 { search.stats.rejected = trials }
+        if search.stats.deduped == 1 { search.stats.deduped = trials }
+    }
+    let work = ForkFrontier {
+        queue: std.VecDeque.new<ForkBranch>(),
+        stack: Vec.new_linear<ForkBranch>(),
+        beam: Vec.new_linear<ForkBranch>(),
+    }
+    let seed = match options.strategy { .Sampled { seed, .. } => seed, _ => 0u64 }
+    let rng = std.rand.seeded(seed)
+    enqueue_fork(mut work, mut search, options, move first)
+    while search.failure.is_none() {
+        let .Some(branch) = work.pop(options.strategy) else { break }
+        if past(options.max_branches, search.stats.branches) {
+            search.bound = .Some(.MaxStates)
+            discard_branch(move branch)
+            break
+        }
+        expand_fork(mut work, mut search, options, move branch, mut rng, depth)
+    }
+    work.abort()
+    finish_search(move search, options)
+}

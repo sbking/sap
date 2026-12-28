@@ -54,7 +54,7 @@ with a deterministic 64-bit `(domain, suite, op, kind)` identity (`"bug"` for mo
 `"internal"` for `tape.missing`) via `std.test.fail_tagged` (for downstream runner/shrinker
 failure locking).
 When `options.name` is empty, suite names
-default to `"property"` (`property` / `check`), `"compare"` (`compare` / `check_compare`),
+default to `"fork"` (`fork` / `try_fork`), `"property"` (`property` / `check`), `"compare"` (`compare` / `check_compare`),
 `"explore"`, `"liveness"` (`{try_,}liveness{,_of}`), `"conform"`, `"refine"` (`{try_,}refine{,_out}`),
 `"linearizable"`, `"campaign"` (`Spec.{try_,}campaign`), `"sweep"` (`Spec.sweep`), and `"walk"`
 (`Spec.walk`). Free
@@ -66,6 +66,7 @@ are empty.
 
 | File | Public API | Notes |
 | --- | --- | --- |
+| `fork.blood`, `fork/` | `fork`, `try_fork`, `try_fork_once`, `fork_start`, `fork_replay`, `fork_freeze_at`, `fork_thaw`, `fork_probe_from` | Explore a closed `ForkProgram` with breadth-first, depth-first, beam or seeded sampled search. See [Imperative exploration](#imperative-exploration). |
 | `space.blood` | `Spec.explore`, `Spec.try_explore`, `ExploreOptions`, `Space<S, A, C>`, `Explored<S, A, C>`, `StateId`, `Arrival<A>` | Breadth-first exploration over `Arena<StateId, S>` + `Map`. `Space` exposes `states_len`, `get_cloned`, `generated_edges`, `is_exhausted`, and `trace`. Folded mode (`spec.fold()`) certifies concrete safety, deadlocks, `canonical` idempotence, and 1-step canonical-successor multiset equivalence up to `max_states` / `max_depth` (returning `Bounded { reason: StopReason.MaxStates | MaxDepth, .. }` if hit) and the internal `SYM_CONCRETE_LIMIT = 32,768` concrete-state cap (returning `Unknown(.BudgetExceeded)` if hit). |
 | `liveness.blood` | `Spec.liveness`, `Spec.try_liveness`, `Spec.liveness_of`, `Spec.try_liveness_of`, `LivenessOptions`, `Temporal<S, A, P, K>`, `Property<P>`, `Fairness<K>` | Decides temporal properties under fairness; see [Liveness semantics](#liveness-semantics) below. |
 | `conform.blood` | `Spec.conform`, `Spec.try_conform`, `Spec.refine`, `Spec.try_refine`, `Spec.refine_out`, `Spec.try_refine_out`, `ConformOptions`, `RefineOptions`, `Sut<S, A>`, `Refused`, `Snapshot<Snap>` | Exact-only conformance replay and refinement; see [Conformance and refinement](#conformance-and-refinement) below. |
@@ -78,6 +79,31 @@ are empty.
 | `break_gate.blood` | `breaks`, `all_break`, `BreakOptions`, `BreakVerdict` (`render`), `SurvivedKind` | Fail-first mutation gate. Any non-`Violated` verdict (`Proved`, `Bounded`, `Sampled`, `Unknown`) reports `Survived`. `BreakOptions { op, kind }` pins the expected `FailureId`. |
 | `assert.blood` | `Proof.assert_ok`, `Proof.assert_proved`, `Proof.assert_violated`, `BreakVerdict.assert_caught`, `assert_all_break`, `ReachTracker.assert_all` | Consolidated test assertions delegating to `std.test.fail_msg` (`needs { std.test.Asserts }`). `assert_ok` accepts `Proved` or `Sampled`. |
 | `statechart.blood`, `mermaid.blood`, `trace.blood` | `@derive(verify.Statechart)`, `Statechart`, `ChartMark`, `ChartNode`, `StatechartAttrs`, `render_enum_statechart`, `Spec.render_statechart`, `Spec.replay_trace`, `Spec.format_proof`, `Spec.format_tape`, `ReplayTrace` | Projects enums/phase structs onto Mermaid `stateDiagram-v2` diagrams (`Statechart.chart_detail` defaults to `""`) and formats step-by-step graph and `bt1_` traces. Unreachable nodes are annotated only on `Proved` exact spaces; folded spaces are marked `representative-only`. |
+
+### Imperative exploration
+
+Write an ordinary function with `needs { verify.Fork }`. Install its `handle closed` once
+in `ForkProgram.start` as in [the executable example](fork_tests.blood). Use `expect` to
+declare sites that must be hit even if no path reaches the assertion. The helper functions
+take string literals or owned strings. Bind choices before passing them to another effect.
+For a numeric index kept across a later suspension, call `verify.Fork.choose` directly.
+
+```blood
+let run = verify.try_fork(program, freeze_key: .Some(key.clone()))
+if run.capsule is .Some(saved) {
+    let sibling = verify.fork_probe_from(saved, key.view_of(), other_choice, .{})?
+    sibling.verdict.assert_proved()
+}
+```
+
+Breadth-first search returns a shortest failing decision trace. Beam search ranks live
+branches by their last guide and reports `Bounded` if it drops any and finds no failure.
+Only use `fork_dedup` when the tag and state hash determine every relevant future.
+
+For offline replay, transfer the complete `ForkCapsule` with `bind.Pack`. Keep the key
+separate. Authentication covers the snapshot, decisions and prefix observations. Contents
+remain readable and replayable. A probe resumes one choice and checks only its subtree.
+A successful `fork_replay` checks one trace and returns `Sampled`.
 
 ### Liveness semantics
 

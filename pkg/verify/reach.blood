@@ -14,7 +14,7 @@ namespace verify
 /// - `Sometimes`: records hits across a campaign and fails at campaign end if never true.
 /// - `Reachable`: records hits across a campaign and fails at campaign end if never reached.
 /// - `Unreachable`: fails immediately if ever reached.
-@derive(std.Eq, std.Ord, Copy)
+@derive(std.Eq, std.Ord, Copy, bind.Pack)
 pub enum ReachKind {
     Always,
     AlwaysOrUnreachable,
@@ -35,6 +35,7 @@ priv fn reach_kind_name(k: ReachKind) -> str {
 }
 
 /// Accumulated observations for one named assertion site.
+@derive(bind.Pack)
 pub struct ReachSite {
     pub name: str,
     pub kind: ReachKind,
@@ -48,13 +49,14 @@ pub fn ReachSite.false_hits(s: ReachSite) -> u64 {
 }
 
 /// Direction of a guidance watermark.
-@derive(std.Eq, std.Ord, Copy)
+@derive(std.Eq, std.Ord, Copy, bind.Pack)
 pub enum WatermarkDir {
     Maximize,
     Minimize,
 }
 
 /// Accumulated extreme value for one named guidance metric (`maximize` or `minimize`).
+@derive(bind.Pack)
 pub struct Watermark {
     pub name: str,
     pub dir: WatermarkDir,
