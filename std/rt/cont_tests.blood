@@ -660,3 +660,30 @@ test "cont: cloning a one-shot descriptor traps before dispatch and leaves its o
     cont_drop_chain(hdr)
     assert rt_load_u64(log, 0) == 1
 }
+
+test "cont: portable lookup compares all 256 bits and the logical ordinal" {
+    if std.perf.steps() != 0 { return }
+    let registry = cell_alloc_aligned(256, 8)
+    defer cell_free_aligned(registry, 8)
+    let slots = registry + 64
+    let site = registry + 80
+    let id = registry + 128
+    for i in 0..4 {
+        rt_store_u64(site, i * 8, i + 1)
+        rt_store_u64(id, i * 8, i + 1)
+    }
+    cell_store_at<u32>(site + CONT_PORTABLE_SITE_ID, 37)
+    cell_store_at<u32>(registry + CONT_PORTABLE_SITE_COUNT, 1)
+    cont_ptr_store(registry + CONT_PORTABLE_SITES, slots)
+    cont_ptr_store(slots, site)
+    assert cont_portable_fingerprint(0) == 0 && cont_portable_fingerprint(registry) == registry
+    assert cont_portable_lookup(registry, id, 37) == site
+    assert cont_portable_lookup(registry, id, 1) == 0
+    for i in 0..4 {
+        rt_store_u64(id, i * 8, 0)
+        assert cont_portable_lookup(registry, id, 37) == 0
+        rt_store_u64(id, i * 8, i + 1)
+    }
+    cell_store_at<u32>(registry + CONT_PORTABLE_SITE_COUNT, 0)
+    assert cont_portable_fingerprint(registry) == 0 && cont_portable_lookup(registry, id, 37) == 0
+}

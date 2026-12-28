@@ -743,13 +743,15 @@ priv fn cont_resume_borrow(
 /// Re-entry restores owned parameters from the frame before any user code.
 /// Supply ABI-valid placeholders, including distinct writable storage for
 /// aggregate moves. No argument here refers to the original caller.
-priv fn cont_reentry_value(mut out: str, mut fe: FnEmitter, pa: ParamAbi) -> str fails { BodyGap } {
+priv fn cont_reentry_value(mut fe: FnEmitter, pa: ParamAbi) -> str fails { BodyGap } {
     match pa {
         .Scalar { value } => "${llvm_value_ty(value)} ${llvm_zero_value(value)}"
         .Coerced => "{ i64, i64 } zeroinitializer"
         .AggregateByMovePtr { size, align, alias } => {
             let name = "%reentry_arg_${fresh_tmp(mut fe)}"
-            inst_push(mut out, fe, "  $name = alloca [$size x i8], align $align")
+            // Keep aggregate scratch in the entry block, including on re-entry
+            // edges. Dynamic byte arrays can misalign the arm64 stack pointer.
+            c_push_entry_alloca(mut fe, name, "[$size x i8]", align)
             "${render_call_param(pa, alias)} $name"
         }
         .UnpackedSlice | .RefPtr => fail BodyGap { reason: "a prompt root cannot borrow an input" }
@@ -776,7 +778,7 @@ priv fn cont_render_resume_args(
         let pa = abi.params[i]
         match pa {
             .UnpackedSlice | .RefPtr => args.push(cont_resume_borrow(mut out, mut fe, c, layout, sf, slot_cells, i, pa, form)?)
-            _ => args.push(cont_reentry_value(mut out, mut fe, pa)?)
+            _ => args.push(cont_reentry_value(mut fe, pa)?)
         }
     }
     if abi.caller_site {
@@ -1144,7 +1146,7 @@ priv fn cont_prompt_thunk(
     h.ptr_width = fe.ptr_width
     h.target = fe.target
     h.rt_mode = fe.rt_mode
-    let body = "define private fastcc void $sym(ptr %p, ptr %out) {\nentry:\n"
+    let body = ""
     inst_push(mut body, h, "  %returned = alloca [$size x i8], align 16")
     let cell = if kind is .Root { "%returned" } else {
         inst_push(mut body, h, "  %ignore = icmp eq ptr %out, null")
@@ -1167,7 +1169,7 @@ priv fn cont_prompt_thunk(
         args.push("i64 $token, ")
     } else {
         for i in 0..abi.params.len() {
-            args.push(cont_reentry_value(mut body, mut h, abi.params[i])?)
+            args.push(cont_reentry_value(mut h, abi.params[i])?)
             args.push(", ")
         }
     }
@@ -1196,7 +1198,10 @@ priv fn cont_prompt_thunk(
         inst_push(mut body, h, "  call fastcc void $dispatch(ptr %p, ptr %out)")
     }
     body.push("  ret void\n}\n")
-    cont_push_decl_once(mut fe, text_def_row(sym, move body, true))
+    let definition = "define private fastcc void $sym(ptr %p, ptr %out) {\nentry:\n"
+    push_ir_allocas(mut definition, h.allocas)
+    definition.push(body)
+    cont_push_decl_once(mut fe, text_def_row(sym, move definition, true))
     cont_write_ptr(mut out, mut fe, "%prompt_$reg", slot, sym)
 }
 

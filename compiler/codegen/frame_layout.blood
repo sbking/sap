@@ -41,10 +41,14 @@ pub const CONT_MATERIALIZE_MAX_ARMS: u16 = 1024u16
 /// Maximum 32-bit `payload_bytes` (including leading alignment pad) in `CONT_LAYOUT`.
 pub const CONT_MATERIALIZE_PAYLOAD_MAX: u64 = 0xFFFF_FFFFu64
 
+@derive(Copy)
+priv enum FrameProjection { Physical, Logical }
+
 /// Limits and strictness flags for [[frame_layout_run]] and [[frame_layouts_for_module]].
 /// `max_scratch_align` and `max_frame_bytes` may only tighten (never exceed) the hard runtime
 /// ceilings [[CONT_SCRATCH_ALIGN_MAX]] and [[CONT_MATERIALIZE_PAYLOAD_MAX]].
 pub struct FrameLayoutConfig {
+    priv projection: FrameProjection = .Physical,
     /// Maximum frame alignment accepted (power of two in `ptr_bytes..=CONT_SCRATCH_ALIGN_MAX`).
     pub max_scratch_align: u64 = CONT_SCRATCH_ALIGN_MAX,
     /// Inline scratch capacity used to populate `fits_inline_scratch` (spills cleanly on overflow).
@@ -147,9 +151,20 @@ pub struct FrameDropFlag {
     pub is_linear: bool,
 }
 
+/// Checked location before demotion, with the reverse index into FnFrameLayout.fields.
+/// A zero-sized value has no storage. Its logical ordinal still exists.
+@derive(std.Eq, Copy)
+pub struct FrameLocation {
+    pub cell: LogicalCell
+    pub occupancy: Occupancy
+    pub field: Option<u64> = .None
+}
+
 /// Packed layout for a single suspend point inside a function.
 @derive(std.Eq)
 pub struct SiteFrameLayout {
+    pub logical_site_id: Option<u32> = .None,
+    pub locations: Vec<FrameLocation> = [],
     pub site: SuspendCallSite,
     pub state_id: u16,
     pub kind: FrameSiteKind,
@@ -2294,6 +2309,10 @@ priv fn fl_layout_run_with(
             issues.push(FrameIssue { kind: FrameIssueKind.StackCaptureAcrossSuspend, site: sc, item: FrameItemKind.None, detail: 0u64 })
         }
 
+        let logical = cfg.projection is .Logical
+        let capture = abort is .Some(row) && row.multi
+        let locations: Vec<FrameLocation> = []
+        let bits: u32 = 0
         // Validate call-boundary operands independently of post-call liveness.
         match op {
             BirOp.Call { args, .. } | BirOp.CallFn { args, .. } => {
@@ -2449,6 +2468,8 @@ priv fn fl_layout_run_with(
             if !fl_bit_get(site_live_r.view_of(), k * rw, ri) { continue }
             let rid: u32 = ri.to_u32()
             let ty: u32 = f.reg_types[ri]
+            if capture { locations.push(FrameLocation { cell: .Reg(rid), occupancy: .Always }) }
+            if logical { continue }
             let item = FrameItemKind.Reg { id: rid }
             let Option.Some(tl) = type_layout(m, mut memo, ty) else {
                 issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: ty.to_u64() })
@@ -2533,6 +2554,13 @@ priv fn fl_layout_run_with(
                 }
             }
 
+            let is_maybe = st_code == 2u8
+            if capture {
+                let occupancy: Occupancy = if is_maybe { .Maybe(bits) } else { .Always }
+                locations.push(FrameLocation { cell: .Slot(s.id), occupancy })
+                if is_maybe { bits += 1 }
+            }
+            if logical { continue }
             let Option.Some(tl) = type_layout(m, mut memo, s.ty) else {
                 issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: s.ty.to_u64() })
                 continue
@@ -2560,7 +2588,6 @@ priv fn fl_layout_run_with(
             if slot_is_linear[si] && !is_ref && !is_borrow && !cfg.allow_linear_across_suspend {
                 issues.push(FrameIssue { kind: FrameIssueKind.LinearLiveAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
             }
-            let is_maybe: bool = st_code == 2u8
             let own_kind: FrameOwnershipKind = if pinned {
                 FrameOwnershipKind.ExternalBorrow
             } else if is_borrow {
@@ -2572,10 +2599,10 @@ priv fn fl_layout_run_with(
             } else {
                 FrameOwnershipKind.Copy
             }
-            if tl.size == 0u64 && (own_kind is FrameOwnershipKind.Copy || own_kind is FrameOwnershipKind.Borrowed) {
+            if tl.size == 0u64 && !(capture && is_maybe) && (own_kind is FrameOwnershipKind.Copy || own_kind is FrameOwnershipKind.Borrowed) {
                 continue
             }
-            let df_bit: Option<u32> = if own_kind is FrameOwnershipKind.OwnedMaybe || own_kind is FrameOwnershipKind.LinearMaybe || (s.guarded && is_maybe) {
+            let df_bit: Option<u32> = if own_kind is FrameOwnershipKind.OwnedMaybe || own_kind is FrameOwnershipKind.LinearMaybe || ((capture || s.guarded) && is_maybe) {
                 if df_count == std.u32.MAX {
                     issues.push(FrameIssue { kind: FrameIssueKind.FrameTooLarge, site: sc, item, detail: 0u64 })
                     Option.None
@@ -2610,6 +2637,13 @@ priv fn fl_layout_run_with(
             })
         }
 
+        let logical_site_id: Option<u32> = if abort is .Some(row) && row.multi { .Some(row.logical_site_id) } else { .None }
+        if logical {
+            sites_out[k].site = sc
+            sites_out[k].logical_site_id = logical_site_id
+            sites_out[k].locations = move locations
+            continue
+        }
         let df_bytes: u64 = if df_count == 0u32 { 0u64 } else { (df_count.to_u64() + 7u64) >> 3u64 }
         if df_bytes > 0u64 {
             local_items.push(FrameField {
@@ -2664,7 +2698,7 @@ priv fn fl_layout_run_with(
             if sz > max_size { max_size = sz }
             if al > max_align { max_align = al }
             sites_out[k] = SiteFrameLayout {
-                site: sc,
+                site: sc, logical_site_id, locations: move locations,
                 state_id: (k + 1u64).to_u16(),
                 kind: vs.kind,
                 abort_block: if abort is .Some(row) { .Some(row.abort_block) } else { .None },
@@ -2895,4 +2929,43 @@ priv fn frame_layouts_for_module(
         out.push(move lay)
     }
     ModuleFrameLayouts { layouts: move out, issues: move issues, has_errors: any_err }
+}
+
+/// Join by checked cell, never by packed order. Scalar demotion can reorder
+/// the fields and a shared slot holds a ContPrefixRef instead of its value.
+priv fn bind_frame_locations(
+    m: BirModule, mut memo: AbiMemo, f: BirFunction, dem: ContDemoteResult, mut layout: FnFrameLayout,
+) -> bool {
+    if dem.logical.len() != layout.sites.len() { return false }
+    for k in 0..layout.sites.len() {
+        if layout.sites[k].logical_site_id.is_none() { continue }
+        let start = layout.sites[k].field_start
+        let end = start + layout.sites[k].field_len
+        let locations = dem.logical[k].clone()
+        for loc in mut locations {
+            let kind: FrameItemKind = match loc.cell {
+                .Slot(id) => .Slot(id)
+                .Reg(id) => {
+                    let slot = dem.reg_to_slot[id.to_u64()]
+                    if slot == std.u64.MAX { .Reg(id) } else { .Slot(slot.to_u32()) }
+                }
+            }
+            for i in start..end {
+                if layout.fields[i].kind != kind { continue }
+                if loc.occupancy is .Maybe && layout.fields[i].drop_flag_bit.is_none() { return false }
+                loc.field = .Some(i)
+                break
+            }
+            if loc.field.is_none() && cont_ty_is_nonzero(m, mut memo, loc.cell.ty(f)) { return false }
+        }
+        layout.sites[k].locations = move locations
+    }
+    true
+}
+
+pub fn SiteFrameLayout.logical_index(site: SiteFrameLayout, field: u64) -> Option<u64> {
+    for i in 0..site.locations.len() {
+        if site.locations[i].field == .Some(field) { return .Some(i) }
+    }
+    .None
 }

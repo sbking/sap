@@ -1764,20 +1764,10 @@ pub struct VmTestModule { module: compiler.BirModule, gaps: Vec<(u32, str)>, row
 /// fails structural verification or the call ABI is one gap (`blood.link.UnitFaults.Gap`), an
 /// unverified proof refuses the whole link, and runtime tables only a native binary reads are not
 /// required; any other link refusal is a `Gap` naming it.
-/// hand: copy the units until the link reads `FinalUnit`s in place
 pub fn vm_test_module(prog: blood.query.ClosedBundle) -> VmTestModule fails { blood.eval.Gap } {
-    let units: Vec<blood.link.LinkUnit> = [cu.unit.clone() for cu in prog.units]
-    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
-    let rt: Vec<blood.link.RtBinding> = Vec.with_capacity(prog.runtime.len())
-    for r in prog.runtime {
-        if r.unit_index >= prog.units.len() { fail blood.eval.Gap { what: "runtime binding unit index out of bounds" } }
-        rt.push(blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content })
-    }
-    let dispatch = vm_dispatch_unit(prog)?
-    if dispatch >= prog.units.len() { fail blood.eval.Gap { what: "test dispatch unit index out of bounds" } }
-    let entry = prog.units[dispatch].unit.id
+    if !(prog.entry is .Tests) { fail blood.eval.Gap { what: "a non-test bundle has no test dispatch" } }
     let linked = try {
-        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, compiler.EntryAbi.Report, Option<blood.Hash>.Some { value: entry }, blood.link.LinearPolicy.AllowWithProof, blood.link.UnitFaults.Gap)?
+        prog.link_bir(.Gap)?
     } catch {
         blood.Unsupported { .. } => fail blood.eval.Gap { what: "test module link refused" }
         std.Malformed { at } => fail blood.eval.Gap { what: "malformed test unit at $at" }
@@ -1786,14 +1776,6 @@ pub fn vm_test_module(prog: blood.query.ClosedBundle) -> VmTestModule fails { bl
         blood.link.RtMissing { names, .. } => fail blood.eval.Gap { what: "missing test runtime: ${std.text.join(names, ", ")}" }
     }
     VmTestModule { module: linked.wire.module, gaps: [(g.func, g.what.clone()) for g in linked.gaps], row_hashes: linked.row_hashes }
-}
-
-/// The index in `prog.units` of the unit a test program enters at.
-priv fn vm_dispatch_unit(prog: blood.query.ClosedBundle) -> u64 fails { blood.eval.Gap } {
-    match prog.entry {
-        blood.query.BundleEntry.Tests { dispatch_unit, .. } => dispatch_unit
-        blood.query.BundleEntry.Main { .. } | blood.query.BundleEntry.Exports { .. } => fail blood.eval.Gap { what: "a non-test bundle has no test dispatch" }
-    }
 }
 
 /// Each test case's own symbol (the `SymbolHash` of its unit's `LinkUnit.symbol`, the one the link

@@ -1762,9 +1762,9 @@ test "emit_scan_file rejects hard-linked and unlinked inodes for snapshot matchi
     }
 }
 
-test "scan-table v20 round-trips ScanInlineClass and emit_record_inline_class keeps Plain absent" {
-    assert emit_scan_file_path("/tmp/objs", false).ends_with("scan-table.v20")
-    assert emit_scan_file_path("/tmp/objs", true).ends_with("scan-table.v20.release")
+test "scan-table v21 round-trips ScanInlineClass and emit_record_inline_class keeps Plain absent" {
+    assert emit_scan_file_path("/tmp/objs", false).ends_with("scan-table.v21")
+    assert emit_scan_file_path("/tmp/objs", true).ends_with("scan-table.v21.release")
     let classes: Vec<ScanInlineClass> = [ScanInlineClass.Plain, ScanInlineClass.Always, ScanInlineClass.Never, ScanInlineClass.Cold]
     let rows: Vec<CachedUnitScan> = [
         CachedUnitScan { inline_class: classes[i], ..uic_scan_row(990_000u64 + i, i, false) }
@@ -1853,7 +1853,7 @@ priv fn uic_edge(uid: blood.link.UnitId, cs: Vec<blood.link.UnitId>) -> blood.li
     blood.link.UnitEdges { id: uid, step_budget: blood.link.UnitStepBudget.None, callees: cs.clone(), indirect_calls: blood.link.IndirectCallUse.None, make_fn_targets: [] }
 }
 
-test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target-dead units" {
+test "scan-table v21 keys os_tag, round-trips TargetReachScan, and prunes target-dead units" {
     let emitter = compiler.unit_emitter_id(compiler.DefHash { a: 9920u64, b: 0u64, c: 0u64, d: 0u64 }, "")?
     let rt_bytes = blood.codec.pack(uic_hash(19u64))
     let em_bytes = blood.codec.pack(emitter)
@@ -1886,7 +1886,7 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
         pruned_any: true,
         c_syms: ["live_cb"],
         export_name: Option.None,
-        binds_objc: true,
+        binds_objc: true, closed_multi: true,
     }
     let tr_live = TargetReachScan { pruned_callees: Option.None, pruned_any: false, c_syms: [], export_name: Option.None }
     let tr_dead_a = TargetReachScan { pruned_callees: Option.None, pruned_any: false, c_syms: ["dead_cb"], export_name: Option.None }
@@ -1911,7 +1911,7 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
         assert got_root.target_reach.pruned_any
         assert got_root.target_reach.pruned_callees == Option.Some([u_live])
         assert got_root.target_reach.c_syms == ["live_cb"]
-        assert got_root.target_reach.binds_objc
+        assert got_root.target_reach.binds_objc && got_root.target_reach.closed_multi
         let .Some(got_live) = loaded.rows.lookup(uic_hash(995_002)) else {
             assert false
             return
@@ -1920,7 +1920,7 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
     }
     let cache = Map.new<blood.link.UnitId, ResolvedCallee>()
     let merged = emit_scan_merge(prog.clone(), false, ScanRows { rows: rows.clone(), sigs: [], all_refs: [], hits: 6, misses: 0 }, mut cache)?
-    assert merged.flags.unit_binds_objc
+    assert merged.flags.unit_binds_objc && merged.flags.closed_multi
     assert !merged.flags.target_dead_units.contains(u_root)
     assert !merged.flags.target_dead_units.contains(u_live)
     assert !merged.flags.target_dead_units.contains(u_csym_live)
@@ -1934,6 +1934,7 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
     // must not flip unit_binds_objc when the live root is false.
     let rows_clean = rows.clone()
     rows_clean[0].target_reach.binds_objc = false
+    rows_clean[0].target_reach.closed_multi = false
     let cache_clean = Map.new<blood.link.UnitId, ResolvedCallee>()
     let scan_clean = ScanRows {
         rows: rows_clean.clone(), sigs: [], all_refs: [], hits: 6, misses: 0,
@@ -1942,11 +1943,12 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
     assert !merged_clean.flags.unit_binds_objc
 
     rows_clean[2].target_reach.binds_objc = true
+    rows_clean[2].target_reach.closed_multi = true
     let cache_dead = Map.new<blood.link.UnitId, ResolvedCallee>()
     let scan_dead = ScanRows { rows: rows_clean, sigs: [], all_refs: [], hits: 6, misses: 0 }
     let merged_dead = emit_scan_merge(prog.clone(), false, scan_dead, mut cache_dead)?
     assert merged_dead.flags.target_dead_units.contains(u_dead_a)
-    assert !merged_dead.flags.unit_binds_objc
+    assert !merged_dead.flags.unit_binds_objc && !merged_dead.flags.closed_multi
 
     // A C-only @c_fn rooted via ClosedBundle.native_roots survives target-dead pruning
     // even when no live Blood unit calls it or names its symbol in a BirOp.CCall.
@@ -1956,4 +1958,28 @@ test "scan-table v20 keys os_tag, round-trips TargetReachScan, and prunes target
     assert !merged_native.flags.target_dead_units.contains(u_csym_dead)
     assert merged_native.flags.target_dead_units.contains(u_dead_a)
     assert merged_native.flags.target_dead_units.contains(u_dead_b)
+}
+
+test "portable hooks are roots only for live closed multi-shot prompts or explicit calls" {
+    let prog = uic_empty_bundle([uic_merge_unit(1, 1), uic_merge_unit(2, 2), uic_merge_unit(3, 3)])
+    prog.entry = .Main { lineage: blood.ingest.Lineage { hi: 0, lo: 1 }, name: "root", entry_unit: 0 }
+    let root = prog.units[0].id
+    let helper = prog.units[1].id
+    let child = prog.units[2].id
+    let name = blood.link.RT_CONT_PORTABLE_LOOKUP
+    prog.runtime.push(blood.query.FinalRuntime { name: name.clone(), id: helper, unit_index: 1 })
+    prog.rt_by_name.insert(name.clone(), helper)
+    let edges: Vec<blood.link.UnitEdges> = [uic_edge(root, []), uic_edge(helper, [child]), uic_edge(child, [])]
+    let reach: Vec<TargetReachScan> = [
+        TargetReachScan {},
+        TargetReachScan { export_name: .Some(compiler.RT_HOOK_CONT_PORTABLE_LOOKUP) },
+        TargetReachScan {},
+    ]
+    let ordinary = emit_target_dead_units(prog, edges.view_of(), reach.view_of())
+    assert ordinary.contains(helper) && ordinary.contains(child)
+    reach[0].closed_multi = true
+    assert emit_target_dead_units(prog, edges.view_of(), reach.view_of()).is_empty()
+    reach[0].closed_multi = false
+    edges[0].callees.push(helper)
+    assert emit_target_dead_units(prog, edges.view_of(), reach.view_of()).is_empty()
 }

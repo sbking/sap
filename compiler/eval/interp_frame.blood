@@ -12,6 +12,8 @@ pub struct EvalFrame {
     priv kinds: Vec<RegKind>,
     pub boxed: Vec<Val>,
     pub slots: Vec<Val>,
+    /// Separate from slots because Unit is both a value and the VM's empty cell.
+    pub occupied: Vec<bool> = [],
     priv func: u32,
     priv steps: u64,
     priv id: u64 = 0,

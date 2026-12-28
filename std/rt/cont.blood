@@ -1170,3 +1170,35 @@ pub fn cont_ready_fire_detached_at(q_a: u64, head: u64) -> (u64, u64) {
 pub fn ContReadyQueue.fire_detached(q: ContReadyQueue, head: u64) -> (u64, u64) {
     cont_ready_fire_detached_at(cont_ready_queue_addr(q), head)
 }
+
+/// Compiler-owned, immutable PortableRegistry. Its first 32 bytes are the
+/// program fingerprint, followed by site and root counts and pointer arrays.
+/// Addresses passed here must refer to linked descriptors, never wire input.
+pub const CONT_PORTABLE_SITE_COUNT: u64 = 32
+pub const CONT_PORTABLE_SITES: u64 = 40
+pub const CONT_PORTABLE_SITE_ID: u64 = 32
+pub const CONT_PORTABLE_LOCAL: u64 = 112
+
+/// The fingerprint is stored in place. Zero means no portable roots.
+@c_fn("blood_rt_cont_portable_fingerprint")
+pub fn cont_portable_fingerprint(registry: u64) -> u64 {
+    if registry == 0 || cell_load_at<u32>(registry + CONT_PORTABLE_SITE_COUNT) == 0 { return 0 }
+    registry
+}
+
+/// Look up all four words of the function identity and its logical site.
+/// The returned PortableSiteDesc has a local binding at CONT_PORTABLE_LOCAL.
+/// Its first two fields are the native ContFrameDesc pointer and state id.
+@c_fn("blood_rt_cont_portable_lookup")
+pub fn cont_portable_lookup(registry: u64, fn_id: u64, logical_site_id: u32) -> u64 {
+    if registry == 0 || fn_id == 0 { return 0 }
+    let count = cell_load_at<u32>(registry + CONT_PORTABLE_SITE_COUNT).to_u64()
+    let sites = cont_ptr_load(registry + CONT_PORTABLE_SITES)
+    let width = if std.os.target_os() == 3 { 4u64 } else { 8u64 }
+    for i in 0..count {
+        let site = cont_ptr_load(sites + i * width)
+        if cell_load_at<u32>(site + CONT_PORTABLE_SITE_ID) != logical_site_id { continue }
+        if rt_memcmp(site, fn_id, 32) == 0 { return site }
+    }
+    0
+}

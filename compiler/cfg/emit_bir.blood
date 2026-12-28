@@ -648,7 +648,7 @@ priv fn write_op(
             for i in 0..args.len() { actuals.push(write_control_arg(env, g, args[i], conventions[i], mut memo)?) }
             out.push(write_inst(compiler.BirOp.EffectPerform { dst: write_id(dst), effect, op: target.op, args: actuals }, Option.None, origin))
         }
-        Op.PromptPush { dst, handler, multi, tail, .. } => {
+        Op.PromptPush { dst, handler, multi, tail, closed, .. } => {
             let effect = env.effect_defs.lookup(oi) ?? fail WriteGap.Call
             let reg = match handler {
                 .Temp { temp } => write_id(temp)
@@ -658,7 +658,7 @@ priv fn write_op(
                     write_id(r)
                 }
             }
-            out.push(write_inst(compiler.BirOp.PromptPush { dst: write_id(dst), effect, handler: reg, multi, tail }, Option.None, origin))
+            out.push(write_inst(compiler.BirOp.PromptPush { dst: write_id(dst), effect, handler: reg, multi, tail, closed }, Option.None, origin))
         }
         Op.PromptPop { dst, prompt, value } => {
             let v = match value { Option.Some(t) => Option.Some(write_id(t)), Option.None => Option<u32>.None }

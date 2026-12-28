@@ -1,0 +1,123 @@
+/// The entry owns all portable identity bytes. A separate binding in the
+/// defining shard can point at its private descriptor, closure and callbacks.
+namespace compiler
+
+priv fn portable_frame_sym(unit: str, id: u32) -> str { "@__blood_portable_frame_${unit}_$id" }
+priv fn portable_prompt_sym(unit: str, reg: u32) -> str { "@__blood_portable_prompt_${unit}_$reg" }
+
+priv fn portable_frame_binding(mut fe: FnEmitter, unit: str, layout: FnFrameLayout, site: SiteFrameLayout, desc: str) {
+    let .Some(id) = site.logical_site_id else { return }
+    if unit.is_empty() { return }
+    let sym = portable_frame_sym(unit, id)
+    let n = site.locations.len()
+    // Each mapping gives logical cell kind and index, physical byte offset,
+    // local occupancy bit and prefix indirection. -1 means no storage or bit.
+    let field_ty = "{ i32, i32, i32, i32, i32 }"
+    let ty = "{ ptr, i32, i32, i32, [$n x $field_ty] }"
+    let row = "$sym = hidden constant $ty { ptr $desc, i32 ${site.state_id}, i32 ${site.drop_flags_offset}, i32 $n, [$n x $field_ty] ["
+    for i in 0..n {
+        if i != 0 { row.push(", ") }
+        let loc = site.locations[i]
+        let (kind, index) = match loc.cell { .Reg(r) => (0u32, r), .Slot(s) => (1u32, s) }
+        let offset = std.u32.MAX
+        let bit = std.u32.MAX
+        let shared = 0u32
+        if loc.field is .Some(at) {
+            let field = layout.fields[at]
+            offset = field.offset.to_u32()
+            bit = field.drop_flag_bit ?? std.u32.MAX
+            if field.shared { shared = 1 }
+        }
+        row.push("$field_ty { i32 $kind, i32 $index, i32 $offset, i32 $bit, i32 $shared }")
+    }
+    row.push("] }, align 8")
+    cont_push_decl_once(mut fe, global_row(sym, move row, false))
+}
+
+priv fn portable_prompt_binding(
+    mut fe: FnEmitter, m: BirModule, memo: EmitMemo, f: BirFunction, reg: u32, callee: u32,
+) fails { BodyGap } {
+    if memo.syms.unit_name.is_empty() { return }
+    for block in f.blocks {
+        for inst in block.insts {
+            let .PromptPush { dst, handler, closed: true, multi: true, .. } = inst.op else { continue }
+            if dst != reg { continue }
+            let closures = suspend_closures(f)
+            let root = closures.code.lookup(callee) ?? return
+            let dispatch = closures.code.lookup(handler) ?? return
+            let sym = portable_prompt_sym(memo.syms.unit_name, reg)
+            let tag = memo_cb_tag(m, memo, f.def)?
+            let code = memo_closure_thunk_symbol(m, memo, root)?
+            let callback = memo_closure_thunk_symbol(m, memo, dispatch)?
+            let row = "$sym = hidden constant { ptr, ptr, ptr, ptr } { ptr $code, ptr $callback, ptr @cont_root_${tag}_$reg, ptr @cont_dispatch_${tag}_$reg }, align 8"
+            cont_push_decl_once(mut fe, global_row(sym, row, false))
+            return
+        }
+    }
+}
+
+priv fn portable_hash_ir(h: blood.Hash) -> str {
+    "[4 x i64] [i64 ${h.a}, i64 ${h.b}, i64 ${h.c}, i64 ${h.d}]"
+}
+
+priv fn portable_symbol_ir(s: SymbolHash) -> str {
+    portable_hash_ir(blood.Hash { a: s.a, b: s.b, c: s.c, d: s.d })
+}
+
+priv fn portable_schema_bytes(mut out: str, sym: str, bytes: [u8]) {
+    out.push("$sym = private constant [${bytes.len()} x i8] c\"")
+    for b in bytes {
+        out.push("\\")
+        push_hex_nibble_upper(mut out, b >> 4)
+        push_hex_nibble_upper(mut out, b & 15)
+    }
+    out.push("\"\n")
+}
+
+/// PortableSiteDesc starts with the full function id, logical ordinal, shot
+/// mode, schema id, edge identity, op ordinal and edge tag. The local binding
+/// follows, then reserved serialize, deserialize and partial cleanup pointers.
+/// Root records are separate because several prompts can reach one leaf.
+pub fn push_portable_registry(mut out: str, registry: PortableRegistry, target: LlvmTarget) fails { BodyGap } {
+    let .Some(fingerprint) = registry.fingerprint else { return }
+    let n = registry.sites.len()
+    let r = registry.roots.len()
+    let sites: Vec<str> = []
+    let roots: Vec<str> = []
+    let site_ty = "{ [4 x i64], i32, i32, [4 x i64], [4 x i64], i32, i32, ptr, ptr, ptr, ptr, ptr, i64 }"
+    out.push("\n")
+    for i in 0..n {
+        let site = registry.sites[i]
+        let key = site.schema.key
+        let unit = symbol_fn_syms(key.fn_id, .Infallible)?.unit_name
+        let local = portable_frame_sym(unit, key.logical_site_id)
+        let (edge, op, tag) = match site.schema.edge {
+            .Perform { effect, op } => (portable_hash_ir(effect), op, 1u32)
+            .Call { callee } => (portable_symbol_ir(callee), 0u32, 0u32)
+        }
+        let bytes = std.buf.new<u8>()
+        bind.Pack.pack(site.schema, mut bytes)
+        portable_schema_bytes(mut out, "@__blood_schema_$i", bytes.view_of())
+        out.push("$local = external hidden constant i8\n")
+        let name = "@__blood_portable_site_$i"
+        out.push("$name = private constant $site_ty { ${portable_symbol_ir(key.fn_id)}, i32 ${key.logical_site_id}, i32 2, ${portable_hash_ir(site.frame_schema_id)}, $edge, i32 $op, i32 $tag, ptr $local, ptr null, ptr null, ptr null, ptr @__blood_schema_$i, i64 ${bytes.len()} }, align 8\n")
+        sites.push("ptr $name")
+    }
+    for i in 0..r {
+        let root = registry.roots[i]
+        let unit = symbol_fn_syms(root.owner, .Infallible)?.unit_name
+        let local = portable_prompt_sym(unit, root.prompt)
+        let bytes = std.buf.new<u8>()
+        bind.Pack.pack(root, mut bytes)
+        portable_schema_bytes(mut out, "@__blood_root_schema_$i", bytes.view_of())
+        out.push("$local = external hidden constant i8\n")
+        let name = "@__blood_portable_root_$i"
+        out.push("$name = private constant { [4 x i64], [4 x i64], [4 x i64], ptr, ptr, i64 } { ${portable_symbol_ir(root.root)}, ${portable_symbol_ir(root.handler)}, ${portable_hash_ir(root.effect)}, ptr $local, ptr @__blood_root_schema_$i, i64 ${bytes.len()} }, align 8\n")
+        roots.push("ptr $name")
+    }
+    out.push("@__blood_portable_sites = private constant [$n x ptr] [${std.text.join(sites, ", ")}]\n")
+    out.push("@__blood_portable_roots = private constant [$r x ptr] [${std.text.join(roots, ", ")}]\n")
+    out.push("@__blood_portable_registry = constant { [4 x i64], i32, i32, ptr, ptr } { ${portable_hash_ir(fingerprint)}, i32 $n, i32 $r, ptr @__blood_portable_sites, ptr @__blood_portable_roots }, align 8\n")
+    push_portable_accessors(mut out, target)
+    push_sorted_used_list(mut out, "@llvm.used", ["@__blood_portable_registry", "@blood_portable_lookup", "@blood_portable_fingerprint"])
+}

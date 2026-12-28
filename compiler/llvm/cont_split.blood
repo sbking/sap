@@ -60,6 +60,7 @@ priv fn cont_prepare_split(
     if !lay.emit_ready || lay.has_errors || lay.sites.len() != dem.site_dst_slots.len() {
         return Option.None
     }
+    if !bind_frame_locations(m, mut memo, f, dem, mut lay) { return .None }
     for si in 0u64..lay.sites.len() {
         let sf = lay.sites[si]
         if sf.kind is FrameSiteKind.DirectPark { return Option.None }
@@ -209,6 +210,12 @@ pub fn cont_bind_emit_plan(
                 let flag = lay.drop_flags[flag_start + idx]
                 if flag.site_idx != si || flag.bit != bit || flag.slot != id {
                     fail BodyGap { reason: "drop flag does not match spilled slot" }
+                }
+                if sf.logical_site_id.is_some() {
+                    let at = sf.logical_index(fi) ?? fail BodyGap { reason: "conditional slot lacks a logical value" }
+                    if sf.locations[at].cell != .Slot(id) || !(sf.locations[at].occupancy is .Maybe) {
+                        fail BodyGap { reason: "logical occupancy does not match the conditional slot" }
+                    }
                 }
                 seen[idx] = true
             } else if field.ownership is .OwnedMaybe | .LinearMaybe {
@@ -588,6 +595,9 @@ priv fn cont_emit_frame_helpers(mut e: Emit, mut run: FnEmit, m: BirModule, entr
         let row = "$desc = private constant { ptr, ptr, i32, i16, i16 } { ptr $drop, ptr $clone, i32 ${sf.size}, i16 ${sf.state_id}, i16 0 }, align $width"
         cont_push_decl_once(mut run.state, global_row(desc, row, true))
         if sf.multishot {
+            if m.runtime.any({ row => row.name == "std.rt.cont_portable_lookup" }) {
+                portable_frame_binding(mut run.state, e.memo.syms.unit_name, active.layout, sf, desc)
+            }
             cont_emit_clone(mut run.state, run.ctx, m, mut e.memo, active.layout, sf, clone)?
         }
         run.state.allocas = [cells[i].clone() for i in 0..entry_allocas]

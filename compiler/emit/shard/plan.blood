@@ -906,6 +906,15 @@ priv fn emit_finish_direct_input_with(move prog: blood.query.ClosedBundle, const
 }
 
 priv fn emit_finish_direct_input_core(move prog: blood.query.ClosedBundle, const_by_hash: Map<blood.Hash, blood.link.UnitId>, move all_refs: Vec<Vec<Option<blood.link.DefRef>>>, flags: EmitFlags, move leaf_cands: Vec<LeafCandSummary>, move rel_hints: ReleaseShardHints, target: compiler.LlvmTarget, purpose: blood.drive_core.EmitPurpose, cc_path: str, cc: CcIdentity, objs_dir: str, emitter: compiler.UnitEmitterId, workers: u64, host_cache: Option<str>, nominal_labels: Map<blood.link.LayoutId, str>, drain_cache: bool, keep_rows: bool, move cached_entry: Option<CachedEntryUnit>, move cached_stamps: Option<CachedPlanStamps>, want_save: bool, omit_blames: bool, mut cache: Map<blood.link.UnitId, ResolvedCallee>) -> (ShardPlan, DirectEmitInput, blood.Hash, Vec<CachedFnRow>, Option<CachedEntryUnit>, Option<CachedPlanStamps>) fails { EmitFault } {
+    if flags.closed_multi {
+        prepare_portable_registry(mut prog)?
+    } else {
+        prog.portable = .None
+        for hook in blood.link.RT_HELPERS {
+            if hook.need is .ContPortable { let _ = prog.rt_by_name.remove(hook.name) }
+        }
+        prog.runtime.retain({ r => !(blood.link.rt_need_of(r.name) is .Some(.ContPortable)) })
+    }
     let RtContext { table: rt_table, bindings: rt_bindings, callees: rt_callees, failures: rt_failures } = emit_rt_context(prog, const_by_hash, mut cache)?
     let simd_isa = compiler.simd_isa_for(target, cc.flags.view_of()); let target_attrs = emit_target_cpu_attrs(cc)
     let apple_objc = emit_sigs_bind_objc(prog.sigs) || flags.unit_binds_objc
@@ -936,7 +945,7 @@ priv fn emit_finish_direct_input_core(move prog: blood.query.ClosedBundle, const
         if prog.entry is blood.query.BundleEntry.Tests { cases, .. } { for tc in cases { if !cache.contains(tc.unit_id) && prog.unit_by_id.get_cloned(tc.unit_id) is Option.Some(idx) { let _ = emit_resolve_callee_with(prog, idx, const_by_hash, mut cache)? } } }
         emit_prune_entry_nominals(mut prog, cache)
     }
-    let base_entry_key: Option<blood.Hash> = if want_save { emit_entry_cache_key(prog, const_by_hash, rt_table, flags, apple_objc, target_attrs, emitter, workers, mut cache)? } else { Option<blood.Hash>.None }
+    let base_entry_key: Option<blood.Hash> = if want_save && prog.portable.is_none() { emit_entry_cache_key(prog, const_by_hash, rt_table, flags, apple_objc, target_attrs, emitter, workers, mut cache)? } else { Option<blood.Hash>.None }
     let entry_key_opt: Option<blood.Hash> = match base_entry_key {
         Option.Some(k) if omit_blames => {
             let buf: Vec<u8> = []; bind.Pack.pack(k, mut buf.items)

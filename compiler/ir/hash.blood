@@ -191,7 +191,25 @@ pub struct EffectIdentity { pub declaration: Hash, pub applied: Hash }
 /// Ownership sees open bodies and their calls. Runtime lowering requires a closed application.
 pub enum EffectScope { Open, Apply(Vec<Hash>), Closed }
 
-priv fn effect_def(env: Sigs, owner: u32, path: SlotPath) -> Option<Hash> {
+/// A query's def table can contain store handles. Closed BIR crosses stores,
+/// so identify a declaration by its signed nominal origin and, for a service,
+/// the complete operation signature. Never pack Sig.hash (also a handle).
+priv fn effect_def(env: Sigs, owner: u32, path: SlotPath, scope: EffectScope) -> Option<Hash> {
+    if scope is .Closed {
+        let row = (if owner == std.u32.MAX { row_at(env, path) } else { row_from(env, owner, path) }) ?? return .None
+        let sig = env.sig_view(row.to_u64())
+        let bytes = std.buf.new<u8>()
+        match sig.node {
+            .Service => {
+                bind.Pack.pack(sig.generics, mut bytes)
+                bind.Pack.pack(sig.types, mut bytes)
+                bind.Pack.pack(sig.node, mut bytes)
+            }
+            .Struct { origin } | .Enum { origin } | .Refined { origin } => bind.Pack.pack(origin, mut bytes)
+            _ => return .None
+        }
+        return .Some(digest("blood.effect-declaration.v1", bytes.view_of()))
+    }
     if owner == std.u32.MAX { return def_at(env, path) }
     let row = row_from(env, owner, path) ?? return .None
     if row.to_u64() < env.defs.len() { .Some(env.defs[row.to_u64()]) } else { .None }
@@ -220,11 +238,11 @@ priv fn effect_type(env: Sigs, owner: u32, types: Types, id: TyId, scope: Effect
         let nominal: Option<Hash> = .None
         let shape = match node {
             .Named { slot } => {
-                nominal = .Some(effect_def(env, owner, slot) ?? return .None)
+                nominal = .Some(effect_def(env, owner, slot, scope) ?? return .None)
                 TyNode.Named { slot: SlotPath { slots: [] }, args: [] }
             }
             .Variant { slot, variant } => {
-                nominal = .Some(effect_def(env, owner, slot) ?? return .None)
+                nominal = .Some(effect_def(env, owner, slot, scope) ?? return .None)
                 TyNode.Variant { slot: SlotPath { slots: [] }, variant }
             }
             _ => ty_with_children(node, Vec.filled(kids.len(), TY_ZERO))
@@ -249,13 +267,27 @@ pub fn effect_scope(env: Sigs, types: Types, args: Vec<TyId>) -> Option<EffectSc
     .Some(.Apply(hashes))
 }
 
-/// The same identity crosses ownership summaries, lifted closures and BIR's four-word prompt key.
+/// Ownership compares open applications within its environment. Closed BIR
+/// compares the same applications independently of the environment's numbering.
 pub fn effect_identity(env: Sigs, types: Types, path: SlotPath, scope: EffectScope, owner: u32 = std.u32.MAX) -> Option<EffectIdentity> {
-    let declaration = effect_def(env, owner, path) ?? return .None
+    let declaration = effect_def(env, owner, path, scope) ?? return .None
     if path.effect_args.is_empty() { return .Some(EffectIdentity { declaration, applied: declaration }) }
     let args: Vec<Hash> = []
     for id in path.effect_args { args.push(effect_type(env, owner, types, id, scope) ?? return .None) }
     let bytes = std.buf.new<u8>()
     bind.Pack.pack(args, mut bytes)
     .Some(EffectIdentity { declaration, applied: derived_def_hash(declaration, "control-effect.v1", bytes.view_of()) })
+}
+
+/// Domain separation for the four independently compared suspension records.
+@derive(Copy)
+pub enum SuspensionDigest { Frame, Constant, Body, Program }
+
+pub fn suspension_digest(kind: SuspensionDigest, bytes: [u8]) -> Hash {
+    digest(match kind {
+        .Frame => "blood.continuation.frame.v1"
+        .Constant => "blood.continuation.constant.v1"
+        .Body => "blood.continuation.body.v1"
+        .Program => "blood.continuation.program.v1"
+    }, bytes)
 }

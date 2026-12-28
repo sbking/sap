@@ -743,6 +743,8 @@ pub struct BirAbortSite {
     pub block: u32
     pub inst: u32
     pub abort_block: u32
+    /// Zero-based checked CFG ordinal, preserved across pruning and register demotion.
+    pub logical_site_id: u32 = 0
     /// The checked suffix can be replayed, even when its prompt lives in another unit.
     pub multi: bool = false
     /// Owned slots certified immutable on every exit, including immediate abort.
@@ -783,6 +785,8 @@ pub struct BirModule {
     /// Effect summaries for callees whose own bodies this module does not hold (cross-unit
     /// stubs). A callee with a real body in `functions` is analyzed from its body instead.
     callee_effects: Map<u32, FnEffect> = Map.new(),
+    /// Derived after linking, once every reference has its final symbol and structural type.
+    pub portable: PortableRegistry = PortableRegistry {}
 }
 
 @derive(bind.Pack)

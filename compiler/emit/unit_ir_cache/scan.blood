@@ -368,6 +368,7 @@ priv fn emit_scan_merge(
     let proc = blood.link.ProcessUse.Absent
     let arena_pre_adopt = false
     let unit_binds_objc = false
+    let closed_multi = false
     let leaves: Vec<LeafCandSummary> = []
     let wops = if collect_leaves { Map.with_capacity<blood.link.UnitId, u64>(n) } else { Map.new<blood.link.UnitId, u64>() }
     let calls = if collect_leaves { Map.with_capacity<blood.link.UnitId, Vec<(blood.link.UnitId, u64)>>(n) } else { Map.new<blood.link.UnitId, Vec<(blood.link.UnitId, u64)>>() }
@@ -409,6 +410,7 @@ priv fn emit_scan_merge(
             continue
         }
         if tr.binds_objc { unit_binds_objc = true }
+        if tr.closed_multi { closed_multi = true }
         if ua { arena = ArenaUse.Used }
         if apa { arena_pre_adopt = true }
         if hhb { let _ = heap_budget_units.insert(cu.id) }
@@ -463,7 +465,7 @@ priv fn emit_scan_merge(
             step_cone: cones.step_cone, step_impure: cones.step_impure,
             arena_cone: cones.arena_cone, frame_cone: cones.frame_cone,
             alloc_cone: cones.alloc_cone, heap_budget_units, target_dead_units: dead,
-            unit_binds_objc,
+            unit_binds_objc, closed_multi,
         },
         leaves, hints: ReleaseShardHints { wops, calls, sites, has_sites: collect_leaves, make_fns, inline_class }, all_refs, hits, misses: n_misses,
     }
@@ -509,6 +511,7 @@ priv fn emit_scan_flags_specialized_with(
         emit_scan_persist_rows(objs_dir, path, rs.rows, move prior)
     }
     let may_sink: Vec<bool> = [r.may_sink for r in rs.rows]
+    if rs.rows.any({ row => row.target_reach.closed_multi }) { prepare_portable_registry(mut prog)? }
     let (touched, orig_n) = emit_specialize_owned(mut prog, may_sink)
     if touched.len() > 0u64 || prog.units.len() > orig_n {
         emit_scan_patch_units(prog, const_by_hash, emitter, workers, cache, mut rs, touched, orig_n)?

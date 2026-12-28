@@ -50,6 +50,8 @@ pub enum ConstTrap {
 
 /// A closed program, ready for sharded LLVM emission, stage-id hashing or VM test routing.
 pub struct ClosedBundle {
+    /// Derived only for an emission that reaches a closed multi-shot prompt.
+    pub portable: Option<compiler.PortableRegistry> = .None
     target: str
     rt_mode: compiler.RtMode = compiler.RtMode.Program
     entry_abi: compiler.EntryAbi = compiler.EntryAbi.Program
@@ -1044,4 +1046,27 @@ fn finish_closed_program_with_digests(target: str, entry_seed: CloseEntrySeed, m
         }
     }
     ClosedBundle { target: target.clone(), entry, units: final_units, unit_by_id, unit_by_hash, consts: final_consts, const_by_id, nominals, nominal_order, runtime, rt_by_name, sigs: all, def_rows }
+}
+
+/// One checked module for the VM and both emitters. A test binary has a
+/// program wrapper, but the BIR entry behind it is the report dispatcher.
+pub fn ClosedBundle.link_bir(prog: ClosedBundle, faults: blood.link.UnitFaults) -> blood.link.LinkedBir
+    fails { blood.Unsupported, std.Malformed, compiler.InvalidBir, compiler.BodyGap, blood.link.RtMissing } {
+    let (index, abi): (Option<u64>, compiler.EntryAbi) = match prog.entry {
+        .Main { entry_unit, .. } => (.Some(entry_unit), prog.entry_abi)
+        .Tests { dispatch_unit, .. } => (.Some(dispatch_unit), compiler.EntryAbi.Report)
+        .Exports => (Option<u64>.None, compiler.EntryAbi.Library)
+    }
+    let entry: Option<blood.Hash> = if index is .Some(i) {
+        if i >= prog.units.len() { fail compiler.BodyGap { reason: "entry unit index out of bounds" } }
+        .Some(prog.units[i].unit.id)
+    } else { .None }
+    let units: Vec<blood.link.LinkUnit> = [u.unit.clone() for u in prog.units]
+    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
+    let rt: Vec<blood.link.RtBinding> = Vec.with_capacity(prog.runtime.len())
+    for r in prog.runtime {
+        if r.unit_index >= prog.units.len() { fail compiler.BodyGap { reason: "runtime binding unit index out of bounds" } }
+        rt.push(blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content })
+    }
+    blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, abi, entry, .AllowWithProof, faults)?
 }

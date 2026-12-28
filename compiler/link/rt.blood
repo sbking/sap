@@ -10,10 +10,11 @@ pub struct RtMissing { names: Vec<str>, gap: blood.Unsupported }
 
 /// Why the emitter asks for a runtime helper. Runtime spelling has one home in RT_HELPERS.
 @derive(Eq, Copy)
-pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation { clone: bool }, ContPrefix }
+pub enum RtNeed { Args, BufGlue, Flush, Grow, Regrow, AllocExact, StrGlue, Append, Equal, Slice, Join, Char, CopyBytes, Utf8, Arena, Clock, WallClock, PrintF64, PrintI64, PrintU64, PrintStr, CellGlue, RtAlloc, RtFree, BoxAlloc, Continuation { clone: bool }, ContPrefix, ContPortable }
 /// One runtime helper: its std.rt name and why the emitter asks for it.
 pub struct RtName { name: str, need: RtNeed }
 
+pub const RT_CONT_PORTABLE_LOOKUP: str = "std.rt.cont_portable_lookup"
 pub const RT_CLOCK: str = "std.rt.monotonic_ns";
 pub const RT_WALL: str = "std.rt.wall_ns";
 priv const RT_BUF_FREE_SIZED: str = "std.rt.buf_free_sized";
@@ -25,7 +26,7 @@ priv const RT_CONT_CLONE: RtNeed = .Continuation { clone: true }
 /// declares errors gets a writer-synthesized fail exit (a report also prints its result) that
 /// no body op names, so the driver walks them into the order and supply exactly then
 /// (rt_print_roots behind program_entry_fails) — an infallible program binds none and keeps its bytes.
-pub const RT_HELPERS: [RtName; 43] = [
+pub const RT_HELPERS: [RtName; 45] = [
     RtName { name: "std.rt.arg_at", need: RtNeed.Args },
     RtName { name: "std.rt.arena_alloc", need: RtNeed.Arena },
     RtName { name: "std.rt.arena_release", need: RtNeed.Arena },
@@ -71,6 +72,8 @@ pub const RT_HELPERS: [RtName; 43] = [
     RtName { name: "std.rt.cont_prefix_alloc", need: .ContPrefix },
     RtName { name: "std.rt.cont_prefix_retain", need: .ContPrefix },
     RtName { name: "std.rt.cont_prefix_release", need: .ContPrefix },
+    RtName { name: RT_CONT_PORTABLE_LOOKUP, need: .ContPortable },
+    RtName { name: "std.rt.cont_portable_fingerprint", need: .ContPortable },
 ]
 
 /// One C call link rewrites into a Blood helper: the symbol the emitter never declares
@@ -197,6 +200,7 @@ pub fn rt_need_bit(need: RtNeed) -> u64 {
         RtNeed.BoxAlloc => 268435456
         RtNeed.Continuation { clone } => if clone { 1073741824 } else { 536870912 }
         RtNeed.ContPrefix => 2147483648
+        RtNeed.ContPortable => 4294967296
     }
 }
 
@@ -269,6 +273,7 @@ pub fn rt_op_bits(op: compiler.BirOp) -> u64 {
         compiler.BirOp.BufStrView => rt_need_bit(RtNeed.Utf8) | rt_need_bit(RtNeed.CopyBytes)
         compiler.BirOp.ArenaAllocSlice => rt_need_bit(RtNeed.Arena)
         compiler.BirOp.RtFreeGuarded => rt_need_bit(RtNeed.RtFree)
+        .PromptPush { closed: true, multi: true, .. } => rt_need_bit(RT_CONT) | rt_need_bit(.ContPortable)
         .ContResume { multi: true, by_move: false, .. } => rt_need_bit(RT_CONT) | rt_need_bit(RT_CONT_CLONE)
         .PromptPush | .PromptPop | .EffectPerform | .ContResume | .ContAbort => rt_need_bit(RT_CONT)
         _ => 0

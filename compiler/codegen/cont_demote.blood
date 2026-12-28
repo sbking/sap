@@ -26,6 +26,9 @@ namespace compiler
 
 /// Output of [[cont_demote_regs]].
 pub struct ContDemoteResult {
+    /// Locations in checked order, before scalar registers acquired spill slots.
+    pub logical: Vec<Vec<FrameLocation>> = [],
+    pub reg_to_slot: Vec<u64> = [],
     pub function: BirFunction,
     /// Input `sites` with `inst_idx` shifted to account for inserted `LoadPlace`/`StorePlace` ops
     /// (in the same sorted 1-based order as `layout.sites`).
@@ -247,6 +250,7 @@ priv fn cont_demote_regs(
             function: f.clone(),
             sites: move sorted_sites,
             site_dst_slots: move site_dst_slots,
+            logical: [s.locations.clone() for s in lay.sites], reg_to_slot,
             demoted_count: 0u64,
             issues: [],
             has_errors: false,
@@ -463,6 +467,7 @@ priv fn cont_demote_regs(
         function: move out_fn,
         sites: move remapped_sites,
         site_dst_slots: move site_dst_slots,
+        logical: [s.locations.clone() for s in lay.sites], reg_to_slot,
         demoted_count,
         issues: [],
         has_errors: false,

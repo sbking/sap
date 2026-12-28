@@ -1,0 +1,229 @@
+/// Logical identities are resolved after link, before any target rewrites.
+namespace compiler
+
+@derive(Eq, Hash, bind.Pack, Copy)
+pub struct PortableSiteKey {
+    pub fn_id: SymbolHash
+    pub logical_site_id: u32
+}
+
+@derive(Eq, bind.Pack, Copy)
+pub enum LogicalCell { Reg(u32), Slot(u32) }
+
+@derive(Eq, bind.Pack, Copy)
+pub enum Occupancy { Always, Maybe { bit: u32 } }
+
+/// An ordinal indexes both the wire value and each backend's location table.
+@derive(Eq, bind.Pack, Copy)
+pub struct LogicalValue {
+    pub cell: LogicalCell
+    pub occupancy: Occupancy
+    pub codec: StateAbiHash
+}
+
+@derive(Eq, bind.Pack, Copy)
+pub enum SuspensionEdge {
+    Call { callee: SymbolHash }
+    Perform { effect: blood.Hash, op: u32 }
+}
+
+@derive(Eq, bind.Pack)
+pub struct FrameSchema {
+    pub key: PortableSiteKey
+    pub edge: SuspensionEdge
+    pub resume: StateAbiHash
+    pub payloads: Vec<StateAbiHash>
+    pub values: Vec<LogicalValue>
+    /// Little-endian bitmaps reachable together through the checked control flow.
+    /// No conditional values means one valid empty bitmap.
+    pub legal_occupancy: Vec<Vec<u8>>
+}
+
+pub fn FrameSchema.id(schema: FrameSchema) -> blood.Hash {
+    let bytes = std.buf.new<u8>()
+    bind.Pack.pack(schema, mut bytes)
+    blood.suspension_digest(.Frame, bytes.view_of())
+}
+
+pub struct PortableSite {
+    pub schema: FrameSchema
+    pub frame_schema_id: blood.Hash
+    /// The VM's continuation PC is one past this instruction.
+    pub pc: SuspendCallSite
+}
+
+@derive(Eq, Copy)
+pub enum PortableRejection {
+    Borrow, RawPointer, Function, InteriorMutable, LinearResource, Continuation,
+    ForeignHandle, UnsupportedType, NestedPrompt, UnknownCallee, MissingOwnership,
+    OccupancyLimit, InconsistentSite, WrongEffect,
+}
+
+@derive(Eq, Copy)
+pub enum PortableSubject { RootInput(u32), Result, Resume, Payload(u32), Field(LogicalCell), Frame }
+
+pub struct PortableIssue {
+    pub owner: SymbolHash
+    pub prompt: u32
+    pub reason: PortableRejection
+    pub fn_id: SymbolHash
+    pub site: Option<u32> = .None
+    pub subject: PortableSubject = .Frame
+}
+
+/// Multiple roots can share the same leaf. Keep the root-specific topology
+/// separate from the unique (function, site) key.
+@derive(bind.Pack)
+pub struct PortableRoot {
+    pub owner: SymbolHash
+    pub prompt: u32
+    pub root: SymbolHash
+    pub handler: SymbolHash
+    pub effect: blood.Hash
+    pub inputs: Vec<StateAbiHash>
+    pub result: StateAbiHash
+    pub sites: Vec<PortableSiteKey>
+}
+
+pub struct PortableRegistry {
+    pub fingerprint: Option<blood.Hash> = .None
+    pub roots: Vec<PortableRoot> = []
+    pub rejected: Vec<PortableIssue> = []
+    pub sites: Vec<PortableSite> = []
+}
+
+pub fn PortableRegistry.lookup(registry: PortableRegistry, key: PortableSiteKey) -> Option<view PortableSite> {
+    for site in registry.sites {
+        if site.schema.key == key { return .Some(site) }
+    }
+    .None
+}
+
+pub fn PortableRegistry.at_pc(registry: PortableRegistry, pc: SuspendCallSite) -> Option<view PortableSite> {
+    for site in registry.sites {
+        if site.pc == pc { return .Some(site) }
+    }
+    .None
+}
+
+/// Only closed structural values get the v1 codec. A private word in an
+/// authenticated C handle is an address even when its BIR type is u64.
+pub fn portable_rejection(env: LayoutEnv, ty: u32) -> Option<PortableRejection> {
+    let pending: Vec<u32> = [ty]
+    let seen = Set.new<u32>()
+    while !pending.is_empty() {
+        let id = pending.pop() ?? break
+        if !seen.insert(id) { continue }
+        if id.to_u64() >= env.types.len() { return .Some(.UnsupportedType) }
+        match env.types[id.to_u64()] {
+            .Unit | .Bool | .Str => ()
+            .Scalar { scalar } => if scalar is .F16 { return .Some(.UnsupportedType) }
+            .Tuple { items } => for item in items { pending.push(item) }
+            .Buf { elem } | .Array { elem } => pending.push(elem)
+            .View | .Mut | .Slice => return .Some(.Borrow)
+            .Fn | .Closure => return .Some(.Function)
+            .RuntimeCell => return .Some(.InteriorMutable)
+            .Simd => return .Some(.UnsupportedType)
+            .Struct { def } => {
+                let .Some(s) = env.structs.get_view(def) else { return .Some(.UnsupportedType) }
+                if s.interior_mut { return .Some(.InteriorMutable) }
+                if s.linear {
+                    if s.fields.len() == 1 && s.fields[0].private && s.fields[0].name == "handle" { return .Some(.Continuation) }
+                    return .Some(.LinearResource)
+                }
+                if is_transparent_u64_row(s, env.types) {
+                    return .Some(if s.fields[0].name == "addr" { .RawPointer } else { .ForeignHandle })
+                }
+                if s.repr is .TargetInt | .Union { return .Some(.ForeignHandle) }
+                for field in s.fields { pending.push(field.ty) }
+            }
+            .Enum { def } => {
+                let .Some(e) = env.enums.get_view(def) else { return .Some(.UnsupportedType) }
+                if e.linear { return .Some(.LinearResource) }
+                for variant in e.variants { for field in variant.fields { pending.push(field.ty) } }
+            }
+        }
+    }
+    .None
+}
+
+/// Apply exactly the definite writes LLVM emits to its occupancy cells.
+/// Maybe at a join preserves the path's real bit. An initialized () is occupied.
+pub fn update_occupancy(mut occupied: Vec<bool>, op: BirOp, changes: Vec<SlotChange>) {
+    if op is .StorePlace { place, .. } && place.projections.is_empty() {
+        occupied[place.root.to_u64()] = true
+    }
+    for change in changes {
+        if !(change.state is .Maybe) { occupied[change.slot.to_u64()] = change.state is .Init }
+    }
+}
+
+pub fn initial_occupancy(f: BirFunction) -> Vec<bool> {
+    let occupied = Vec.filled(f.slots.len(), false)
+    for p in f.params { occupied[p.slot.to_u64()] = true }
+    occupied
+}
+
+pub fn FrameSchema.bitmap(schema: FrameSchema, occupied: Vec<bool>) -> Option<Vec<u8>> {
+    let bits: Vec<u8> = []
+    for value in schema.values {
+        let .Maybe(bit) = value.occupancy else { continue }
+        let .Slot(slot) = value.cell else { return .None }
+        if slot.to_u64() >= occupied.len() { return .None }
+        let index = bit.to_u64() >> 3
+        if index == bits.len() { bits.push(0) }
+        if occupied[slot.to_u64()] { bits[index] |= 1u8 << (bit & 7).to_u8() }
+    }
+    .Some(bits)
+}
+
+pub fn LogicalCell.ty(cell: LogicalCell, f: BirFunction) -> u32 {
+    match cell {
+        .Slot(id) => f.slots[id.to_u64()].ty
+        .Reg(id) => f.reg_types[id.to_u64()]
+    }
+}
+
+/// The dataflow join's Maybe is a set of *joint* states. Carry the actual
+/// path bits through loops until each block has seen every incoming mask.
+/// Only the site's conditional slots distinguish paths. Refuse a state
+/// explosion instead of widening the set to include impossible snapshots.
+priv fn reachable_occupancy(f: BirFunction, pc: SuspendCallSite, schema: FrameSchema) -> Option<Vec<Vec<u8>>> {
+    if !schema.values.any({ v => v.occupancy is .Maybe }) { return .Some([[]]) }
+    let .Some(own) = f.counted else { return .None }
+    let index = Map.new<u32, u64>()
+    let seen: Vec<Vec<Vec<u8>>> = []
+    for bi in 0..f.blocks.len() {
+        index.insert(f.blocks[bi].id, bi)
+        seen.push([])
+    }
+    let pending: Vec<(u64, Vec<bool>)> = [(0, initial_occupancy(f))]
+    let succ: Vec<u64> = []
+    let masks: Vec<Vec<u8>> = []
+    while !pending.is_empty() {
+        let (bi, occupied) = pending.pop() ?? break
+        let incoming = schema.bitmap(occupied) ?? return .None
+        if seen[bi].contains(incoming) { continue }
+        if seen[bi].len() >= 4096 { return .None }
+        seen[bi].push(move incoming)
+        let block = f.blocks[bi]
+        for ii in 0..block.insts.len() {
+            update_occupancy(mut occupied, block.insts[ii].op, own.blocks[bi].insts[ii].changes)
+            if block.id == pc.block_id && ii == pc.inst_idx.to_u64() {
+                let mask = schema.bitmap(occupied) ?? return .None
+                if !masks.contains(mask) { masks.push(move mask) }
+            }
+        }
+        push_term_succs(block.term, index, mut succ)
+        for next in succ { pending.push((next, occupied.clone())) }
+    }
+    if masks.is_empty() { return .None }
+    masks.sort_by(|a: Vec<u8>, b: Vec<u8>| -> std.Ordering {
+        for i in 0..a.len() {
+            if a[i] < b[i] { return .Less }
+            if a[i] > b[i] { return .Greater }
+        }
+        .Equal
+    })
+    .Some(move masks)
+}

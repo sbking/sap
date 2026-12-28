@@ -1,0 +1,118 @@
+/// Fingerprint the linked program before target pruning or specialization.
+/// Local register, slot and block indices describe IR dataflow. External ids
+/// are relocations, replaced by the symbol or structural digest they name.
+namespace compiler
+
+priv fn portable_const(m: BirModule, env: LayoutEnv, def: u32) -> Option<blood.Hash> {
+    let root = for row in m.consts { if row.def == def { break row.value } } else { return .None }
+    let id = root ?? return .None
+    let hashes = Map.new<u32, blood.Hash>()
+    let pending: Vec<u32> = [id]
+    while !pending.is_empty() {
+        let key = pending[pending.len() - 1]
+        let node = m.baked[key.to_u64()].clone()
+        let children: Vec<u32> = []
+        let bytes = std.buf.new<u8>()
+        match node {
+            .Struct { def: nominal, fields } | .Enum { def: nominal, fields, .. } => {
+                bind.Pack.pack(state_abi_hash(env, nominal) ?? return .None, mut bytes)
+                for field in fields { children.push(field.value) }
+            }
+            .Tuple { items } | .Array { items } => children = items.clone()
+            _ => ()
+        }
+        let missing = for child in children {
+            if child >= key { return .None }
+            if hashes.lookup(child) is .Some(h) { bind.Pack.pack(h, mut bytes) }
+            else { pending.push(child); break true }
+        } else { false }
+        if missing { continue }
+        let normalized: BirConstNode = match move node {
+            .Struct { fields, .. } => {
+                for field in mut fields { field.value = 0 }
+                .Struct { def: 0, fields }
+            }
+            .Enum { fields, variant, .. } => {
+                for field in mut fields { field.value = 0 }
+                .Enum { def: 0, fields, variant }
+            }
+            .Tuple => .Tuple([])
+            .Array => .Array([])
+            other => move other
+        }
+        bind.Pack.pack(normalized, mut bytes)
+        hashes.insert(key, blood.suspension_digest(.Constant, bytes.view_of()))
+        let _ = pending.pop() ?? return .None
+    }
+    hashes.lookup(id)
+}
+
+priv fn portable_body(
+    m: BirModule, env: LayoutEnv, f: BirFunction, maps: BirIdMap, mut pending: Vec<u32>,
+) -> Option<blood.Hash> {
+    let bytes = std.buf.new<u8>()
+    bind.Pack.pack(f.overflow, mut bytes)
+    bind.Pack.pack(f.params.len(), mut bytes)
+    for param in f.params {
+        bind.Pack.pack(param.slot, mut bytes)
+        bind.Pack.pack(param.convention, mut bytes)
+    }
+    bind.Pack.pack(state_abi_hash_ty(env, f.return_type) ?? return .None, mut bytes)
+    bind.Pack.pack(f.slots.len(), mut bytes)
+    for slot in f.slots { bind.Pack.pack(state_abi_hash_ty(env, slot.ty) ?? return .None, mut bytes) }
+    bind.Pack.pack(f.reg_types.len(), mut bytes)
+    for ty in f.reg_types { bind.Pack.pack(state_abi_hash_ty(env, ty) ?? return .None, mut bytes) }
+    let operands: Vec<OpOperand> = []
+    for block in f.blocks {
+        bind.Pack.pack(block.id, mut bytes)
+        bind.Pack.pack(block.insts.len(), mut bytes)
+        for inst in block.insts {
+            bind.Pack.pack(map_ids(inst.op, maps), mut bytes)
+            operands.clear()
+            bir_op_operands(inst.op, mut operands)
+            for operand in operands {
+                match operand {
+                    .Type(id) => bind.Pack.pack(state_abi_hash_ty(env, id) ?? return .None, mut bytes)
+                    .Layout(id) => bind.Pack.pack(state_abi_hash(env, id) ?? return .None, mut bytes)
+                    .Callee(id) => {
+                        bind.Pack.pack(ref_sym_for_def(m, id) ?? return .None, mut bytes)
+                        pending.push(id)
+                    }
+                    .Const(id) => bind.Pack.pack(portable_const(m, env, id) ?? return .None, mut bytes)
+                    .Quote => return .None
+                }
+            }
+        }
+        bind.Pack.pack(block.term, mut bytes)
+    }
+    .Some(blood.suspension_digest(.Body, bytes.view_of()))
+}
+
+priv fn portable_bodies(
+    m: BirModule, env: LayoutEnv, index: Map<u32, u64>, move pending: Vec<u32>,
+) -> Option<Vec<(SymbolHash, blood.Hash)>> {
+    let visited = Set.new<u32>()
+    let maps = BirIdMap { regs: [], slots: [], types: Vec.filled(m.types.len(), 0), defs: Vec.filled(m.refs.len(), 0) }
+    let bodies: Vec<(SymbolHash, blood.Hash)> = []
+    while !pending.is_empty() {
+        let def = pending.pop() ?? break
+        if !visited.insert(def) { continue }
+        let fi = index.lookup(def) ?? return .None
+        let sym = ref_sym_for_def(m, def) ?? return .None
+        let hash = portable_body(m, env, m.functions[fi].function, maps, mut pending) ?? return .None
+        bodies.push((sym, hash))
+    }
+    bodies.sort_by_key(|p: (SymbolHash, blood.Hash)| -> str { symbol_hex(p.0, 64) })
+    .Some(move bodies)
+}
+
+priv fn portable_program(
+    m: BirModule, env: LayoutEnv, index: Map<u32, u64>, registry: PortableRegistry, move pending: Vec<u32>,
+) -> Option<blood.Hash> {
+    let bodies = portable_bodies(m, env, index, move pending) ?? return .None
+    let bytes = std.buf.new<u8>()
+    bind.Pack.pack(bodies, mut bytes)
+    bind.Pack.pack(registry.roots, mut bytes)
+    for site in registry.sites { bind.Pack.pack(site.frame_schema_id, mut bytes) }
+    .Some(blood.suspension_digest(.Program, bytes.view_of()))
+}

@@ -1,7 +1,7 @@
 /// Single-source BIR wire envelope, packed cursor helpers, and the frame reader.
 namespace compiler;
 
-pub const WIRE_VERSION: u8 = 34
+pub const WIRE_VERSION: u8 = 35
 
 /// Maximum BIR wire envelope or frame size in bytes (512 MiB, matching `blood.codec.DERIVED_FRAME_MAX`).
 priv const MAX_WIRE_BYTES: u64 = 536_870_912
@@ -400,6 +400,7 @@ priv fn build_checked_wire(move env: BirWireEnvelope, move functions: Vec<BirFun
         strings: env.strings, refs: env.refs, types: env.types, baked: env.baked, bytes: std.buf.new<u8>(),
     }
     validate_envelope_bounds(module, env.library, n_frames)?
+    module.portable = portable_registry(module)
     BirDecodedWire { wire: BirWire { target: env.target, entry_abi: env.entry_abi, arena_capacity_bytes: env.arena_capacity_bytes, unchecked_bounds: env.unchecked_bounds, module, library: env.library }, frames }
 }
 
@@ -563,7 +564,9 @@ priv fn validate_function_header_and_tail(f: BirFunction, nr: u32, nt: u32, nr64
         let caps = f.call_caps[ci].caps
         if !ids_under(caps.provides, nr64) || (caps.implements is Option.Some(value) && value >= nr) { fail std.Malformed { at: start } }
     }
+    let site_ids = Set.new<u32>()
     for site in f.abort_sites {
+        if site.multi && !site_ids.insert(site.logical_site_id) { fail std.Malformed { at: start } }
         if !ids_under(site.shared_slots, f.slots.len()) || (!site.multi && !site.shared_slots.is_empty()) {
             fail std.Malformed { at: start }
         }

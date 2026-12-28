@@ -1,0 +1,171 @@
+namespace compiler
+
+/// Two mutually exclusive cleanup owners, a shared prefix and a register
+/// that will acquire a spill slot. The logical site ids deliberately do not
+/// agree with the physical state numbering.
+priv fn portable_fixture(value: u64) -> BirModule {
+    let m = empty_module()
+    m.types = [.Unit, ty_scalar(.U64), ty_scalar(.U8), ty_buf(1), .Bool,
+        .Fn { params: [], ret: 1 }, .Fn { params: [BirFnParam { ty: 1, convention: .Move }], ret: 1 },
+        .Str, .Struct(4), .Enum(5)]
+    for name in ["sample.run", "sample.body", "sample.leaf", "sample.handler"] {
+        let _ = fl_t_ref(mut m, name)
+    }
+    m.refs.push(.Layout { id: layout_hash_str("row") })
+    m.refs.push(.Layout { id: layout_hash_str("choice") })
+    m.structs = [BirStructDef { def: 4, fields: fields([("items", 3), ("title", 7)]), field_ranges: no_ranges() }]
+    m.enums = [BirEnumDef { def: 5, group: [], variants: [
+        BirVariantDef { name: "Empty", fields: [], field_ranges: [] },
+        BirVariantDef { name: "Row", fields: fields([("value", 8)]), field_ranges: no_ranges() },
+    ] }]
+    let effect = as_def(1, 2, 3, 4)
+    let owner = cst_handle(0, 1, 3, effect, .Branch)
+    owner.blocks[0].insts[2].op = .PromptPush { dst: 2, handler: 0, effect, multi: true, closed: true, tail: false }
+    let unwind = BirBlock { id: 4, label: "abort", loop_origin: .None, insts: [], term: .Interrupt { origin: .None } }
+    let body = fl_t_fn(1, 1, [1, 1, 1], [], [], [
+        fl_t_ret(0, [fl_t_c64(0, value), fl_t_inst(.Call { dst: 1, callee: 2, args: [] }), cst_add(2, 0, 1)], 2),
+        unwind.clone(),
+    ], .Some(fl_t_plain_own(3, 0, [3, 0])))
+    body.abort_sites = [BirAbortSite { block: 0, inst: 1, abort_block: 4, multi: true, logical_site_id: 77 }]
+    let own = fl_t_plain_own(7, 3, [3, 2, 2, 3, 0])
+    let slots = [BirSlot { id, name: "owner", ty: 3, kind: .Local } for id in 0u32..3u32]
+    let blocks: Vec<BirBlock> = []
+    for i in 0u32..3u32 {
+        let block = i.to_u64()
+        let place = BirPlace { root: i, projections: [] }
+        let fill = fl_t_inst(.StorePlace { place: place.clone(), src: i })
+        fill.ownership = .Some(.Fill { access: .Root { at: place }, src: .Consume { reg: i } })
+        let insts: Vec<BirInst> = [fl_t_inst(.BufNew { dst: i, elem_ty: 1 }), fill]
+        let term: BirTerminator = if i == 0 {
+            insts.push(fl_t_inst(.Const { dst: 3, value: .Bool(true) }))
+            .Branch { cond: 3, then_bb: 1, else_bb: 2, weights: .None }
+        } else {
+            own.blocks[block].entry[0] = .Init
+            .Jump { target: 3 }
+        }
+        own.blocks[block].insts[1].changes = [SlotChange { slot: i, state: .Init }]
+        own.blocks[block].insts[1].dead_uses = [i]
+        own.blocks[block].insts[1].single_use_dead = [i]
+        blocks.push(BirBlock { id: i, label: "init", insts, term, loop_origin: .None })
+    }
+    blocks.push(fl_t_ret(3, [
+        fl_t_inst(.EffectPerform { dst: 4, effect, op: 8, args: [] }),
+        fl_t_inst(.BufLen { dst: 5, source: .Place { place: BirPlace { root: 0, projections: [] } } }),
+        cst_add(6, 4, 5),
+    ], 6))
+    blocks.push(unwind)
+    own.blocks[3].entry = [.Init, .Maybe, .Maybe]
+    own.blocks[4].entry = [.Init, .Maybe, .Maybe]
+    let leaf = fl_t_fn(2, 1, [3, 3, 3, 4, 1, 1, 1], slots, [], blocks, .Some(own))
+    leaf.abort_sites = [BirAbortSite { block: 3, inst: 0, abort_block: 4, multi: true, logical_site_id: 11, shared_slots: [0] }]
+    let handler = fl_t_fn(3, 1, [1], [], [], [fl_t_ret(0, [fl_t_c64(0, 0)], 0)], .Some(fl_t_plain_own(1, 0, [1])))
+    m.functions = [BirFunctionEntry { def: 0, function: owner }, BirFunctionEntry { def: 1, function: body },
+        BirFunctionEntry { def: 2, function: leaf }, BirFunctionEntry { def: 3, function: handler }]
+    m
+}
+
+test "portable program fingerprint follows the body while symbol and frame schema stay fixed" {
+    let original = portable_registry(portable_fixture(41))
+    let changed = portable_registry(portable_fixture(42))
+    assert original.fingerprint.is_some() && changed.fingerprint.is_some()
+    assert original.sites.len() == 2 && changed.sites.len() == 2
+    for i in 0..2 {
+        assert original.sites[i].schema == changed.sites[i].schema
+        assert original.sites[i].frame_schema_id == changed.sites[i].frame_schema_id
+    }
+    assert original.fingerprint != changed.fingerprint
+}
+
+test "portable checked sites agree with native and wasm split maps including conditional cleanup and sharing" {
+    let m = portable_fixture(17)
+    let registry = portable_registry(m)
+    assert registry.rejected.is_empty() && registry.sites.len() == 2 && registry.roots.len() == 1
+    let key = PortableSiteKey { fn_id: symbol_hash(public_symbol("sample.leaf")), logical_site_id: 11 }
+    let .Some(leaf) = registry.lookup(key) else { assert false; return }
+    assert leaf.schema.values.len() == 3
+    assert leaf.schema.values[0].occupancy == .Always
+    assert leaf.schema.values[1].occupancy == .Maybe(0)
+    assert leaf.schema.values[2].occupancy == .Maybe(1)
+    assert leaf.schema.legal_occupancy == [[1u8], [2u8]]
+    let changed = leaf.schema.clone()
+    changed.values[2].occupancy = .Always
+    assert changed.id() != leaf.frame_schema_id
+    for width in [PtrWidth.B32, PtrWidth.B64] {
+        let memo = abi_memo_at(m, width)
+        for site in registry.sites {
+            let f = m.functions[site.pc.fn_def.to_u64()].function
+            let cfg = FrameLayoutConfig { clean_return_defs: fl_clean_returns(m, memo) }
+            let .Some((_, req)) = cont_prepare_split(m, mut memo, f, [site.pc], cfg) else { assert false; return }
+            let sf = req.layout.sites[0]
+            assert sf.state_id == 1 && sf.logical_site_id == .Some(site.schema.key.logical_site_id)
+            assert sf.locations.len() == site.schema.values.len()
+            for i in 0..sf.locations.len() {
+                let location = sf.locations[i]
+                assert location.cell == site.schema.values[i].cell && location.occupancy == site.schema.values[i].occupancy
+                let .Some(at) = location.field else { assert false; return }
+                assert sf.logical_index(at) == .Some(i)
+                let field = req.layout.fields[at]
+                if location.occupancy is .Maybe(bit) { assert field.drop_flag_bit == .Some(bit) }
+                if location.cell is .Slot(0) { assert field.shared && field.size == ptr_bytes(width) }
+                if location.cell is .Reg { assert field.kind is .Slot }
+            }
+        }
+    }
+}
+
+test "portable analysis reports a specific root and rejects nested prompts without invalidating in-memory BIR" {
+    let m = portable_fixture(1)
+    m.functions[2].function.blocks[0].insts.push(fl_t_inst(.PromptPush {
+        dst: 2, handler: 0, effect: as_def(9, 8, 7, 6), multi: false, tail: false,
+    }))
+    let registry = portable_registry(m)
+    assert registry.fingerprint.is_none() && registry.sites.is_empty()
+    assert registry.rejected.len() == 1 && registry.rejected[0].reason == .NestedPrompt
+    assert registry.rejected[0].fn_id == symbol_hash(public_symbol("sample.leaf"))
+    assert m.functions[2].function.abort_sites[0].multi
+}
+
+test "portable eligibility names the rejected input, cleanup owner and operation payload" {
+    let m = portable_fixture(1)
+    let p = BirParam { name: "x", slot: 0, ty: 3, convention: .Read }
+    m.functions[1].function.params = [p]
+    let borrowed = portable_registry(m)
+    assert borrowed.rejected.len() == 1 && borrowed.rejected[0].reason == .Borrow
+    assert borrowed.rejected[0].subject == .RootInput(0)
+    m.functions[1].function.params.clear()
+    m.functions[2].function.slots[1].ownership = .LendingTemp(0)
+    let lent = portable_registry(m)
+    assert lent.rejected.len() == 1 && lent.rejected[0].reason == .Borrow
+    assert lent.rejected[0].site == .Some(11) && lent.rejected[0].subject == .Field(.Slot(1))
+    m.functions[2].function.slots[1].ownership = .Ordinary
+    m.functions[2].function.slots[1].ty = 8
+    m.structs[0].linear = true
+    let linear = portable_registry(m)
+    assert linear.rejected.len() == 1 && linear.rejected[0].reason == .LinearResource
+    assert linear.rejected[0].subject == .Field(.Slot(1)) && linear.roots.is_empty()
+    m.structs[0].linear = false
+    let payload = BirCallArg.ByValue { reg: 3, convention: .Inout }
+    m.functions[2].function.blocks[3].insts[0].op = .EffectPerform { dst: 4, effect: as_def(1, 2, 3, 4), op: 8, args: [payload] }
+    let inout = portable_registry(m)
+    assert inout.rejected.len() == 1 && inout.rejected[0].reason == .Borrow
+    assert inout.rejected[0].subject == .Payload(0)
+    m.functions[2].function.blocks[3].insts[0].op = .EffectPerform { dst: 4, effect: as_def(1, 2, 3, 5), op: 8, args: [] }
+    let other = portable_registry(m)
+    assert other.rejected.len() == 1 && other.rejected[0].reason == .WrongEffect
+    assert other.fingerprint.is_none() && other.sites.is_empty()
+}
+
+test "portable body and schema ids survive function table order and type renumbering" {
+    let m = portable_fixture(3)
+    let before = portable_registry(m)
+    m.functions.reverse()
+    m.types.push(ty_scalar(.U64))
+    for row in mut m.functions {
+        for id in mut row.function.reg_types { if id == 1 { id = 10 } }
+        if row.function.return_type == 1 { row.function.return_type = 10 }
+    }
+    let after = portable_registry(m)
+    assert before.fingerprint.is_some() && before.fingerprint == after.fingerprint
+    assert before.sites.len() == after.sites.len()
+    for i in 0..before.sites.len() { assert before.sites[i].schema == after.sites[i].schema }
+}

@@ -55,6 +55,8 @@ priv struct EventRow { priv gen: u32 = 0, priv event: Option<EffEvent> = .None, 
 /// `depth_from` is the guest-stack index `frames[0]` stood at. A multi-shot entry stays the base
 /// every `resume(mut k, ..)` copies, so its shots share these pools.
 priv struct DetachedCont {
+    /// Outermost first, only when the entire path has certified logical sites.
+    priv portable: Vec<PortableFrame> = [],
     priv frames: Vec<EvalResume>,
     priv active: EvalFrame,
     priv active_pc: EvalPc,
@@ -408,6 +410,9 @@ priv fn eff_perform(m: compiler.BirModule, mut bc: ByteCode, effect: compiler.De
         prompt_effect: matched_effect, prompt_handler: matched_handler.clone(), prompt_multi: matched_multi, prompt_tail: matched_tail,
         inner, base_env: stack_env, alloc, steps, copies, alloc_from, step_from, copy_from, depth_from: d + 1, fiber: fib.cur,
     }
+    if matched_multi && !m.portable.sites.is_empty() {
+        cont.portable = eff_portable_frames(m, cont, op)
+    }
     let cid = eff_cont_put(mut fib.eff, move cont)
     let ev = eff_event_new(mut fib.eff, .Perform { op, args: vals, cont: cid })
     pc = base_pc
@@ -566,7 +571,7 @@ priv fn eff_frame_own(m: compiler.BirModule, mut bc: ByteCode, mut g: EvalFrame,
     }
     let typed = m.functions[k].function.slots.len()
     for s in 0..g.slots.len() {
-        if borrowed[s] || s >= typed { continue }
+        if borrowed[s] || s >= typed || (!g.occupied.is_empty() && !g.occupied[s]) { continue }
         let ty = m.functions[k].function.slots[s].ty
         if eval_clone_ty_plan(m, mut bc, h, .Some(ty), g.slots[s]) is .Some((cty, want_buf)) {
             let v = std.mem.replace<Val>(mut g.slots[s], .Unit)
@@ -799,6 +804,62 @@ priv fn eff_gc_rewrite(mut eff: VmEffects, cell_map: Vec<u32>) {
                 eff.conts[i] = .Some(d)
             }
             .None => ()
+        }
+    }
+}
+
+pub struct PortableFrame {
+    pub key: compiler.PortableSiteKey
+    pub occupancy: Vec<u8>
+}
+
+/// Inverse of the registry's checked PC. The PC in a saved EvalResume is
+/// already past the instruction whose destination will receive the result.
+pub fn portable_pc(site: compiler.PortableSite) -> EvalPc {
+    EvalPc { bb: site.pc.block_id, ip: site.pc.inst_idx.to_u64() + 1 }
+}
+
+priv fn portable_frame(m: compiler.BirModule, frame: EvalFrame, pc: EvalPc) -> Option<PortableFrame> {
+    if pc.ip == 0 || frame.func.to_u64() >= m.functions.len() { return .None }
+    let at = compiler.SuspendCallSite { fn_def: m.functions[frame.func.to_u64()].def, block_id: pc.bb, inst_idx: (pc.ip - 1).to_u32() }
+    let .Some(site) = m.portable.at_pc(at) else { return .None }
+    let occupancy = site.schema.bitmap(frame.occupied) ?? return .None
+    if !site.schema.legal_occupancy.contains(occupancy) { return .None }
+    .Some(PortableFrame { key: site.schema.key, occupancy })
+}
+
+priv fn eff_portable_frames(m: compiler.BirModule, cont: DetachedCont, op: u32) -> Vec<PortableFrame> {
+    let frames: Vec<PortableFrame> = []
+    for resume in cont.frames { frames.push(portable_frame(m, resume.caller, resume.pc) ?? return []) }
+    frames.push(portable_frame(m, cont.active, cont.active_pc) ?? return [])
+    for i in 0..frames.len() {
+        let .Some(site) = m.portable.lookup(frames[i].key) else { return [] }
+        let expected: compiler.SuspensionEdge = if i + 1 < frames.len() {
+            .Call(frames[i + 1].key.fn_id)
+        } else { .Perform { effect: blood.Hash.of_def(cont.prompt_effect), op } }
+        if site.schema.edge != expected { return [] }
+    }
+    frames
+}
+
+priv fn logical_value(frame: EvalFrame, cell: compiler.LogicalCell) -> Option<Val> {
+    match cell {
+        .Reg(id) => if vm_reg_ok(frame, id.to_u64()) { .Some(eval_val_at(frame, id.to_u64())) } else { .None }
+        .Slot(id) => {
+            let at = id.to_u64()
+            if at < frame.occupied.len() && frame.occupied[at] { frame.slots.get_cloned(at) } else { .None }
+        }
+    }
+}
+
+priv fn set_logical_value(mut frame: EvalFrame, cell: compiler.LogicalCell, move value: Val) fails { Gap } {
+    match cell {
+        .Reg(id) => eval_set(mut frame, id, move value)?
+        .Slot(id) => {
+            let at = id.to_u64()
+            if at >= frame.occupied.len() || at >= frame.slots.len() { fail eff_gap("slot outside portable frame") }
+            frame.slots[at] = move value
+            frame.occupied[at] = true
         }
     }
 }

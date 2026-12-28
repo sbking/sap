@@ -1,0 +1,28 @@
+namespace compiler
+
+test "portable values admit structural containers and refuse handles, capabilities and borrows" {
+    let m = empty_module()
+    m.types = [
+        .Unit, .Bool, .Scalar(.U64), .Str, .Buf(2), .Array { elem: 4, len: 4 },
+        .Tuple([0, 1, 3, 5]), .Struct(7), .Enum(8), .Slice(2), .View(2), .Mut(2),
+        .Fn { params: [], ret: 2 }, .Closure { params: [], ret: 0 },
+        .Struct(14), .Struct(15), .Struct(16), .Struct(17), .Struct(18), .Buf(17),
+    ]
+    m.enums = [BirEnumDef { def: 8, group: [], variants: [
+        BirVariantDef { name: "None", fields: [], field_ranges: [] },
+        BirVariantDef { name: "Some", fields: [BirField { name: "item", ty: 7 }], field_ranges: [.None] },
+    ] }]
+    let item = BirStructDef { def: 7, fields: [BirField { name: "items", ty: 6 }], field_ranges: [.None] }
+    let word = BirStructDef { def: 14, fields: [BirField { name: "addr", ty: 2, private: true }], field_ranges: [.None], repr: .Transparent }
+    m.structs = [item.clone(), word.clone(), BirStructDef { def: 15, interior_mut: true, ..item.clone() },
+        BirStructDef { def: 16, linear: true, ..item.clone() },
+        BirStructDef { def: 17, linear: true, fields: [BirField { name: "handle", ty: 2, private: true }], field_ranges: [.None] },
+        BirStructDef { def: 18, fields: [BirField { name: "opaque", ty: 2, private: true }], ..word.clone() }]
+    let env = layout_env_from_module(m)
+    for i in 0..9 { assert portable_rejection(env, i.to_u32()).is_none() }
+    let rejected: Vec<PortableRejection> = [
+        .Borrow, .Borrow, .Borrow, .Function, .Function, .RawPointer, .InteriorMutable,
+        .LinearResource, .Continuation, .ForeignHandle, .Continuation,
+    ]
+    for i in 0..rejected.len() { assert portable_rejection(env, (i + 9).to_u32()) == .Some(rejected[i]) }
+}

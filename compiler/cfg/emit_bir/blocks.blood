@@ -433,7 +433,9 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
                 let replay = for site in plan.multishot_sites {
                     if site.op == oi { break Option.Some([blood.Ordinal.index(l).to_u32() for l in site.shared]) }
                 } else { Option<Vec<u32>>.None }
+                let logical_site_id = abort_sites.len().to_u32()
                 abort_sites.push(compiler.BirAbortSite {
+                    logical_site_id,
                     block: bi.to_u32(), inst: site_inst.to_u32(), abort_block: blood.Ordinal.index(ab).to_u32(),
                     multi: replay.is_some(), shared_slots: replay ?? [],
                 })

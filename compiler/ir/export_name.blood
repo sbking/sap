@@ -11,13 +11,15 @@ namespace blood;
 /// callbacks or weak runtime hooks. They stay local in a `--cdylib` even when a package-wide
 /// root scan or an explicit root names them; every other symbol (including a legal user
 /// `@export("blood_rt_custom")`) is allowed through the export allowlist.
-pub const INTERNAL_EXPORT_HOOKS: [str; 40] = [
+pub const INTERNAL_EXPORT_HOOKS: [str; 42] = [
     "blood_restore_abnormal_exit",
     "blood_restore_abnormal_exit_async",
     "blood_rt_cont_alloc_checked",
     "blood_rt_cont_clone",
     "blood_rt_cont_drop_chain",
     "blood_rt_cont_free_raw",
+    "blood_rt_cont_portable_fingerprint",
+    "blood_rt_cont_portable_lookup",
     "blood_rt_cont_prefix_alloc",
     "blood_rt_cont_prefix_release",
     "blood_rt_cont_prefix_retain",
@@ -72,7 +74,8 @@ pub fn internal_runtime_symbol(name: str) -> bool {
 /// runtime hooks checked separately via `is_internal_export_hook`). Kept separate from
 /// `export_name_ok` so codec and runtime-bridge identifier checks keep their grammar.
 pub fn is_reserved_runtime_export(name: str) -> bool {
-    !is_internal_export_hook(name) && compiler.is_c_runtime_sym(name)
+    name == "blood_portable_lookup" || name == "blood_portable_fingerprint"
+        || (!is_internal_export_hook(name) && compiler.is_c_runtime_sym(name))
 }
 
 /// Whether `name` is a legal non-reserved ASCII C identifier for `@export("...")` / `@c_fn("...")`.

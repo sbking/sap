@@ -115,6 +115,10 @@ priv fn eval_spare(mut pool: Vec<EvalFrame>) -> EvalFrame {
 }
 
 priv fn eval_frame_prep(fn_: compiler.BirFunction, i: u32, mut clock: EvalClock, mut f: EvalFrame) {
+    f.occupied.clear()
+    if fn_.counted.is_some() && fn_.abort_sites.any({ s => s.multi }) {
+        f.occupied = compiler.initial_occupancy(fn_)
+    }
     if f.lent_bytes != 0u64 { eval_frame_clear_lent(mut f) }
     if f.lent.len() > 0u64 { f.lent.clear() }
     if f.slot_lent.len() > 0u64 { f.slot_lent.clear() }

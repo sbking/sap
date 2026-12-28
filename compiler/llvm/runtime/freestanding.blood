@@ -1184,3 +1184,26 @@ priv fn push_freestanding_cont_reserve(mut out: str, link: str) {
         ("fail", ["ret i64 0"]),
     ])
 }
+
+/// Only an entry with a registry emits these exports. LLVM zero-extends a
+/// wasm32 pointer to the runtime word and truncates it on the return path.
+priv fn push_portable_accessors(mut out: str, target: LlvmTarget) {
+    let fingerprint = freestanding_export_attr(target, "blood_portable_fingerprint")
+    let lookup = freestanding_export_attr(target, "blood_portable_lookup")
+    out.push("declare i64 @${RT_HOOK_CONT_PORTABLE_FINGERPRINT}(i64)\n")
+    out.push("declare i64 @${RT_HOOK_CONT_PORTABLE_LOOKUP}(i64, i64, i32)\n")
+    push_ir_fn(mut out, "define ptr @blood_portable_fingerprint() ${fingerprint}", [
+        ("entry", [
+            "%registry = ptrtoint ptr @__blood_portable_registry to i64",
+            "%word = call i64 @${RT_HOOK_CONT_PORTABLE_FINGERPRINT}(i64 %registry)",
+            "%result = inttoptr i64 %word to ptr", "ret ptr %result",
+        ]),
+    ])
+    push_ir_fn(mut out, "define ptr @blood_portable_lookup(ptr %id, i32 %site) ${lookup}", [
+        ("entry", [
+            "%registry = ptrtoint ptr @__blood_portable_registry to i64", "%fn = ptrtoint ptr %id to i64",
+            "%word = call i64 @${RT_HOOK_CONT_PORTABLE_LOOKUP}(i64 %registry, i64 %fn, i32 %site)",
+            "%result = inttoptr i64 %word to ptr", "ret ptr %result",
+        ]),
+    ])
+}

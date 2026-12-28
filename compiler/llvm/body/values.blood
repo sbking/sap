@@ -1027,6 +1027,7 @@ pub fn push_call_fn(mut e: Emit, mut fe: FnEmitter, c: FnCtx, m: BirModule, dst:
                 cont_write_ptr(mut e.out, mut fe, prompt, std.rt.CONT_PROMPT_ROOT_CODE, "%fct_$n")
                 cont_write_ptr(mut e.out, mut fe, prompt, std.rt.CONT_PROMPT_ROOT_ENV, "%fce_$n")
                 cont_prompt_thunk(mut e.out, mut fe, c, m, mut e.memo, reg, abi, ret, .Root)?
+                portable_prompt_binding(mut fe, m, e.memo, c.f, reg, callee)?
             }
             let param_tys: Vec<u32> = [p.ty for p in params]
             let env = Option<ClosureArg>.Some(ClosureArg { reg: callee, ptr: ir_id("%fce_", n) })

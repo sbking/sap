@@ -573,6 +573,7 @@ pub fn link_bir_named(units: Vec<LinkUnit>, all: blood.Sigs, consts: Vec<blood.B
     check_link_call_abis(mut m, mut frames, mut strings_ix, mut gaps, tolerant)?
     if tables_ok { compiler.check_module_layouts(m, compiler.target_ptr_width(llvm_target), .AllChecked)? }
     compiler.check_entry(m, m.functions[0].function, abi)?
+    if tables_ok { m.portable = compiler.portable_registry(m) }
     frame_string_table(mut m.strings, mut strings_ix, target); ()
     let plan: Option<compiler.AbiPlan> = if library { Option.Some(compiler.AbiPlan { prefix: "", fns: [], handles: [], enums: [] }) } else { Option<compiler.AbiPlan>.None }
     let w = compiler.BirWire { target: target.clone(), entry_abi: abi, arena_capacity_bytes: if m.uses_arena { ARENA_CAPACITY_BYTES } else { 0 }, unchecked_bounds: false, module: m, library: plan }

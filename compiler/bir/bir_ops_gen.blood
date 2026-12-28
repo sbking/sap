@@ -244,7 +244,7 @@ pub enum BirOp {
     /// body the next `CallFn` runs; `handler` is the `(u64) -> R` closure a resumed continuation hands
     /// its next event to. `dst` is the prompt's token. `multi` marks a `multishot effect`; `tail` a
     /// handler whose every clause ends in a tail `resume(move k, ..)` (the zero-spill fast path).
-    PromptPush { @compiler.BirIds(role: "reg", access: "def") dst: u32, effect: DefHash, @compiler.BirIds(role: "reg", access: "read") handler: u32, multi: bool, tail: bool },
+    PromptPush { @compiler.BirIds(role: "reg", access: "def") dst: u32, effect: DefHash, @compiler.BirIds(role: "reg", access: "read") handler: u32, multi: bool, tail: bool, closed: bool = false },
     /// Unlinks prompt `prompt`; `dst` is the token of its first event: the body returning `value`,
     /// or the operation it performed (then `value` holds no value and is not read). `value` is None
     /// on a failure path, where the event is discarded.

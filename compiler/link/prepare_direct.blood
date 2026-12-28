@@ -635,6 +635,11 @@ priv fn db_walk_fn(
     b.unit_ty_memo = []
     let _ = db_def(mut b, if f.def.to_u64() < src_defs.len() { src_defs[f.def.to_u64()] ?? DefRef.Unit { id } } else { DefRef.Unit { id } })
     db_rt_bits(mut b, env, rt_frame_bits(f), .Required)?
+    // The presence of this helper in the program's runtime set also
+    // participates in the shard digest. Scoped-only builds need no bindings.
+    if f.abort_sites.any({ site => site.multi }) {
+        db_rt(mut b, env, RT_CONT_PORTABLE_LOOKUP, .IfPresent)?
+    }
     db_unit_ty(mut b, env, types, src_defs, f.return_type)?
     for p in f.params { db_unit_ty(mut b, env, types, src_defs, p.ty)? }
     for s in f.slots { db_unit_ty(mut b, env, types, src_defs, s.ty)? }

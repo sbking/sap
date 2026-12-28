@@ -1,0 +1,197 @@
+/// Portable projection of verified control-effect frames. This is the only
+/// consumer of frame liveness that does not request target storage.
+namespace compiler
+
+priv struct ClosedPrompt {
+    priv owner: SymbolHash
+    priv reg: u32
+    priv effect: blood.Hash
+    priv body: u32
+    priv handler: u32
+}
+
+priv fn is_closed_multi(f: BirFunction) -> bool {
+    f.blocks.any({ b => b.insts.any({ i => i.op is .PromptPush { closed: true, multi: true, .. } }) })
+}
+
+priv fn closed_prompts(m: BirModule, f: BirFunction, mut rejected: Vec<PortableIssue>) -> Vec<ClosedPrompt> {
+    let prompts: Vec<ClosedPrompt> = []
+    let owner = ref_sym_for_def(m, f.def) ?? return prompts
+    let closures = suspend_closures(f)
+    let scopes = prompt_scopes(f)
+    let bodies = Map.new<u32, u32>()
+    for block in f.blocks {
+        for ii in 0..block.insts.len() {
+            let .CallFn { callee, .. } = block.insts[ii].op else { continue }
+            let pc = SuspendCallSite { fn_def: f.def, block_id: block.id, inst_idx: ii.to_u32() }
+            let stack = scopes.lookup(pc) ?? continue
+            if !stack.is_empty() { bodies.insert(stack[stack.len() - 1].reg, callee) }
+        }
+    }
+    for block in f.blocks {
+        for inst in block.insts {
+            let .PromptPush { dst, effect, handler, multi: true, closed: true, .. } = inst.op else { continue }
+            if bodies.lookup(dst) is .Some(callee) && closures.code.lookup(callee) is .Some(body)
+                && closures.code.lookup(handler) is .Some(code) {
+                prompts.push(ClosedPrompt { owner, reg: dst, effect: blood.Hash.of_def(effect), body, handler: code })
+            } else {
+                rejected.push(PortableIssue { owner, prompt: dst, fn_id: owner, reason: .UnknownCallee })
+            }
+        }
+    }
+    prompts
+}
+
+priv fn portable_codec(env: LayoutEnv, ty: u32, issue: PortableIssue, subject: PortableSubject) -> StateAbiHash fails { PortableIssue } {
+    if portable_rejection(env, ty) is .Some(reason) { fail PortableIssue { reason, subject, ..issue.clone() } }
+    state_abi_hash_ty(env, ty) ?? fail PortableIssue { reason: .UnsupportedType, subject, ..issue.clone() }
+}
+
+priv fn portable_site(
+    m: BirModule, env: LayoutEnv, f: BirFunction, sf: SiteFrameLayout, edge: SuspensionEdge, dst: u32,
+    args: Vec<BirCallArg>, issue: PortableIssue,
+) -> PortableSite fails { PortableIssue } {
+    let key = PortableSiteKey { fn_id: issue.fn_id, logical_site_id: issue.site ?? fail issue.clone() }
+    let resume = portable_codec(env, f.reg_types[dst.to_u64()], issue, .Resume)?
+    let payloads: Vec<StateAbiHash> = []
+    if edge is .Perform {
+        for i in 0..args.len() {
+            let ty = match args[i] {
+                .ByValue { convention: .Inout } | .ByPlace { convention: .Inout } =>
+                    fail PortableIssue { reason: .Borrow, subject: .Payload(i.to_u32()), ..issue.clone() }
+                .ByValue { reg, .. } => f.reg_types[reg.to_u64()]
+                .ByPlace { place, .. } => place_ty(f, place)
+            }
+            payloads.push(portable_codec(env, ty, issue, .Payload(i.to_u32()))?)
+        }
+    }
+    let values: Vec<LogicalValue> = []
+    for location in sf.locations {
+        let cell = location.cell
+        let ty = cell.ty(f)
+        let codec = portable_codec(env, ty, issue, .Field(cell))?
+        let .Some(own) = f.counted else { fail PortableIssue { reason: .MissingOwnership, ..issue.clone() } }
+        let borrowed = match cell {
+            .Slot(id) => {
+                let slot = f.slots[id.to_u64()]
+                slot.kind is .ParamInout || slot.ownership is .LendingTemp
+                    || ((slot.kind is .ParamBorrow || own.slots[id.to_u64()].borrowed) && !reads_by_value(m, ty))
+            }
+            .Reg(id) => own.regs[id.to_u64()].borrowed && !reads_by_value(m, ty)
+        }
+        if borrowed { fail PortableIssue { reason: .Borrow, subject: .Field(cell), ..issue.clone() } }
+        values.push(LogicalValue { cell, codec, occupancy: location.occupancy })
+    }
+    let schema = FrameSchema { key, edge, resume, payloads, values, legal_occupancy: [] }
+    let masks = reachable_occupancy(f, sf.site, schema) ?? fail PortableIssue { reason: .OccupancyLimit, ..issue.clone() }
+    schema.legal_occupancy = move masks
+    let frame_schema_id = schema.id()
+    PortableSite { schema, frame_schema_id, pc: sf.site }
+}
+
+priv fn portable_root(
+    m: BirModule, env: LayoutEnv, index: Map<u32, u64>, mut memo: AbiMemo, prompt: ClosedPrompt,
+) -> (PortableRoot, Vec<PortableSite>) fails { PortableIssue } {
+    let issue = PortableIssue { owner: prompt.owner, prompt: prompt.reg, fn_id: prompt.owner, reason: .UnknownCallee }
+    let root = ref_sym_for_def(m, prompt.body) ?? fail issue.clone()
+    let handler = ref_sym_for_def(m, prompt.handler) ?? fail issue.clone()
+    let fi = index.lookup(prompt.body) ?? fail issue.clone()
+    issue.fn_id = root
+    let body = m.functions[fi].function
+    let inputs: Vec<StateAbiHash> = []
+    for i in 0..body.params.len() {
+        let p = body.params[i]
+        if p.convention is .Inout || (p.convention is .Read && !reads_by_value(m, p.ty)) {
+            fail PortableIssue { subject: .RootInput(i.to_u32()), reason: .Borrow, ..issue.clone() }
+        }
+        inputs.push(portable_codec(env, p.ty, issue, .RootInput(i.to_u32()))?)
+    }
+    let result = portable_codec(env, body.return_type, issue, .Result)?
+    let sites: Vec<PortableSite> = []
+    let seen = Set.new<u32>()
+    let pending: Vec<u32> = [prompt.body]
+    let cfg = FrameLayoutConfig { projection: .Logical, allow_external_borrows: true, allow_linear_across_suspend: true }
+    while !pending.is_empty() {
+        let def = pending.pop() ?? break
+        if !seen.insert(def) { continue }
+        issue.site = .None
+        issue.fn_id = ref_sym_for_def(m, def) ?? fail issue.clone()
+        let row = index.lookup(def) ?? fail issue.clone()
+        let f = m.functions[row].function
+        if f.blocks.any({ b => b.insts.any({ i => i.op is .PromptPush }) }) { fail PortableIssue { reason: .NestedPrompt, ..issue.clone() } }
+        if !(f.counted is .Some(own) && counted_bounds_ok(own, f)) {
+            fail PortableIssue { reason: .MissingOwnership, ..issue.clone() }
+        }
+        let raw: Vec<SuspendCallSite> = []
+        let ids = Set.new<u32>()
+        for site in f.abort_sites {
+            if !site.multi || !ids.insert(site.logical_site_id) { fail PortableIssue { reason: .InconsistentSite, ..issue.clone() } }
+            raw.push(SuspendCallSite { fn_def: def, block_id: site.block, inst_idx: site.inst })
+        }
+        if raw.is_empty() { fail PortableIssue { reason: .InconsistentSite, ..issue.clone() } }
+        let layout = frame_layout_run(m, mut memo, f, raw.view_of(), cfg)
+        if layout.sites.len() != raw.len() { fail PortableIssue { reason: .InconsistentSite, ..issue.clone() } }
+        for sf in layout.sites {
+            issue.site = sf.logical_site_id
+            let bi = for i in 0..f.blocks.len() { if f.blocks[i].id == sf.site.block_id { break i } } else { fail issue.clone() }
+            match f.blocks[bi].insts[sf.site.inst_idx.to_u64()].op {
+                .Call { callee, dst, args } => {
+                    let sym = ref_sym_for_def(m, callee) ?? fail issue.clone()
+                    sites.push(portable_site(m, env, f, sf, .Call(sym), dst, args, issue)?)
+                    pending.push(callee)
+                }
+                .EffectPerform { dst, effect, op, args } => {
+                    if blood.Hash.of_def(effect) != prompt.effect { fail PortableIssue { reason: .WrongEffect, ..issue.clone() } }
+                    sites.push(portable_site(m, env, f, sf, .Perform { effect: prompt.effect, op }, dst, args, issue)?)
+                }
+                _ => fail issue.clone()
+            }
+        }
+    }
+    let binding = PortableRoot { owner: prompt.owner, prompt: prompt.reg, root, handler, effect: prompt.effect,
+        inputs, result, sites: [s.schema.key for s in sites] }
+    (move binding, move sites)
+}
+
+/// A rejected root contributes neither a partial registry nor a fingerprint.
+/// Ordinary closed stepping still uses the checked in-memory descriptors.
+pub fn portable_registry(m: BirModule) -> PortableRegistry {
+    let registry = PortableRegistry {}
+    let prompts: Vec<ClosedPrompt> = []
+    for row in m.functions {
+        if is_closed_multi(row.function) { prompts.append_cloned(closed_prompts(m, row.function, mut registry.rejected)) }
+    }
+    if prompts.is_empty() { return registry }
+    let env = layout_env_from_module(m)
+    let memo = abi_memo(m)
+    let index = Map.new<u32, u64>()
+    for i in 0..m.functions.len() { index.insert(m.functions[i].def, i) }
+    let keys = Set.new<PortableSiteKey>()
+    let pending: Vec<u32> = []
+    prompts.sort_by_key(|p: ClosedPrompt| -> (str, u32) { (symbol_hex(p.owner, 64), p.reg) })
+    for prompt in prompts {
+        let (binding, sites) = try {
+            portable_root(m, env, index, mut memo, prompt)?
+        } catch {
+            problem => { registry.rejected.push(problem); continue }
+        }
+        pending.push(prompt.body)
+        pending.push(prompt.handler)
+        registry.roots.push(move binding)
+        for site in sites {
+            if keys.insert(site.schema.key) { registry.sites.push(site.clone()) }
+        }
+    }
+    if registry.roots.is_empty() { return registry }
+    registry.sites.sort_by_key(|s: PortableSite| -> (str, u32) { (symbol_hex(s.schema.key.fn_id, 64), s.schema.key.logical_site_id) })
+    let fingerprint = portable_program(m, env, index, registry, move pending)
+    if fingerprint.is_none() {
+        for root in registry.roots {
+            registry.rejected.push(PortableIssue { owner: root.owner, prompt: root.prompt, fn_id: root.root, reason: .UnknownCallee })
+        }
+        registry.roots.clear()
+        registry.sites.clear()
+    }
+    registry.fingerprint = fingerprint
+    registry
+}

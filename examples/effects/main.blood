@@ -248,5 +248,6 @@ pub fn main() -> u8 {
     if effects.particles.filter() != 35 { return 53 }
     if fork_game() != [0, 1, 12, 123, 13, 121] { return 54 }
     if scalar_result() != 42 { return 55 }
+    if !saved_rows() { return 56 }
     0
 }

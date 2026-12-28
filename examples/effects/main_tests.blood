@@ -110,3 +110,5 @@ test "ForkProb resamples typed observations and retires zero-weight particles" {
 test "ForkGame branches from an older turn while preserving both futures" {
     assert fork_game() == [0, 1, 12, 123, 13, 121]
 }
+
+test "closed branches keep structured rows and conditional cleanup owners" { assert saved_rows() }

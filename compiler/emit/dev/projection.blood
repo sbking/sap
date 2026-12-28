@@ -95,12 +95,8 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
     if first >= prog.units.len() { fail EmitFault.BodyGap { item: "entry", reason: "unknown entry unit" } }
     let verify_cap = if prog.units.len() > check.optimized.len() { prog.units.len() - check.optimized.len() } else { 0u64 }
     check.verified = Map.with_capacity(verify_cap)
-    let entry = prog.units[first].unit.id
-    let units: Vec<blood.link.LinkUnit> = [u.unit.clone() for u in prog.units]
-    let consts: Vec<blood.Baked> = [c.baked.clone() for c in prog.consts]
-    let rt: Vec<blood.link.RtBinding> = [blood.link.RtBinding { name: r.name.clone(), id: prog.units[r.unit_index].content } for r in prog.runtime]
     let linked = try {
-        blood.link.link_bir_named(units, prog.sigs, consts, [], rt, prog.target, abi, .Some(entry), .AllowWithProof, .Refuse)?
+        prog.link_bir(.Refuse)?
     } catch {
         compiler.InvalidBir { rule } => fail EmitFault.BodyGap { item: "dev", reason: "invalid BIR: rule ${compiler.rule_code(rule)}" }
         std.Malformed { at } => fail EmitFault.Malformed { item: "dev", at }
@@ -109,7 +105,7 @@ priv fn dev_checked_closure(prog: blood.query.ClosedBundle, move check: DevClosu
         blood.Unsupported { rule, .. } => return DevClosure { decline: "link rule $rule" }
     }
     let m = linked.wire.module
-    if linked.frames.len() != units.len() || m.functions.len() != units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
+    if linked.frames.len() != prog.units.len() || m.functions.len() != prog.units.len() { fail EmitFault.BodyGap { item: "dev", reason: "incomplete function frames" } }
     let targets = Set.new<u32>()
     for row in m.functions {
         for block in row.function.blocks {

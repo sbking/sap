@@ -647,6 +647,9 @@ priv fn vm_run_fn<C: EvalDeadline>(m: compiler.BirModule, fn_: compiler.BirFunct
             continue
         }
         let ip = w - start
+        if !f.occupied.is_empty() && fn_.counted is .Some(own) {
+            compiler.update_occupancy(mut f.occupied, fn_.blocks[bb].insts[ip].op, own.blocks[bb].insts[ip].changes)
+        }
         w += 1
         if op != BC_SLOW && !clk.trace.on {
             if op >= BC_CONST && op <= BC_SCALAR_MAX && (f.lent_bytes == 0 || (op != BC_COPY && op != BC_LOAD && op != BC_STORE)) {

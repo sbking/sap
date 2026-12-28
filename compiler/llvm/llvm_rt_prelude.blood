@@ -6,7 +6,7 @@ pub const STEPS_LEFT_GLOBAL: str = "__blood_steps_left";
 /// C-ABI `@c_fn` hooks defined in `std/rt` that compiler-emitted LLVM IR calls directly (never
 /// through `BirOp.CCall`): the abnormal-exit restoration hooks, the export scope unwinder, the
 /// continuation and prompt hooks, and the task preemption poll. `blood.emit.emit_target_dead_units`
-/// seeds whichever of these units are present in `prog.units` and allowed by their `@target` mask,
+/// seeds whichever of these unconditional units are present in `prog.units` and allowed by their `@target` mask,
 /// so target-OS block pruning never drops a real hook behind a weak default stub or into an undefined symbol at link time.
 /// Every entry is a member of `blood.INTERNAL_EXPORT_HOOKS`.
 pub const RT_HOOK_RESTORE_ABNORMAL_EXIT: str = "blood_restore_abnormal_exit"
@@ -16,6 +16,8 @@ pub const RT_HOOK_CONT_ALLOC_CHECKED: str = "blood_rt_cont_alloc_checked"
 pub const RT_HOOK_CONT_CLONE: str = "blood_rt_cont_clone"
 pub const RT_HOOK_CONT_DROP_CHAIN: str = "blood_rt_cont_drop_chain"
 pub const RT_HOOK_CONT_FREE_RAW: str = "blood_rt_cont_free_raw"
+pub const RT_HOOK_CONT_PORTABLE_LOOKUP: str = "blood_rt_cont_portable_lookup"
+pub const RT_HOOK_CONT_PORTABLE_FINGERPRINT: str = "blood_rt_cont_portable_fingerprint"
 pub const RT_HOOK_CONT_PREFIX_ALLOC: str = "blood_rt_cont_prefix_alloc"
 pub const RT_HOOK_CONT_PREFIX_RELEASE: str = "blood_rt_cont_prefix_release"
 pub const RT_HOOK_CONT_PREFIX_RETAIN: str = "blood_rt_cont_prefix_retain"
@@ -24,6 +26,7 @@ pub const RT_HOOK_CONT_PROMPT_POP: str = "blood_rt_cont_prompt_pop"
 pub const RT_HOOK_CONT_PROMPT_PUSH: str = "blood_rt_cont_prompt_push"
 pub const RT_HOOK_CONT_SCRATCH_RESERVE: str = "blood_rt_cont_scratch_reserve"
 pub const RT_HOOK_PREEMPT_POLL: str = "blood_rt_preempt_poll"
+/// Portable lookups are conditional edges from closed multi-shot prompts.
 pub const RT_IR_CALLED_HOOKS: [str; 15] = [
     RT_HOOK_RESTORE_ABNORMAL_EXIT,
     RT_HOOK_RESTORE_ABNORMAL_EXIT_ASYNC,

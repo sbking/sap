@@ -906,3 +906,19 @@ test "collection during a shot rewrites queued Vec and VecDeque handles and thei
         if i == 0 { assert heap_id(saved.active.slots[0])?.raw != heap_id(shot.active.slots[0])?.raw }
     }
 }
+
+test "portable VM occupancy distinguishes initialized Unit from an empty cell" {
+    let frame = eval_frame_with([.Unit], [.Unit, .Unit], 0, 0)
+    frame.occupied = [false, false]
+    assert logical_value(frame, .Slot(0)).is_none()
+    assert logical_value(frame, .Reg(0)) is .Some(.Unit)
+    assert (try set_logical_value(mut frame, .Slot(0), .Unit)).is_ok()
+    assert logical_value(frame, .Slot(0)) is .Some(.Unit)
+    assert logical_value(frame, .Slot(1)).is_none()
+    let changes: Vec<compiler.SlotChange> = [compiler.SlotChange { slot: 0, state: .Maybe }]
+    compiler.update_occupancy(mut frame.occupied, interp_u(0, 0), changes)
+    assert logical_value(frame, .Slot(0)) is .Some(.Unit)
+    changes[0].state = .Uninit
+    compiler.update_occupancy(mut frame.occupied, interp_u(0, 0), changes)
+    assert logical_value(frame, .Slot(0)).is_none()
+}

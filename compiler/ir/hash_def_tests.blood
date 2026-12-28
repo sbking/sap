@@ -186,11 +186,23 @@ test "applied prompt digests ignore frame numbering and substitute structural ty
     ] }
     let direct = SlotPath { slots: [0], effect_args: [Ordinal.of(1)] }
     let generic = SlotPath { slots: [0], effect_args: [Ordinal.of(3)] }
-    let concrete = effect_identity(env, types, direct, .Closed)
+    let concrete = effect_identity(env, types, direct, .Open)
     assert concrete is .Some(h) && h.applied != h.declaration && h.declaration == hash_def_base()
-    assert effect_identity(env, types, generic, .Closed) is .None
     let .Some(scope) = effect_scope(env, types, [TY_ZERO]) else { assert false; return }
     assert effect_identity(env, types, generic, scope) == concrete
     let .Some(other) = effect_scope(env, types, [Ordinal.of(4)]) else { assert false; return }
     assert effect_identity(env, types, generic, other) != concrete
+    let node = SigNode.Service { origin: NominalOrigin { a: 1, b: 2 }, mode: .MultiShot, foreign: false,
+        ops: [SigOp { name: "next", params: [], ret: TY_ZERO, fails: [], symbol: .None }] }
+    env.sigs = [Sig { hash: env.defs[0], generics: [], types: Types { nodes: [.Bool] }, node },
+        Sig { hash: env.defs[1], generics: [], types: Types { nodes: [] },
+            node: .Struct { origin: NominalOrigin { a: 3, b: 4 }, fields: [], ownership: .Copy } }]
+    let closed = effect_identity(env, types, direct, .Closed)
+    assert closed.is_some()
+    assert effect_identity(env, types, generic, .Closed) is .None
+    env.defs = [zero_hash(), zero_hash()]
+    env.sigs[0].hash = zero_hash()
+    assert effect_identity(env, types, direct, .Closed) == closed
+    env.sigs[0].types.nodes[0] = .Str
+    assert effect_identity(env, types, direct, .Closed) != closed
 }

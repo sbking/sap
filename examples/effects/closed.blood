@@ -267,3 +267,47 @@ priv fn fork_game() -> Vec<u64> {
     history.drain_with { move k => std.effect.abort(move k) }
     positions
 }
+
+// The saved path owns a row and a conditional cleanup-only buffer. Both
+// shots read the same immutable prefix after returning through a caller.
+priv struct Row {
+    priv path: Vec<u64>
+    priv name: str
+}
+
+priv enum SavedRow { Empty, Present(Row) }
+
+priv fn read_row(move row: SavedRow, move spare: Vec<u64>, keep: bool) -> u64 needs { Choice } {
+    let candidate = Candidate { path: spare, score: 0 }
+    if !keep { discard(move candidate.path) }
+    candidate.score = if Choice.flip() { 1 } else { 0 }
+    match row {
+        .Empty => 0
+        .Present(item) => item.path[candidate.score] + item.name.len()
+    }
+}
+
+priv fn choose_row(move row: SavedRow, move spare: Vec<u64>, keep: bool) -> Step {
+    handle closed {
+        1 + read_row(move row, move spare, keep)
+    } with Choice {
+        return(value) => Step.Done(value)
+        flip(k) => Step.Flip(move k)
+    }
+}
+
+priv fn saved_rows() -> bool {
+    for keep in [true, false] {
+        let row = SavedRow.Present(Row { path: [10, 20], name: "a heap-backed name saved in a row" })
+        let spare: Vec<u64> = [42]
+        match choose_row(move row, move spare, keep) {
+            .Done(_) => return false
+            .Flip(k) => {
+                let first = finish_step(std.effect.resume(mut k, false))
+                let second = finish_step(std.effect.resume(move k, true))
+                if first != 11 + "a heap-backed name saved in a row".len() || second != first + 10 { return false }
+            }
+        }
+    }
+    true
+}
