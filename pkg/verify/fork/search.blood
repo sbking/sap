@@ -6,12 +6,21 @@ priv struct ForkState {
     priv state_hash: u64
 }
 
+// A folded prefix is evidence only once this state has a path to Done.
+// Waiters are predecessor states whose own completion follows from ours.
+priv struct ForkCompletion {
+    priv completed: bool = false
+    priv deferred: ReachTracker = ReachTracker.new()
+    priv waiters: Vec<u64> = []
+}
+
 priv struct ForkSearch {
     priv suite: str
     priv stats: ForkStats = .{}
     priv reach: ReachTracker
     priv declarations: ReachTracker
-    priv seen: Set<ForkState> = Set.new()
+    priv sampled: bool
+    priv seen: Map<ForkState, ForkCompletion> = Map.new()
     priv failure: Option<Proof<ForkDecision>> = .None
     priv bound: Option<StopReason> = .None
 }
@@ -20,6 +29,8 @@ priv struct ForkPath {
     priv steps: Vec<ForkDecision> = []
     priv reach: ReachTracker = ReachTracker.new()
     priv score: i64 = 0
+    priv trial_seen: Set<ForkState> = Set.new()
+    priv dedup_keys: Vec<u64> = []
 }
 
 // One parked continuation represents all still-untried siblings. Even a
@@ -40,6 +51,7 @@ priv fn discard_branch(move branch: ForkBranch) {
 priv fn new_search(options: ForkOptions, move reach: ReachTracker) -> ForkSearch {
     ForkSearch {
         suite: resolve_trial_suite(options.name, "fork"),
+        sampled: options.strategy is .Sampled,
         declarations: reach.clone(),
         reach,
     }
@@ -50,7 +62,14 @@ priv fn fork_unknown(reason: UnknownReason, move detail: str) -> ForkResult {
 }
 
 priv fn invalid_fork(options: ForkOptions) -> Option<ForkResult> {
-    match options.strategy {
+    if options.freeze_key.is_some() {
+        return .Some(fork_unknown(.InvalidSpec, "use try_fork for automatic freezing"))
+    }
+    invalid_strategy(options.strategy)
+}
+
+priv fn invalid_strategy(strategy: ForkStrategy) -> Option<ForkResult> {
+    match strategy {
         .Beam { width: 0 } => .Some(fork_unknown(.InvalidSpec, "beam width must be positive"))
         .Sampled { trials: 0, .. } => .Some(fork_unknown(.NoTrials, "no fork trials configured"))
         _ => .None
@@ -117,16 +136,54 @@ priv fn reach_breached(mut search: ForkSearch, path: ForkPath, detail: str) -> b
         search.declarations.immediate_failure()
     } else { path.reach.immediate_failure() }
     let .Some(f) = failure else { return false }
+    if f is .Mismatch { note_mismatch(mut search.reach, f.clone()) }
     search.reach.merge(path.reach)
-    let why = if detail.is_empty() { f.detail() } else { "${f.detail()}: $detail" }
+    let why = if f is .Contract && !detail.is_empty() { "${f.detail()}: $detail" } else { f.detail() }
     search.failure = .Some(fork_violation(reach_failure_id(search.suite, f), move why, path.steps.clone(), []))
     true
+}
+
+// Map indices stay stable because a search never removes a state. Mark
+// before following waiter links so even a cycle flushes each prefix once.
+priv fn complete_path(mut search: ForkSearch, mut path: ForkPath) {
+    search.reach.merge(path.reach)
+    let states = search.seen.values_view_mut()
+    while path.dedup_keys.try_pop() is .Some(i) {
+        if states[i].completed { continue }
+        let pending = std.mem.replace(mut states[i], ForkCompletion { completed: true })
+        search.reach.merge(pending.deferred)
+        path.dedup_keys.append_move(move pending.waiters)
+    }
+}
+
+priv fn enter_state(mut search: ForkSearch, mut path: ForkPath, move state: ForkState) -> bool {
+    // Each sampled shot inherits only the deterministic prefix. Its random
+    // suffix says nothing about the choices a later trial will make.
+    if search.sampled { return path.trial_seen.insert(move state) }
+    let next = search.seen.len()
+    let i = search.seen.ensure(move state, ForkCompletion {})
+    if i == next {
+        path.dedup_keys.push(i)
+        return true
+    }
+    if search.seen.values_view()[i].completed {
+        complete_path(mut search, mut path)
+    } else {
+        let states = search.seen.values_view_mut()
+        states[i].deferred.merge(path.reach)
+        states[i].waiters.append_move(std.mem.take(mut path.dedup_keys))
+    }
+    false
+}
+
+priv fn fork_depth(depth: u64) -> u32 {
+    std.num.min(depth, std.u32.MAX.to_u64()).to_u32()
 }
 
 priv fn take_decision(mut search: ForkSearch, mut path: ForkPath, move label: str, count: u64, choice: u64) {
     path.steps.push(ForkDecision { label, count, choice })
     search.stats.decisions += 1
-    let depth = std.num.min(path.steps.len(), std.u32.MAX.to_u64()).to_u32()
+    let depth = fork_depth(path.steps.len())
     if depth > search.stats.max_depth { search.stats.max_depth = depth }
 }
 
@@ -138,7 +195,7 @@ priv fn advance_fork(mut search: ForkSearch, move path: ForkPath, move step: For
         match move cur {
             .Done => {
                 search.stats.completed += 1
-                search.reach.merge(path.reach)
+                complete_path(mut search, mut path)
                 return .None
             }
             .Choose(label, count, k) => {
@@ -170,7 +227,7 @@ priv fn advance_fork(mut search: ForkSearch, move path: ForkPath, move step: For
                 continue(std.effect.resume(move k, ()))
             }
             .Dedup(tag, state_hash, k) => {
-                if !search.seen.insert(ForkState { tag, state_hash }) {
+                if !enter_state(mut search, mut path, ForkState { tag, state_hash }) {
                     search.stats.deduped += 1
                     std.effect.abort(move k)
                     return .None
@@ -224,14 +281,14 @@ priv fn keep_beam(mut work: ForkFrontier, mut search: ForkSearch, width: u64, mo
     if work.beam.len() > width && work.beam.try_pop() is .Some(cut) {
         discard_branch(move cut)
         search.stats.pruned += 1
-        search.bound = .Some(.MaxStates)
+        if search.bound.is_none() { search.bound = .Some(.MaxStates) }
     }
 }
 
 priv fn enqueue_fork(mut work: ForkFrontier, mut search: ForkSearch, options: ForkOptions, move pending: Option<ForkBranch>) {
     let .Some(branch) = move pending else { return }
     if past(options.max_depth, branch.path.steps.len()) {
-        search.bound = .Some(.MaxDepth)
+        if search.bound.is_none() { search.bound = .Some(.MaxDepth) }
         discard_branch(move branch)
         return
     }
@@ -287,7 +344,7 @@ priv fn explore_forks(move search: ForkSearch, move root: ForkStep, move path: F
     while search.failure.is_none() {
         let .Some(branch) = work.pop(options.strategy) else { break }
         if past(options.max_branches, search.stats.branches) {
-            search.bound = .Some(.MaxStates)
+            if search.bound.is_none() { search.bound = .Some(.MaxStates) }
             discard_branch(move branch)
             break
         }

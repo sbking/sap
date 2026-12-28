@@ -97,12 +97,15 @@ pub fn fork_choose(move label: str, count: u64) -> u64 needs { Fork } {
     Fork.choose(move label, count)
 }
 
+/// A binary choice. Its Boolean result can cross a later suspension.
 pub fn fork_flip(move label: str) -> bool needs { Fork } {
     Fork.choose(move label, 2) == 1
 }
 
 /// Inclusive. An inverted range rejects the path. The full u64 domain uses
 /// two 32-bit choices, most significant first, since 2^64 cannot be a count.
+/// As with fork_choose, use Fork.choose directly for an index that must
+/// survive another suspension on native targets.
 pub fn fork_range(move label: str, lo: u64, hi: u64) -> u64 needs { Fork } {
     if hi < lo { return Fork.choose(move label, 0) }
     if hi - lo == std.u64.MAX {
@@ -149,6 +152,8 @@ pub fn fork_minimize(move name: str, value: i64) needs { Fork } {
 
 /// Equal keys promise identical possible futures, including safety and
 /// reachability observations. Include the control point and all relevant state.
+/// A folded prefix contributes observations if the shared state can finish.
+/// Sampled trials only fold cycles within the current path.
 pub fn fork_dedup(move tag: str, state_hash: u64) needs { Fork } {
     Fork.dedup(move tag, state_hash)
 }
@@ -190,8 +195,8 @@ pub enum ForkStrategy {
     Sampled { seed: u64, trials: u64 }
 }
 
-/// Bounds count the root as one branch at depth zero. Disabling check_reach
-/// defers unmet obligations to the caller and withholds an exhaustive proof.
+/// Bounds count the root as one branch at depth zero. With check_reach off,
+/// unmet obligations withhold an exhaustive proof but allow sampled evidence.
 /// Immediate breaches always stop the search.
 pub struct ForkOptions {
     pub name: str = ""
@@ -225,14 +230,11 @@ pub struct ForkResult {
 /// Consumes one program. All strategies reuse the first suspended choice.
 /// Automatic freezing needs the fresh program supplied by try_fork.
 pub fn try_fork_once<P: ForkProgram>(move p: P, options: ForkOptions) -> ForkResult {
-    if options.freeze_key.is_some() {
-        return fork_unknown(.InvalidSpec, "use try_fork for automatic freezing")
-    }
+    if invalid_fork(options) is .Some(result) { return result }
     explore_program(move p, options)
 }
 
 priv fn explore_program<P: ForkProgram>(move p: P, options: ForkOptions) -> ForkResult {
-    if invalid_fork(options) is .Some(result) { return result }
     let reach = ReachTracker.new()
     ForkProgram.expect(p, mut reach)
     let search = new_search(options, move reach)
@@ -248,12 +250,15 @@ priv fn explore_program<P: ForkProgram>(move p: P, options: ForkOptions) -> Fork
 /// replay to the last choice. A codec refusal preserves the violation and
 /// reports the problem in its detail.
 pub fn try_fork<P: ForkProgram + std.Clone + std.Storable>(p: P, options: ForkOptions) -> ForkResult {
-    let result = explore_program(p.clone(), options)
+    if invalid_strategy(options.strategy) is .Some(result) { return result }
+    let root = p.clone()
+    let result = explore_program(move root, options)
     let .Some(key) = options.freeze_key else { return result }
     let .Violated { witness: .Trace { steps, .. }, .. } = result.verdict else { return result }
     if steps.is_empty() { return result }
 
-    let frozen: Result<ForkCapsule, ForkReplayError> = try fork_freeze_at(p.clone(), steps.view_of(), steps.len() - 1, key.view_of())
+    let replay = p.clone()
+    let frozen: Result<ForkCapsule, ForkReplayError> = try fork_freeze_at(move replay, steps.view_of(), steps.len() - 1, key.view_of())
     match move frozen {
         .Ok(capsule) => ForkResult { capsule: .Some(move capsule), ..result }
         .Err(problem) => {
@@ -269,7 +274,7 @@ pub fn try_fork<P: ForkProgram + std.Clone + std.Storable>(p: P, options: ForkOp
 
 /// Fail the enclosing test on any inconclusive result or counterexample.
 pub fn fork<P: ForkProgram + std.Clone + std.Storable>(p: P, options: ForkOptions) -> ForkResult needs { std.test.Asserts } {
-    let result = try_fork(p.clone(), options)
+    let result = try_fork(p, options)
     if options.strategy is .Sampled { result.verdict.assert_ok() }
     else { result.verdict.assert_proved() }
     result

@@ -86,6 +86,8 @@ test "two continuations of Rally win at different depths" {
     let saved = after_rally()?
     assert saved.at_step == 1
     assert saved.failing_decision.is_none()
+    assert saved.choice_label() == "card"
+    assert saved.choice_count() == cards().len()
     let mark = verify.fork_probe_from(saved, KEY, 1, .{})?
     let parry = verify.fork_probe_from(saved, KEY, 2, .{})?
     assert line(mark)? == "Rally -> Mark -> Parry -> Hammer"
@@ -109,10 +111,11 @@ test "all eight corridor plans admit four key rooms and half contain a loop" {
 test "the same seed reproduces the layout itself" {
     let a = generate(2)
     let b = generate(2)
-    assert a.verdict is .Sampled { accepted, rejected, .. } && accepted + rejected == 24
+    assert a.verdict is .Sampled { accepted, rejected, .. } && accepted > 4 && accepted + rejected == 24
+    assert a.stats.deduped == 0
     assert a.stats == b.stats
     assert a.reach.watermark("layout") is .Some(x) && b.reach.watermark("layout") is .Some(y) &&
-        x.best == y.best && x.last == y.last && x.last == 635
-    assert generate(1).reach.watermark("layout") is .Some(z) && z.last != 635
-    assert draw(635).contains("S-.-K")
+        x.best == y.best && x.last == y.last && x.last == 379
+    assert generate(1).reach.watermark("layout") is .Some(z) && z.last != 379
+    assert draw(379).contains("S-K-.")
 }

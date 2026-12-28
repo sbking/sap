@@ -80,9 +80,9 @@ priv fn dungeon_demo() -> str fails { Error } {
     let all = verify.try_fork(Program.Dungeon, strategy: .Bfs)
     if !(all.verdict is .Proved) { fail .Unproved }
     let sample = generate(2)
-    if !(sample.verdict is .Sampled) { fail .NoLayout }
+    let .Sampled { accepted, rejected, .. } = sample.verdict else { fail .NoLayout }
     let .Some(layout) = sample.reach.watermark("layout") else { fail .NoLayout }
     let text = "Maze   Proved   ${all.stats.completed} solvable maps   ${all.stats.rejected} rejected   ${all.stats.deduped} folded\n"
-    text.push("       Seed 2   last accepted layout ${layout.last}\n       ${draw(layout.last.to_u64())}")
+    text.push("       Seed 2   $accepted accepted   $rejected rejected   last layout ${layout.last}\n       ${draw(layout.last.to_u64())}")
     text
 }

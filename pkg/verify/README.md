@@ -124,7 +124,10 @@ test "retrying a successful charge bills twice" {
 The closed handler hands each suspended computation to the driver. Keep it once in
 `start` and put the logic in ordinary functions like `charge`. Predeclare required sites
 in `expect` so skipping an assertion on every path fails the test. Use owned labels and
-call `verify.Fork.choose` directly for an index kept across another suspension.
+call `verify.Fork.choose` directly for a numeric index kept across another suspension.
+On native targets this lets the compiler certify the index's origin. Use
+`fork_choose` and `fork_range` for immediate use. A `fork_flip` result can cross a
+suspension.
 
 - **Check a fix.** Use `verify.fork(Payment {}, .{})` in a test to require a proof.
   Use `try_fork` to inspect a failure or an incomplete search.
@@ -133,13 +136,20 @@ call `verify.Fork.choose` directly for an index kept across another suspension.
   it prunes any and finds no violation. Seeded trials and a successful `fork_replay`
   give `Sampled` evidence.
 - **Merge states.** Only call `fork_dedup` when equal tags and keys imply identical
-  possible futures, including reachability observations.
+  possible futures, including reachability observations. BFS, DFS and beam search
+  explore a shared state once. Earlier observations on each folded path count
+  when the shared state has a completed path, even through other folds. If every
+  continuation rejects, those observations cannot satisfy a site or set a
+  watermark. Sampled trials fold only cycles on their own path.
 
 **Resume a choice.** On a violation with a decision trace, `try_fork` with
 `freeze_key: .Some(key.clone())` replays to the last choice to create a `ForkCapsule`.
 If freezing fails, the violation still carries the trace and the reason. Transfer the
 whole capsule with `bind.Pack`. Each `fork_probe_from` resumes one sibling without
-running the prefix again. Its verdict covers only that subtree.
+running the prefix again. Its verdict covers only that subtree. For a snapshot
+made with `fork_freeze_at`, use `capsule.choice_label()` and
+`0..capsule.choice_count()` even when there is no failing decision.
+`try_fork_once`, `fork_replay` and `fork_probe_from` reject `freeze_key`.
 
 Keep the key secret and separate. Authentication covers the snapshot, decisions
 and prior observations. The contents remain readable and copies are replayable.

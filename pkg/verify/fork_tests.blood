@@ -13,6 +13,9 @@ priv enum Scenario {
     WrongSite
     WrongDirection
     RejectedHit
+    RejectedDeclaration { guide: bool }
+    Join { reject: bool, delay: bool }
+    Trials
     Protocol { payload: str }
     Limits
     Loop
@@ -32,6 +35,10 @@ impl verify.ForkProgram for Scenario {
             .WrongSite => rt.expect(.Always, "ready")
             .Protocol => rt.expect(.Reachable, "opened")
             .RejectedHit => rt.expect(.Sometimes, "eligible")
+            .Join => {
+                rt.expect(.Sometimes, "hit")
+                rt.expect(.Reachable, "via_b")
+            }
             .Limits => rt.expect(.Always, "after")
             _ => ()
         }
@@ -102,6 +109,42 @@ priv fn exercise(move p: Scenario) needs { verify.Fork } {
             let ok = verify.fork_flip("keep")
             verify.fork_sometimes("eligible", !ok)
             verify.fork_assume(ok)
+        }
+        .RejectedDeclaration { guide } => {
+            if !verify.fork_flip("path") {
+                if guide { verify.fork_maximize("score", 999) }
+                else { verify.fork_reachable("ready") }
+                verify.fork_reject()
+            }
+            if guide { verify.fork_minimize("score", 1) }
+            else { verify.fork_always("ready", true, "unrelated detail") }
+        }
+        .Join { reject, delay } => {
+            let route = verify.Fork.choose("route", 4)
+            if route == 3 { return }
+            if route == 2 {
+                verify.fork_sometimes("hit", true)
+                verify.fork_reachable("via_b")
+                verify.fork_maximize("m", 999)
+            }
+            // Route 2 folds into 1, which folds into 0. In BFS the extra
+            // decision determines which state finishes before the fold.
+            if route != 0 {
+                verify.fork_dedup("first", 1)
+                if delay { let _ = verify.fork_choose("before", 1) }
+            }
+            verify.fork_dedup("second", 2)
+            if !delay { let _ = verify.fork_choose("after", 1) }
+            verify.fork_assume(!reject)
+        }
+        .Trials => loop {
+            verify.fork_dedup("prefix", 0)
+            let _ = verify.fork_choose("start", 1)
+            let _ = verify.fork_choose("draw", 1)
+            verify.fork_dedup("shared", 1)
+            let cycle = verify.fork_flip("cycle")
+            verify.fork_reachable("rolled")
+            if !cycle { break }
         }
         .Protocol { payload } => {
             verify.fork_reachable("opened")
@@ -198,6 +241,46 @@ test "a beam ranks live siblings in both directions and admits a proof only with
     assert invalid.stats.branches == 0
 }
 
+test "folded prefixes contribute once when their shared suffix completes" {
+    for strategy in [verify.ForkStrategy.Bfs, .Dfs] {
+        for delay in [false, true] {
+            let run = verify.fork(Scenario.Join { reject: false, delay }, strategy: strategy)
+            assert run.stats.completed == 2
+            assert run.stats.deduped == 2
+            assert run.reach.site("hit") is .Some(s) && s.true_hits == 1
+            assert run.reach.site("via_b") is .Some(s) && s.hits == 1
+            assert run.reach.watermark("m") is .Some(w) && w.best == 999 && w.hits == 1
+        }
+    }
+}
+
+test "a rejected shared suffix cannot satisfy obligations through a folded prefix" {
+    let run = verify.try_fork(Scenario.Join { reject: true, delay: false }, .{})
+    assert run.stats.completed == 1
+    assert run.stats.rejected == 1
+    assert run.stats.deduped == 2
+    assert run.verdict is .Violated { id, secondary, .. } &&
+        id.kind == .Reach { name: "hit", kind: .Sometimes } && secondary.len() == 1
+    assert run.reach.site("via_b") is .Some(s) && s.hits == 0
+    assert run.reach.watermark("m").is_none()
+}
+
+test "sampled trials inherit prefix cycles but never another trial's suffix" {
+    let options = verify.ForkOptions { strategy: .Sampled { seed: 119, trials: 48 } }
+    let saved = verify.fork_freeze_at(Scenario.Trials, [], 0, "key")?
+    let fresh = verify.fork(Scenario.Trials, options)
+    let resumed = verify.fork_probe_from(saved, "key", 0, options)?
+    assert fresh.stats.decisions == 48 * 3
+    assert resumed.stats.decisions == 1 + 48 * 2
+    for result in [fresh, resumed] {
+        assert result.verdict is .Sampled { accepted, rejected, .. } &&
+            accepted > 1 && rejected > 0 && accepted + rejected == 48
+        assert result.stats.rejected == 0
+        assert result.stats.deduped + result.stats.completed == 48
+        assert result.reach.site("rolled") is .Some(s) && s.hits == result.stats.completed
+    }
+}
+
 test "bounds stop live work without turning pending coverage into a failure" {
     for strategy in [verify.ForkStrategy.Bfs, .Dfs, .Beam { width: 1 }, .Sampled { seed: 3, trials: 10 }] {
         let bounded = verify.try_fork(Scenario.Limits, strategy: strategy, max_branches: .Some(4))
@@ -211,6 +294,11 @@ test "bounds stop live work without turning pending coverage into a failure" {
     }
     let exact = verify.fork(Scenario.Range, max_depth: .Some(1), max_branches: .Some(4))
     assert exact.stats.completed == 3
+    let cut = verify.try_fork(Scenario.Tree, strategy: .Beam { width: 1 }, max_depth: .Some(2))
+    assert cut.stats.pruned == 1
+    assert cut.verdict is .Bounded { reason: .MaxStates, depth: 2, .. }
+    let depth = verify.try_fork(Scenario.Tree, max_depth: .Some(1), max_branches: .Some(2))
+    assert depth.verdict is .Bounded { reason: .MaxDepth, .. }
 }
 
 test "sampling repeats the outcome and choices for a seed and refuses empty evidence" {
@@ -259,6 +347,20 @@ test "reach sites fail immediately or at the end with stable typed failure IDs" 
     assert direction.verdict is .Violated { id, .. } && id.kind == .ReachWatermarkMismatch { name: "score" }
     let unchecked = verify.try_fork(Scenario.NoHits, check_reach: false)
     assert unchecked.verdict is .Unknown { reason: .IncompleteSpace, .. }
+    verify.try_fork(Scenario.Range, check_reach: false).verdict.assert_proved()
+}
+
+test "rejected paths retain declarations for mismatches without supplying their observations" {
+    let site = verify.try_fork(Scenario.RejectedDeclaration { guide: false }, .{})
+    assert site.reach.failed()
+    assert site.reach.immediate_failure() is .Some(.Mismatch { mismatch: .SiteKind, .. })
+    assert site.verdict is .Violated { id, detail, .. } &&
+        id.kind == .ReachSiteMismatch { name: "ready" } && !detail.contains("unrelated detail")
+    let guide = verify.try_fork(Scenario.RejectedDeclaration { guide: true }, .{})
+    assert guide.reach.failed()
+    assert guide.reach.immediate_failure() is .Some(.Mismatch { mismatch: .WatermarkDir, .. })
+    assert guide.verdict is .Violated { id, .. } && id.kind == .ReachWatermarkMismatch { name: "score" }
+    assert guide.reach.watermark("score") is .Some(w) && w.hits == 1 && w.best == 1
 }
 
 priv fn protocol() -> Scenario {
@@ -312,7 +414,8 @@ test "a frozen witness authenticates the decision and probes two independent fut
     let invalid = verify.fork_probe_from(capsule, key.view_of(), 2, .{})?
     assert invalid.verdict is .Unknown { reason: .DriftedReplay, .. }
     let cut = verify.fork_probe_from(capsule, key.view_of(), 1, max_depth: .Some(1))?
-    assert cut.verdict is .Bounded { states: 0, reason: .MaxDepth, .. }
+    assert cut.verdict is .Bounded { states: 0, depth: 1, reason: .MaxDepth, .. }
+    assert cut.stats.max_depth.to_u64() == capsule.at_step
     let bad_width = verify.fork_probe_from(capsule, key.view_of(), 1, strategy: .Beam { width: 0 })?
     assert bad_width.verdict is .Unknown { reason: .InvalidSpec, .. }
     let sampled = verify.fork_probe_from(capsule, key.view_of(), 0, strategy: .Sampled { seed: 1, trials: 8 })?
@@ -339,6 +442,9 @@ test "frozen roots retain deduplication and support the full choice domain" {
     let repeated = verify.fork_probe_from(cycle, "key", 1, .{})?
     assert repeated.stats.deduped == 1
     assert repeated.verdict is .Unknown { reason: .AllRejected, .. }
+    let sampled = verify.fork_probe_from(cycle, "key", 1, strategy: .Sampled { seed: 1, trials: 8 })?
+    assert sampled.stats.deduped == 8
+    assert sampled.verdict is .Unknown { reason: .AllRejected, .. }
     verify.fork_probe_from(cycle, "key", 0, .{})?.verdict.assert_proved()
     let wide = verify.fork_freeze_at(Scenario.Limits, [], 0, "key")?
     let last = verify.fork_probe_from(wide, "key", std.u64.MAX - 1, .{})?
@@ -381,6 +487,11 @@ test "strict replay checks choice labels, widths, indices and both ends of the t
     assert verify.fork_replay(protocol(), pass.view_of(), .{}).verdict is .Sampled { accepted: 1, .. }
     let future = verify.fork_freeze_at(protocol(), prefix.view_of(), 1, "key")?
     assert future.failing_decision.is_none()
+    assert future.choice_label() == "resend"
+    assert future.choice_count() == 2
+    let freeze = verify.ForkOptions { freeze_key: .Some([1]) }
+    assert verify.fork_replay(protocol(), steps.view_of(), freeze).verdict is .Unknown { reason: .InvalidSpec, .. }
+    assert verify.fork_probe_from(future, "key", 0, freeze)?.verdict is .Unknown { reason: .InvalidSpec, .. }
     verify.fork_probe_from(future, "key", 0, .{})?.verdict.assert_proved()
     let root = verify.fork_freeze_at(protocol(), steps.view_of(), 0, "key")?
     verify.fork_probe_from(root, "key", 1, .{})?.verdict.assert_violated()

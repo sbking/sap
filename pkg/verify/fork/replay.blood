@@ -12,6 +12,12 @@ pub struct ForkCapsule {
     priv history: ForkHistory
 }
 
+/// Label at the suspension, even when no failing decision was supplied.
+pub fn ForkCapsule.choice_label(c: ForkCapsule) -> str { c.history.label.clone() }
+
+/// Valid probe indices are 0..choice_count().
+pub fn ForkCapsule.choice_count(c: ForkCapsule) -> u64 { c.history.count }
+
 @derive(bind.Pack)
 priv struct ForkHistory {
     priv label: str
@@ -112,7 +118,7 @@ pub fn fork_freeze_at<P: ForkProgram>(
     search.reach.merge(path.reach)
     let history = ForkHistory {
         label, count, sites: search.reach.sites, marks: search.reach.marks,
-        score: path.score, seen: search.seen.items_view().to_vec(),
+        score: path.score, seen: search.seen.keys(),
     }
     let capsule = ForkCapsule { bytes: [], at_step, failing_decision: decision, prefix: path.steps, history }
     let subkey = capsule_key(capsule, key)
@@ -133,12 +139,9 @@ pub fn fork_thaw(capsule: ForkCapsule, key: [u8]) -> OwnedMultiCont<u64, ForkSte
 pub fn fork_probe_from(
     capsule: ForkCapsule, key: [u8], first_choice: u64, options: ForkOptions,
 ) -> ForkResult fails { std.effect.ContCodecError } {
+    if invalid_fork(options) is .Some(result) { return result }
     let cont = fork_thaw(capsule, key)?
-    if invalid_fork(options) is .Some(result) {
-        std.effect.abort(move cont)
-        return result
-    }
-    if first_choice >= capsule.history.count {
+    if first_choice >= capsule.choice_count() {
         std.effect.abort(move cont)
         return fork_unknown(.DriftedReplay, "choice $first_choice is out of range at decision ${capsule.at_step}")
     }
@@ -149,13 +152,14 @@ pub fn fork_probe_from(
     let reach = ReachTracker.new()
     reach.merge(rows)
     let search = new_search(options, move reach)
-    for entry in capsule.history.seen { let _ = search.seen.insert(entry.clone()) }
+    search.stats.max_depth = fork_depth(capsule.at_step)
     if past(options.max_branches, 0) || past(options.max_depth, capsule.at_step) {
         std.effect.abort(move cont)
         search.bound = if past(options.max_branches, 0) { .Some(.MaxStates) } else { .Some(.MaxDepth) }
         return finish_search(move search, options)
     }
     let path = ForkPath { steps: capsule.prefix.clone(), score: capsule.history.score }
-    take_decision(mut search, mut path, capsule.history.label.clone(), capsule.history.count, first_choice)
+    for entry in capsule.history.seen { let _ = enter_state(mut search, mut path, entry.clone()) }
+    take_decision(mut search, mut path, capsule.choice_label(), capsule.choice_count(), first_choice)
     explore_forks(move search, std.effect.resume(move cont, first_choice), move path, options)
 }

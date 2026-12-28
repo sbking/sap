@@ -100,7 +100,9 @@ The second compares independently frozen capsules byte for byte.
   continuations share its storage. `fork_fail` marks the desired score to get a
   witness. The beam first measures its best score, then searches for that line.
 - **ForkGen.** Connect three vertical halls. Reject bridge pairs that leave a
-  hall isolated and fold equivalent construction orders. A flood fill checks
+  hall isolated. BFS folds equivalent construction orders. Each of the 24
+  seeded trials can revisit the same halls and draw a new shortcut and key.
+  A flood fill checks
   that the key is reachable from S while the exit is locked. Opening D must
   then connect every room, including E. Half the layouts have a shortcut loop.
 
