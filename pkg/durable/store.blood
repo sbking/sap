@@ -1,0 +1,188 @@
+namespace durable
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    AlreadyConsumed
+    StaleEpoch
+    Tampered
+    Missing
+    InvalidChoice
+    WrongOperation
+    NotCompleted
+    TooLarge
+    Codec(std.effect.ContCodecError)
+}
+
+@derive(Copy, Eq, bind.Pack)
+pub enum Status { Suspended, Claimed, Completed, Failed, Abandoned }
+
+impl std.Show for Status {
+    fn show(s: Status, mut out: str) {
+        out.push(match s {
+            .Suspended => "Suspended"
+            .Claimed => "Claimed"
+            .Completed => "Completed"
+            .Failed => "Failed"
+            .Abandoned => "Abandoned"
+        })
+    }
+}
+
+/// The current head of a branch. The first checkpoint gives a branch its
+/// identity. Children name the exact fork checkpoint, never a mutable head.
+@derive(Eq, bind.Pack)
+pub struct Branch {
+    pub branch_id: i64
+    pub workflow_id: str
+    pub derived_from: Option<i64> = .None
+    pub choice_index: Option<u64> = .None
+    pub checkpoint_id: i64
+    pub status: Status
+    pub claim_epoch: i64
+    pub winner: Option<i64> = .None
+}
+
+pub linear struct Store {
+    priv db: bsqlite.Database
+    priv key: [u8; 32]
+}
+
+/// Takes ownership of a writable connection. Keep a secret, independent key
+/// outside the database. HMAC provides integrity only. An old copy of the
+/// whole database can replay work, so the live database must be authoritative.
+pub fn Store.open(move db: bsqlite.Database, key: [u8; 32]) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    errdefer bsqlite.Database.close(move db)
+    db.transaction_immediate { mut tx =>
+        let _ = tx.exec("""
+            CREATE TABLE IF NOT EXISTS durable_branches(
+                branch_id INTEGER PRIMARY KEY, workflow_id TEXT NOT NULL,
+                derived_from INTEGER, choice_index INTEGER, checkpoint_id INTEGER NOT NULL,
+                status TEXT NOT NULL, claim_epoch INTEGER NOT NULL, winner INTEGER,
+                tag BLOB NOT NULL, UNIQUE(derived_from,choice_index)
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS durable_roots ON durable_branches(workflow_id) WHERE derived_from IS NULL;
+            CREATE INDEX IF NOT EXISTS durable_epochs ON durable_branches(claim_epoch);
+            CREATE TABLE IF NOT EXISTS durable_checkpoints(
+                checkpoint_id INTEGER PRIMARY KEY, workflow_id TEXT NOT NULL,
+                branch_id INTEGER NOT NULL, seq INTEGER NOT NULL, claim_epoch INTEGER NOT NULL,
+                topic TEXT NOT NULL, data BLOB NOT NULL, snapshot BLOB NOT NULL, tag BLOB NOT NULL,
+                UNIQUE(branch_id,seq)
+            )
+            """)?
+    }?
+    Store { db, key }
+}
+
+pub fn Store.close(move store: Store) needs { std.sys.Fs } {
+    let Store { db, key } = move store
+    std.mem.volatile_zero(mut key)
+    bsqlite.Database.close(move db)
+}
+
+pub fn Store.checkpoint(mut store: Store, id: i64) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    read_envelope(mut store.db, id, store.key)?.checkpoint
+}
+
+pub fn Store.branches(mut store: Store, workflow_id: str) -> Vec<Branch> needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    read_branches(mut store.db, workflow_id, store.key)?
+}
+
+priv fn branch_tag(branch: Branch, key: [u8]) -> [u8; 32] {
+    let context = std.buf.new<u8>()
+    bind.Pack.pack("durable.branch.v1", mut context)
+    bind.Pack.pack(branch, mut context)
+    std.crypto.hmac_sha256(key, context.view_of())
+}
+
+priv fn nullable(value: Option<i64>) -> bsqlite.OwnedVal {
+    match value { .Some(n) => .Int(n), .None => .Null }
+}
+
+priv fn optional_int(value: bsqlite.OwnedVal) -> Option<i64> fails { Error } {
+    if value.is_null() { return .None }
+    let .Some(n) = value.as_i64() else { fail .Tampered }
+    .Some(n)
+}
+
+priv const STATES: [Status; 5] = [.Suspended, .Claimed, .Completed, .Failed, .Abandoned]
+
+priv fn parse_status(name: str) -> Status fails { Error } {
+    for status in STATES {
+        if name == "$status" { return status }
+    }
+    fail .Tampered
+}
+
+priv fn parse_branch(row: bsqlite.OutRow, key: [u8]) -> Branch fails { Error } {
+    let .Some(branch_id) = row.vals[0].as_i64() else { fail .Tampered }
+    let .Some(workflow_id) = row.vals[1].as_str() else { fail .Tampered }
+    let derived_from = optional_int(row.vals[2])?
+    let choice_index = optional_int(row.vals[3])?.map { move n => n.to_u64() }
+    let .Some(checkpoint_id) = row.vals[4].as_i64() else { fail .Tampered }
+    let .Some(state) = row.vals[5].as_str() else { fail .Tampered }
+    let status = parse_status(state)?
+    let .Some(claim_epoch) = row.vals[6].as_i64() else { fail .Tampered }
+    let winner = optional_int(row.vals[7])?
+    let .Some(tag) = row.vals[8].as_blob() else { fail .Tampered }
+    let branch = Branch { branch_id, workflow_id, derived_from, choice_index, checkpoint_id, status, claim_epoch, winner }
+    if !std.crypto.ct_eq(branch_tag(branch, key), tag) { fail .Tampered }
+    branch
+}
+
+priv const BRANCHES: str = "SELECT branch_id,workflow_id,derived_from,choice_index,checkpoint_id,status,claim_epoch,winner,tag FROM durable_branches"
+
+priv fn read_branch(mut db: bsqlite.Database, id: i64, key: [u8]) -> Branch needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let rows = db.query_params("$BRANCHES WHERE branch_id=?", [bsqlite.OwnedVal.Int(id)])?
+    let .Some(row) = rows.get(0) else { fail Error.Missing }
+    parse_branch(row, key)?
+}
+
+priv fn read_branches(mut db: bsqlite.Database, workflow_id: str, key: [u8]) -> Vec<Branch> needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let rows = db.query_params("$BRANCHES WHERE workflow_id=? ORDER BY branch_id", [bsqlite.OwnedVal.text(workflow_id)])?
+    let branches: Vec<Branch> = []
+    for row in rows.rows { branches.push(parse_branch(row, key)?) }
+    branches
+}
+
+// Only called under BEGIN IMMEDIATE. Heads never disappear or move to a
+// smaller epoch. A new claim is later than every previously committed one.
+priv fn next_number(mut db: bsqlite.Database, sql: str) -> i64 needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let rows = db.query(sql)?
+    let .Some(n) = rows.rows[0].vals[0].as_i64() else { fail Error.Tampered }
+    if n == std.i64.MAX { fail Error.TooLarge }
+    n + 1
+}
+
+priv fn next_id(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    next_number(mut db, "SELECT coalesce(max(checkpoint_id),0) FROM durable_checkpoints")?
+}
+
+priv fn next_epoch(mut db: bsqlite.Database) -> i64 needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    next_number(mut db, "SELECT coalesce(max(claim_epoch),0) FROM durable_branches")?
+}
+
+priv fn new_branch(
+    mut db: bsqlite.Database, workflow_id: str, derived_from: Option<i64>, choice_index: Option<u64>, key: [u8],
+) -> Branch needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let id = next_id(mut db)?
+    let b = Branch {
+        branch_id: id, workflow_id: workflow_id.clone(), derived_from, choice_index,
+        checkpoint_id: id, status: .Claimed, claim_epoch: next_epoch(mut db)?,
+    }
+    let choice = choice_index.map { move n => n.to_i64() }
+    let n = db.exec_params(
+        "INSERT OR IGNORE INTO durable_branches(branch_id,workflow_id,derived_from,choice_index,checkpoint_id,status,claim_epoch,tag) VALUES(?,?,?,?,?,'Claimed',?,?)",
+        [bsqlite.OwnedVal.Int(id), bsqlite.OwnedVal.text(workflow_id), nullable(derived_from), nullable(choice),
+         .Int(id), .Int(b.claim_epoch), bsqlite.OwnedVal.blob(branch_tag(b, key))])?
+    if n != 1 { fail Error.AlreadyConsumed }
+    b
+}
+
+priv fn transition(mut db: bsqlite.Database, before: Branch, after: Branch, key: [u8]) needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let n = db.exec_params(
+        "UPDATE durable_branches SET checkpoint_id=?,status=?,claim_epoch=?,winner=?,tag=? WHERE branch_id=? AND checkpoint_id=? AND status=? AND claim_epoch=?",
+        [bsqlite.OwnedVal.Int(after.checkpoint_id), bsqlite.OwnedVal.text("${after.status}"), .Int(after.claim_epoch),
+         nullable(after.winner), bsqlite.OwnedVal.blob(branch_tag(after, key)), .Int(before.branch_id),
+         .Int(before.checkpoint_id), bsqlite.OwnedVal.text("${before.status}"), .Int(before.claim_epoch)])?
+    if n != 1 { fail Error.StaleEpoch }
+}

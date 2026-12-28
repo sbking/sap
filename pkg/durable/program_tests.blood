@@ -1,0 +1,117 @@
+namespace durable
+
+priv fn fixture() -> Envelope fails { Error } {
+    let branch = Branch {
+        workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 1,
+    }
+    advance(Program.start(Review {}), .None, branch, 1, 0, TEST_KEY)?
+}
+
+priv fn answer(e: Envelope, move text: str, id: i64) -> Envelope fails { Error } {
+    let branch = Branch {
+        workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 2,
+    }
+    let k = thaw<()>(e, TEST_KEY)?
+    advance(std.effect.resume(move k, ()), .Some(move text), branch, id, e.checkpoint.seq + 1, TEST_KEY)?
+}
+
+priv fn choose(e: Envelope, index: u64, id: i64) -> Envelope fails { Error } {
+    let branch = Branch {
+        workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 2,
+    }
+    let k = thaw<u64>(e, TEST_KEY)?
+    advance(std.effect.resume(move k, index), .None, branch, id, e.checkpoint.seq + 1, TEST_KEY)?
+}
+
+test "a restored approval delivers its input and an independent copy can fail" {
+    let e = fixture()?
+    assert e.checkpoint.point == .Wait { prompt: "Proceed?" }
+    assert answer(e, "approved", 2)?.checkpoint.point == .Fork { choices: 2 }
+    assert answer(e, "no", 2)?.checkpoint.point == .Failed("denied")
+}
+
+priv fn refuses(e: Envelope) -> bool fails { Error } {
+    try {
+        let k = thaw<()>(e, TEST_KEY)?
+        std.effect.abort(move k)
+        false
+    } catch {
+        Error.Tampered => true
+        error => fail error
+    }
+}
+
+test "the continuation subkey binds every checkpoint coordinate" {
+    let e = fixture()?
+    assert !refuses(e)?
+    let original = e.checkpoint.clone()
+    e.checkpoint.workflow_id = "other"
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { branch_id: 2, ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { checkpoint_id: 2, ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { seq: 1, ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { claim_epoch: 2, ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { topic: "other", ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { point: .Wait { prompt: "Override?" }, ..original.clone() }
+    assert refuses(e)?
+    e.checkpoint = Checkpoint { notes: [], ..original }
+    assert refuses(e)?
+}
+
+test "nested branches can park and consume another string wait" {
+    let outer = answer(fixture()?, "trial", 2)?
+    let inner = choose(outer, 1, 3)?
+    let review = choose(inner, 0, 4)?
+    assert review.checkpoint.topic == "review"
+    assert review.checkpoint.seq == 3
+    let done = answer(review, "reviewed by the release team", 5)?
+    assert done.checkpoint.point == .Completed("reviewed by the release team")
+}
+
+@derive(Copy)
+priv enum Misuse { Unread, Twice }
+
+impl Program for Misuse {
+    fn start(move p: Misuse) -> Step {
+        handle closed {
+            let text = Durable.reply()
+            if p is .Twice {
+                Durable.wait("again", "Second?")
+                let _ = Durable.reply()
+                let _ = Durable.reply()
+            }
+            text
+        } with Durable {
+            return(value) => Step.complete(move value)
+            wait(topic, prompt, k) => Step.wait(move topic, move prompt, move k)
+            reply(k) => Step.reply(move k)
+            fork(label, choices, k) => Step.fork(move label, choices, move k)
+            note(key, val, k) => Step.note(move key, move val, move k)
+        }
+    }
+}
+
+test "a reply without a pending wait answer fails the step at its next stop" {
+    let branch = Branch {
+        workflow_id: "misuse", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 1,
+    }
+    for misuse in [Misuse.Unread, .Twice] {
+        let reply: Option<str> = if misuse is .Twice { .Some("first") } else { .None }
+        let rejected = try {
+            let e = advance(Program.start(misuse), move reply, branch, 1, 0, TEST_KEY)?
+            if e.checkpoint.point is .Wait { .. } {
+                let _ = answer(e, "second", 2)?
+            }
+            false
+        } catch {
+            Error.WrongOperation => true
+            error => fail error
+        }
+        assert rejected
+    }
+}

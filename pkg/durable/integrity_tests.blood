@@ -1,0 +1,76 @@
+namespace durable
+
+priv fn tampered(mut store: Store, id: i64) -> bool needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    try {
+        let _ = store.resume(id, "approved")?
+        false
+    } catch {
+        Error.Tampered => true
+        error => fail error
+    }
+}
+
+test "a valid snapshot from another workflow cannot replace an approval" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let a = store.start("a", Review {})?
+        let b = store.start("b", Review {})?
+        let from_a = read_envelope(mut store.db, a.checkpoint_id, TEST_KEY)?
+        let _ = store.db.exec_params("UPDATE durable_checkpoints SET snapshot=? WHERE checkpoint_id=?",
+            [bsqlite.OwnedVal.Blob(from_a.snapshot), .Int(b.checkpoint_id)])?
+        assert tampered(mut store, b.checkpoint_id)?
+        assert store.branches("b")?[0].status == .Suspended
+        assert store.resume(a.checkpoint_id, "approved")?.point == .Fork { choices: 2 }
+    }
+}
+
+test "snapshot bit flips and edits to checkpoint or branch columns fail closed" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let id = store.start("bytes", Review {})?.checkpoint_id
+        let e = read_envelope(mut store.db, id, TEST_KEY)?
+        e.snapshot[0] = e.snapshot[0] ^ 1
+        let _ = store.db.exec_params("UPDATE durable_checkpoints SET snapshot=? WHERE checkpoint_id=?",
+            [bsqlite.OwnedVal.Blob(e.snapshot), .Int(id)])?
+        assert tampered(mut store, id)?
+
+        let edits: Vec<str> = [
+            "UPDATE durable_checkpoints SET workflow_id='other' WHERE checkpoint_id=?",
+            "UPDATE durable_checkpoints SET branch_id=99 WHERE checkpoint_id=?",
+            "UPDATE durable_checkpoints SET topic='override' WHERE checkpoint_id=?",
+            "UPDATE durable_checkpoints SET seq=9 WHERE checkpoint_id=?",
+            "UPDATE durable_checkpoints SET data=x'00' WHERE checkpoint_id=?",
+            "UPDATE durable_branches SET claim_epoch=100 WHERE checkpoint_id=?",
+            "UPDATE durable_branches SET status='Completed' WHERE checkpoint_id=?",
+            "UPDATE durable_branches SET derived_from=1 WHERE checkpoint_id=?",
+        ]
+        for i in 0..edits.len() {
+            let target = store.start("edit-$i", Review {})?.checkpoint_id
+            assert store.db.exec_params(edits[i], [bsqlite.OwnedVal.Int(target)])? == 1
+            assert tampered(mut store, target)?
+        }
+    }
+}
+
+test "promotion authenticates the winning outcome before closing its fork" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let wait = store.start("migration", Review {})?
+        let fork = store.resume(wait.checkpoint_id, "approved")?
+        let winner = store.fork_branch(fork.checkpoint_id, 1)?
+        let _ = store.db.exec_params("UPDATE durable_checkpoints SET tag=x'01' WHERE checkpoint_id=?",
+            [bsqlite.OwnedVal.Int(winner.checkpoint_id)])?
+        let rejected = try {
+            store.promote_branch(winner.branch_id)?
+            false
+        } catch {
+            Error.Tampered => true
+            error => fail error
+        }
+        assert rejected
+        assert store.branches("migration")?[0].status == .Suspended
+    }
+}

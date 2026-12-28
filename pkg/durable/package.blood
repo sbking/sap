@@ -1,0 +1,8 @@
+/// Durable, forkable workflows over pkg/bsqlite: authenticated continuation
+/// checkpoints, one-shot resumes and speculative branches.
+Package {
+    name: "durable"
+    caps: [.Clock, .Fs, .Stdio]
+    test_caps: [.Env]
+    deps: [Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }]
+}

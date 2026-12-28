@@ -1,0 +1,115 @@
+namespace durable_workflow
+
+@derive(Copy)
+priv struct Migration {}
+
+impl durable.Program for Migration {
+    fn start(move _p: Migration) -> durable.Step {
+        handle closed {
+            durable.Durable.note("plan", "Index orders by customer")
+            durable.Durable.wait("approval", "Compare two migration plans?")
+            let reply = durable.Durable.reply()
+            if reply == "approved" {
+                let choice = durable.Durable.fork("strategy", 2)
+                if choice == 0 {
+                    durable.Durable.note("risk", "Blocks writes during the build")
+                    "Build the index in one transaction"
+                } else {
+                    durable.Durable.note("risk", "Keeps writes open")
+                    "Build concurrently, verify, then switch reads"
+                }
+            } else { "declined" }
+        } with durable.Durable {
+            return(plan) => if plan == "declined" {
+                durable.Step.fail(move plan)
+            } else { durable.Step.complete(move plan) }
+            wait(topic, prompt, k) => durable.Step.wait(move topic, move prompt, move k)
+            reply(k) => durable.Step.reply(move k)
+            fork(label, choices, k) => durable.Step.fork(move label, choices, move k)
+            note(key, val, k) => durable.Step.note(move key, move val, move k)
+        }
+    }
+}
+
+@derive(Copy, Show)
+priv enum Error { WrongStep, BadLineage, Accepted }
+
+priv fn request_approval(path: str, key: [u8; 32], mut out: str) -> i64 needs { std.sys.Fs }
+    fails { bsqlite.Error, durable.Error, Error } {
+    let store = durable.Store.open(bsqlite.Database.open_rw(path)?, key)?
+    defer durable.Store.close(move store)
+    let c = store.start("orders", Migration {})?
+    let .Wait { prompt } = c.point else { fail Error.WrongStep }
+    out.push("${c.notes[0].val}\n${c.topic} #${c.checkpoint_id}  $prompt\n")
+    c.checkpoint_id
+}
+
+priv fn compare(path: str, key: [u8; 32], approval: i64, mut out: str) needs { std.sys.Fs }
+    fails { bsqlite.Error, durable.Error, Error } {
+    let store = durable.Store.open(bsqlite.Database.open_rw(path)?, key)?
+    defer durable.Store.close(move store)
+    let strategies = store.resume(approval, "approved")?
+    if !(strategies.point is .Fork { choices: 2 }) { fail Error.WrongStep }
+    let parent = strategies.checkpoint_id
+    out.push("Reopened and approved. Comparing plans from ${strategies.topic} #$parent.\n")
+    let fast = store.fork_branch(parent, 0)?
+    let staged = store.fork_branch(parent, 1)?
+    store.promote_branch(staged.branch_id)?
+    let branches = store.branches("orders")?
+    if branches.len() != 3 || branches[0].winner != .Some(staged.branch_id) { fail Error.BadLineage }
+    for branch in branches {
+        let .Some(origin) = branch.derived_from else { continue }
+        if origin != parent { fail Error.BadLineage }
+        if branch.branch_id == fast.branch_id && branch.status != .Abandoned { fail Error.BadLineage }
+        let outcome = store.checkpoint(branch.checkpoint_id)?
+        let .Completed(plan) = outcome.point else { fail Error.WrongStep }
+        out.push("  #${branch.branch_id} from #$origin  ${branch.status}  $plan. ${outcome.notes[0].val}.\n")
+    }
+    try {
+        let _ = store.resume(approval, "approved")?
+        fail Error.Accepted
+    } catch {
+        durable.Error.AlreadyConsumed => out.push("Second approval rejected (AlreadyConsumed).\n")
+        error => fail error
+    }
+}
+
+priv fn reject_other_key(path: str, key: [u8; 32], approval: i64, mut out: str) needs { std.sys.Fs }
+    fails { bsqlite.Error, durable.Error, Error } {
+    let other = key
+    other[0] = other[0] ^ 1
+    let store = durable.Store.open(bsqlite.Database.open_rw(path)?, other)?
+    defer durable.Store.close(move store)
+    std.mem.volatile_zero(mut other)
+    try {
+        let _ = store.checkpoint(approval)?
+        fail Error.Accepted
+    } catch {
+        durable.Error.Tampered => out.push("Another key cannot read the history (Tampered).\n")
+        error => fail error
+    }
+}
+
+/// Run the workflow against a fresh database file and return its report.
+priv fn demo(path: str, key: [u8; 32]) -> str needs { std.sys.Fs } fails { bsqlite.Error, durable.Error, Error } {
+    let out = ""
+    let approval = request_approval(path, key, mut out)?
+    compare(path, key, approval, mut out)?
+    reject_other_key(path, key, approval, mut out)?
+    out
+}
+
+pub fn main() fails { bsqlite.Error, durable.Error, std.sys.IoError, std.os.Errno, Error } {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.Random.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("orders")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("migration.db")?
+        let raw = std.sys.Random.bytes(32)?
+        defer std.crypto.Wipe.wipe_in_place(mut raw)
+        if raw.len() != 32 { fail std.os.Errno { code: std.os.EIO } }
+        let key = [0u8; 32]
+        defer std.mem.volatile_zero(mut key)
+        for i in 0..32 { key[i] = raw[i] }
+        std.sys.Stdio.write_out(demo(path, key)?)?
+    }
+}

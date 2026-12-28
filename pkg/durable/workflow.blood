@@ -1,0 +1,107 @@
+namespace durable
+
+priv fn claim(mut db: bsqlite.Database, c: Checkpoint, key: [u8]) -> Branch needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let branch = read_branch(mut db, c.branch_id, key)?
+    if branch.status != .Suspended || branch.checkpoint_id != c.checkpoint_id { fail Error.AlreadyConsumed }
+    if branch.claim_epoch != c.claim_epoch { fail Error.StaleEpoch }
+    let claimed = Branch { status: .Claimed, claim_epoch: next_epoch(mut db)?, ..branch.clone() }
+    transition(mut db, branch, claimed, key)?
+    claimed
+}
+
+priv fn publish(mut db: bsqlite.Database, branch: Branch, move envelope: Envelope, key: [u8]) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let status: Status = match envelope.checkpoint.point {
+        .Wait | .Fork => .Suspended
+        .Completed => .Completed
+        .Failed => .Failed
+    }
+    let after = Branch { status, checkpoint_id: envelope.checkpoint.checkpoint_id, ..branch.clone() }
+    insert_checkpoint(mut db, envelope.checkpoint, move envelope.snapshot, key)?
+    transition(mut db, branch, after, key)?
+    move envelope.checkpoint
+}
+
+/// The root and its first checkpoint are committed together.
+pub fn Store.start<P: Program + std.Storable + std.Clone>(
+    mut store: Store, workflow_id: str, p: P,
+) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let key = store.key
+    store.db.transaction_immediate { mut tx =>
+        let branch = new_branch(mut tx, workflow_id, .None, .None, key)?
+        let e = advance(Program.start(p.clone()), .None, branch, branch.branch_id, 0, key)?
+        publish(mut tx, branch, move e, key)?
+    }?
+}
+
+priv fn resume_wait(mut tx: bsqlite.Database, checkpoint_id: i64, payload: str, key: [u8; 32]) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let e = read_envelope(mut tx, checkpoint_id, key)?
+    if !(e.checkpoint.point is .Wait) { fail Error.WrongOperation }
+    let branch = claim(mut tx, e.checkpoint, key)?
+    let id = next_id(mut tx)?
+    let k = thaw<()>(e, key)?
+    let next = advance(std.effect.resume(move k, ()), .Some(payload.clone()), branch, id, e.checkpoint.seq + 1, key)?
+    publish(mut tx, branch, move next, key)?
+}
+
+/// The program reads payload with its next reply. A commit consumes the old
+/// wait and publishes its successor atomically. StaleEpoch includes a refused
+/// writer lock. A rollback leaves the wait available. On an uncertain commit,
+/// inspect the head before retrying.
+pub fn Store.resume(mut store: Store, checkpoint_id: i64, payload: str) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let key = store.key
+    try {
+        store.db.transaction_immediate { mut tx =>
+            resume_wait(mut tx, checkpoint_id, payload, key)?
+        }?
+    } catch {
+        bsqlite.Error.Busy => fail Error.StaleEpoch
+        error => fail error
+    }
+}
+
+/// Each index may be tried once. The parent remains suspended until promotion.
+/// Thawing an independent copy skips the entire prefix, including earlier notes.
+pub fn Store.fork_branch(mut store: Store, parent_checkpoint_id: i64, choice_index: u64) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let key = store.key
+    store.db.transaction_immediate { mut tx => fork_child(mut tx, parent_checkpoint_id, choice_index, key)? }?
+}
+
+priv fn fork_child(mut tx: bsqlite.Database, parent_checkpoint_id: i64, choice_index: u64, key: [u8; 32]) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let e = read_envelope(mut tx, parent_checkpoint_id, key)?
+    let .Fork { choices } = e.checkpoint.point else { fail Error.WrongOperation }
+    if choice_index >= choices { fail Error.InvalidChoice }
+    let parent = read_branch(mut tx, e.checkpoint.branch_id, key)?
+    if parent.status != .Suspended || parent.checkpoint_id != parent_checkpoint_id { fail Error.AlreadyConsumed }
+    let child = new_branch(mut tx, parent.workflow_id, .Some(parent_checkpoint_id), .Some(choice_index), key)?
+    let k = thaw<u64>(e, key)?
+    let next = advance(std.effect.resume(move k, choice_index), .None, child, child.branch_id, e.checkpoint.seq + 1, key)?
+    publish(mut tx, child, move next, key)?
+}
+
+/// Close the selected child's fork. A losing subtree keeps all its checkpoints
+/// and outcomes, but no outstanding wait in it can advance again.
+pub fn Store.promote_branch(mut store: Store, branch_id: i64) needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let key = store.key
+    store.db.transaction_immediate { mut tx =>
+        let winner = read_branch(mut tx, branch_id, key)?
+        let .Some(id) = winner.derived_from else { fail Error.WrongOperation }
+        if winner.status != .Completed { fail Error.NotCompleted }
+        let result = read_envelope(mut tx, winner.checkpoint_id, key)?
+        if result.checkpoint.branch_id != winner.branch_id { fail Error.Tampered }
+        let parent = read_envelope(mut tx, id, key)?
+        let branch = claim(mut tx, parent.checkpoint, key)?
+        let selected = Branch { status: .Completed, winner: .Some(branch_id), ..branch.clone() }
+        transition(mut tx, branch, selected, key)?
+        // Branch ids increase in creation order. A nested fork always stays
+        // at its fork checkpoint, so parents precede all descendants.
+        let abandoned: Set<i64> = Set.new()
+        for sibling in read_branches(mut tx, winner.workflow_id, key)? {
+            let .Some(origin) = sibling.derived_from else { continue }
+            if sibling.branch_id != branch_id && (origin == id || abandoned.contains(origin)) {
+                let _ = abandoned.insert(sibling.checkpoint_id)
+                let updated = Branch { status: .Abandoned, ..sibling.clone() }
+                transition(mut tx, sibling, updated, key)?
+            }
+        }
+    }?
+}

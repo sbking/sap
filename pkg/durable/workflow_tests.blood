@@ -1,0 +1,164 @@
+namespace durable
+
+priv const TEST_KEY: [u8; 32] = [42u8; 32]
+
+@derive(Copy)
+priv struct Review {}
+
+impl Program for Review {
+    fn start(move _p: Review) -> Step {
+        handle closed {
+            Durable.note("plan", "add index")
+            Durable.wait("approval", "Proceed?")
+            let answer = Durable.reply()
+            if answer == "approved" {
+                let index = Durable.fork("strategy", 2)
+                if index == 0 { "fast" } else { "staged" }
+            } else if answer == "trial" {
+                let index = Durable.fork("variant", 3)
+                if index == 0 { "denied" }
+                else if index == 1 {
+                    let location = Durable.fork("region", 2)
+                    if location == 0 {
+                        Durable.wait("review", "OK?")
+                        Durable.reply()
+                    } else { "ready" }
+                } else { "ready" }
+            } else { "denied" }
+        } with Durable {
+            return(value) => if value == "denied" { Step.fail(move value) } else { Step.complete(move value) }
+            wait(topic, prompt, k) => Step.wait(move topic, move prompt, move k)
+            reply(k) => Step.reply(move k)
+            fork(label, choices, k) => Step.fork(move label, choices, move k)
+            note(key, val, k) => Step.note(move key, move val, move k)
+        }
+    }
+}
+
+test "approval is consumed once" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let first = store.start("migration", Review {})?
+        assert first.point == .Wait { prompt: "Proceed?" }
+        assert first.notes.len() == 1
+        let next = store.resume(first.checkpoint_id, "approved")?
+        assert next.point == .Fork { choices: 2 }
+        assert next.claim_epoch > first.claim_epoch
+        let repeated = try {
+            let _ = store.resume(first.checkpoint_id, "denied")?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert repeated
+    }
+}
+
+test "promotion leaves both independent outcomes inspectable" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let first = store.start("migration", Review {})?
+        let parent = store.resume(first.checkpoint_id, "approved")?
+        let fast = store.fork_branch(parent.checkpoint_id, 0)?
+        let staged = store.fork_branch(parent.checkpoint_id, 1)?
+        assert fast.point == .Completed("fast")
+        assert staged.point == .Completed("staged")
+        assert store.checkpoint(parent.checkpoint_id)? == parent
+        store.promote_branch(staged.branch_id)?
+        let branches = store.branches("migration")?
+        assert branches.len() == 3
+        assert branches[0].winner == .Some(staged.branch_id)
+        assert branches[1].status == .Abandoned
+        assert branches[2].status == .Completed
+        assert branches[1].derived_from == .Some(parent.checkpoint_id)
+        assert branches[2].derived_from == .Some(parent.checkpoint_id)
+        assert store.checkpoint(fast.checkpoint_id)? == fast
+    }
+}
+
+test "failed trials and abandoned descendants keep their outcomes and lose authority" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let start = store.start("release", Review {})?
+        let fork = store.resume(start.checkpoint_id, "trial")?
+        let failed = store.fork_branch(fork.checkpoint_id, 0)?
+        assert failed.point == .Failed("denied")
+        assert store.branches("release")?[1].status == .Failed
+        let rejected = try {
+            store.promote_branch(failed.branch_id)?
+            false
+        } catch {
+            Error.NotCompleted => true
+            error => fail error
+        }
+        assert rejected
+        let nested = store.fork_branch(fork.checkpoint_id, 1)?
+        let waiting = store.fork_branch(nested.checkpoint_id, 0)?
+        let winner = store.fork_branch(fork.checkpoint_id, 2)?
+        store.promote_branch(winner.branch_id)?
+        let all = store.branches("release")?
+        assert all.len() == 5
+        assert all[1].status == .Abandoned
+        assert all[2].status == .Abandoned
+        assert all[3].status == .Abandoned
+        assert all[3].derived_from == .Some(nested.checkpoint_id)
+        assert store.checkpoint(failed.checkpoint_id)?.point == .Failed("denied")
+        let stopped = try {
+            let _ = store.resume(waiting.checkpoint_id, "yes")?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert stopped
+    }
+}
+
+test "a choice can be created once and promotion closes the fork to later decisions" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let start = store.start("orders", Review {})?
+        let parent = store.resume(start.checkpoint_id, "approved")?
+        let id = parent.checkpoint_id
+        let invalid = try {
+            let _ = store.fork_branch(id, 2)?
+            false
+        } catch {
+            Error.InvalidChoice => true
+            error => fail error
+        }
+        assert invalid
+        let staged = store.fork_branch(id, 1)?
+        let duplicate = try {
+            let _ = store.fork_branch(id, 1)?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert duplicate
+        store.promote_branch(staged.branch_id)?
+        let closed = try {
+            let _ = store.fork_branch(id, 0)?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert closed
+        let repeat = try {
+            store.promote_branch(staged.branch_id)?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert repeat
+        assert store.branches("orders")?.len() == 2
+    }
+}

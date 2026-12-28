@@ -1,0 +1,9 @@
+Package {
+    name: "durable-workflow"
+    entry: "durable_workflow.main"
+    caps: [.Clock, .Env, .Fs, .Random, .Stdio]
+    deps: [
+        Dep { name: "durable", caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "bsqlite", caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

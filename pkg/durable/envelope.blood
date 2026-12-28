@@ -1,0 +1,70 @@
+namespace durable
+
+// Bind the continuation to the entire immutable checkpoint, including the
+// operation, its arguments, all notes, and its workflow and branch identity.
+priv fn derive_key(c: Checkpoint, key: [u8]) -> [u8; 32] {
+    let context = std.buf.new<u8>()
+    bind.Pack.pack("durable.continuation.v1", mut context)
+    bind.Pack.pack(c, mut context)
+    std.crypto.hmac_sha256(key, context.view_of())
+}
+
+// A separate authenticator permits inspection without adopting frames and
+// also covers terminal checkpoints, which contain no continuation.
+priv fn envelope_tag(c: Checkpoint, snapshot: [u8], key: [u8]) -> [u8; 32] {
+    let context = std.buf.new<u8>()
+    bind.Pack.pack("durable.checkpoint.v1", mut context)
+    bind.Pack.pack(c, mut context)
+    let subkey = std.crypto.hmac_sha256(key, context.view_of())
+    defer std.mem.volatile_zero(mut subkey)
+    std.crypto.hmac_sha256(subkey, snapshot)
+}
+
+priv fn thaw<T>(e: Envelope, key: [u8]) -> OwnedMultiCont<T, Step> fails { Error } {
+    let subkey = derive_key(e.checkpoint, key)
+    defer std.mem.volatile_zero(mut subkey)
+    try { std.effect.from_bytes<T, Step>(e.snapshot.view_of(), subkey)? } catch {
+        std.effect.ContCodecError.Unauthenticated => fail .Tampered
+        error => fail .Codec(error)
+    }
+}
+
+priv fn insert_checkpoint(mut db: bsqlite.Database, c: Checkpoint, move snapshot: Vec<u8>, key: [u8]) needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let data: Vec<u8> = []
+    bind.Pack.pack(c.point, mut data.items)
+    bind.Pack.pack(c.notes, mut data.items)
+    if data.len() > bind.MAX_PACK_BYTES { fail Error.TooLarge }
+    let tag = envelope_tag(c, snapshot.view_of(), key)
+    let _ = db.exec_params(
+        "INSERT INTO durable_checkpoints(checkpoint_id,workflow_id,branch_id,seq,claim_epoch,topic,data,snapshot,tag) VALUES(?,?,?,?,?,?,?,?,?)",
+        [bsqlite.OwnedVal.Int(c.checkpoint_id), bsqlite.OwnedVal.text(c.workflow_id), .Int(c.branch_id),
+         .Int(c.seq), .Int(c.claim_epoch), bsqlite.OwnedVal.text(c.topic), .Blob(move data),
+         .Blob(move snapshot), bsqlite.OwnedVal.blob(tag)])?
+}
+
+priv fn read_envelope(mut db: bsqlite.Database, id: i64, key: [u8]) -> Envelope needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let rows = db.query_params(
+        "SELECT workflow_id,branch_id,seq,claim_epoch,topic,data,snapshot,tag FROM durable_checkpoints WHERE checkpoint_id=?",
+        [bsqlite.OwnedVal.Int(id)])?
+    let .Some(row) = rows.get(0) else { fail Error.Missing }
+    let .Some(workflow_id) = row.vals[0].as_str() else { fail Error.Tampered }
+    let .Some(branch_id) = row.vals[1].as_i64() else { fail Error.Tampered }
+    let .Some(seq) = row.vals[2].as_i64() else { fail Error.Tampered }
+    let .Some(claim_epoch) = row.vals[3].as_i64() else { fail Error.Tampered }
+    let .Some(topic) = row.vals[4].as_str() else { fail Error.Tampered }
+    let .Some(data) = row.vals[5].as_blob() else { fail Error.Tampered }
+    let .Blob(snapshot) = row.vals[6] else { fail Error.Tampered }
+    let .Some(tag) = row.vals[7].as_blob() else { fail Error.Tampered }
+    let c = try {
+        let r = bind.reader(data)?
+        let point: Point = bind.Pack.unpack(data, mut r)?
+        let notes: Vec<Note> = bind.Pack.unpack(data, mut r)?
+        bind.finished(data, r)?
+        Checkpoint { workflow_id, branch_id, checkpoint_id: id, seq, claim_epoch, topic, point, notes }
+    } catch {
+        bind.TooLarge => fail Error.Tampered
+        std.Malformed => fail Error.Tampered
+    }
+    if !std.crypto.ct_eq(envelope_tag(c, snapshot.view_of(), key), tag) { fail Error.Tampered }
+    Envelope { checkpoint: c, snapshot: snapshot.clone() }
+}

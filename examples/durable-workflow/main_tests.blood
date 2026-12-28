@@ -1,0 +1,20 @@
+namespace durable_workflow
+
+test "the report shows one approval, both plans and the promoted concurrent build" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("orders-test")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let report = demo(tmp.join("migration.db")?, [7u8; 32])?
+        let expected: Vec<str> = [
+            "Index orders by customer",
+            "approval #1  Compare two migration plans?",
+            "Reopened and approved. Comparing plans from strategy #2.",
+            "  #3 from #2  Abandoned  Build the index in one transaction. Blocks writes during the build.",
+            "  #4 from #2  Completed  Build concurrently, verify, then switch reads. Keeps writes open.",
+            "Second approval rejected (AlreadyConsumed).",
+            "Another key cannot read the history (Tampered).",
+        ]
+        assert report.lines() == expected
+        assert report.ends_with("\n")
+    }
+}

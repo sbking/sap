@@ -1,0 +1,150 @@
+namespace durable
+
+/// Only wait and fork park the program. Read the text supplied with a wait
+/// by calling reply once, after the wait returns. A note belongs to the next
+/// checkpoint, including a terminal one. Move strings into the handler so
+/// none borrow a frame.
+// Parking operations return copies: natively, aborting a continuation parked
+// at an operation with an owned result can drop that result's slot.
+pub multishot effect Durable {
+    fn wait(move topic: str, move prompt: str) -> ()
+    fn reply() -> str
+    fn fork(move label: str, choices: u64) -> u64
+    fn note(move key: str, move val: str) -> ()
+}
+
+/// Install a closed handler with a direct call to the workflow. Keep each
+/// step bounded and local while the driver holds the write lock. Request
+/// external work via wait and supply its result on a subsequent resume.
+pub trait Program {
+    fn start(move p: Self) -> Step;
+}
+
+pub linear enum Step {
+    Completed(str)
+    Failed(str)
+    Wait(str, str, OwnedMultiCont<(), Step>)
+    Reply(OwnedMultiCont<str, Step>)
+    Fork(str, u64, OwnedMultiCont<u64, Step>)
+    Note(str, str, OwnedMultiCont<(), Step>)
+}
+
+pub fn Step.complete(move value: str) -> Step { .Completed(move value) }
+
+pub fn Step.fail(move reason: str) -> Step { .Failed(move reason) }
+
+pub fn Step.wait(move topic: str, move prompt: str, move k: OwnedMultiCont<(), Step>) -> Step {
+    .Wait(move topic, move prompt, move k)
+}
+
+pub fn Step.reply(move k: OwnedMultiCont<str, Step>) -> Step { .Reply(move k) }
+
+pub fn Step.fork(move label: str, choices: u64, move k: OwnedMultiCont<u64, Step>) -> Step {
+    .Fork(move label, choices, move k)
+}
+
+pub fn Step.note(move key: str, move val: str, move k: OwnedMultiCont<(), Step>) -> Step {
+    .Note(move key, move val, move k)
+}
+
+@derive(Eq, Show, bind.Pack)
+pub enum Point {
+    Wait { prompt: str }
+    Fork { choices: u64 }
+    Completed(str)
+    Failed(str)
+}
+
+@derive(Eq, Show, bind.Pack)
+pub struct Note {
+    pub key: str
+    pub val: str
+}
+
+/// Immutable even after consumption. Sequence numbers count steps from
+/// the root, including the shared prefix. Notes cover just this step.
+@derive(Eq, bind.Pack)
+pub struct Checkpoint {
+    pub workflow_id: str
+    pub branch_id: i64
+    pub checkpoint_id: i64
+    pub seq: i64
+    pub claim_epoch: i64
+    pub topic: str
+    pub point: Point
+    pub notes: Vec<Note>
+}
+
+priv struct Envelope {
+    priv checkpoint: Checkpoint
+    priv snapshot: Vec<u8>
+}
+
+priv fn freeze<T>(move k: OwnedMultiCont<T, Step>, move checkpoint: Checkpoint, key: [u8]) -> Envelope fails { Error } {
+    defer std.effect.abort(move k)
+    let subkey = derive_key(checkpoint, key)
+    defer std.mem.volatile_zero(mut subkey)
+    let snapshot = try { std.effect.to_bytes(k, subkey)? } catch { error => fail .Codec(error) }
+    Envelope { checkpoint, snapshot }
+}
+
+priv fn record(branch: Branch, id: i64, seq: i64, move topic: str, move point: Point, move notes: Vec<Note>) -> Checkpoint {
+    Checkpoint {
+        workflow_id: branch.workflow_id.clone(), branch_id: branch.branch_id, checkpoint_id: id,
+        claim_epoch: branch.claim_epoch, seq, topic, point, notes,
+    }
+}
+
+// A step runs from a resume or start to the next park. The reply is the
+// text supplied by the resume, if any. A reply continuation cannot be
+// aborted, so misuse is reported at the next park or terminal step.
+priv fn advance(move step: Step, move reply: Option<str>, branch: Branch, id: i64, seq: i64, key: [u8]) -> Envelope fails { Error } {
+    let notes: Vec<Note> = []
+    let pending = move reply
+    let misused = false
+    loop (current: Step = move step) {
+        match move current {
+            .Completed(value) => {
+                if misused { fail .WrongOperation }
+                let checkpoint = record(branch, id, seq, "completed", .Completed(move value), move notes)
+                return Envelope { checkpoint, snapshot: [] }
+            }
+            .Failed(reason) => {
+                if misused { fail .WrongOperation }
+                let checkpoint = record(branch, id, seq, "failed", .Failed(move reason), move notes)
+                return Envelope { checkpoint, snapshot: [] }
+            }
+            .Wait(topic, prompt, k) => {
+                if misused {
+                    std.effect.abort(move k)
+                    fail .WrongOperation
+                }
+                let c = record(branch, id, seq, move topic, .Wait { prompt }, move notes)
+                return freeze(move k, move c, key)?
+            }
+            .Reply(k) => {
+                let .Some(text) = std.mem.replace(mut pending, .None) else {
+                    misused = true
+                    continue(std.effect.resume(move k, ""))
+                }
+                continue(std.effect.resume(move k, move text))
+            }
+            .Fork(label, choices, k) => {
+                if misused {
+                    std.effect.abort(move k)
+                    fail .WrongOperation
+                }
+                if choices == 0 {
+                    std.effect.abort(move k)
+                    fail .InvalidChoice
+                }
+                let c = record(branch, id, seq, move label, .Fork { choices }, move notes)
+                return freeze(move k, move c, key)?
+            }
+            .Note(name, val, k) => {
+                notes.push(Note { key: name, val })
+                continue(std.effect.resume(move k, ()))
+            }
+        }
+    }
+}

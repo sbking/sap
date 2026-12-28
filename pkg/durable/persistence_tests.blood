@@ -1,0 +1,114 @@
+namespace durable
+
+@derive(Copy)
+priv struct Interrupted {}
+
+priv fn open_file(path: str) -> Store needs { std.sys.Fs } fails { bsqlite.Error } {
+    Store.open(bsqlite.Database.open_rw(path)?, TEST_KEY)?
+}
+
+priv fn write_approval(path: str) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
+    let store = open_file(path)?
+    defer Store.close(move store)
+    store.start("migration", Review {})?
+}
+
+test "a file retains the wait across close and rolls back interruption before commit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("durable-reopen")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("workflow.db")?
+        let wait = write_approval(path)?
+        let store = open_file(path)?
+        let interrupted = try {
+            store.db.transaction_immediate { mut tx =>
+                let _ = resume_wait(mut tx, wait.checkpoint_id, "denied", TEST_KEY)?
+                fail Interrupted {}
+            }?
+            false
+        } catch {
+            Interrupted => true
+            error => {
+                Store.close(move store)
+                fail error
+            }
+        }
+        Store.close(move store)
+        assert interrupted
+
+        let reopened = open_file(path)?
+        defer Store.close(move reopened)
+        assert reopened.checkpoint(wait.checkpoint_id)? == wait
+        let branches = reopened.branches("migration")?
+        assert branches[0].status == .Suspended
+        assert branches[0].claim_epoch == wait.claim_epoch
+        let next = reopened.resume(wait.checkpoint_id, "approved")?
+        assert next.seq == 1
+        assert next.point == .Fork { choices: 2 }
+    }
+}
+
+priv fn wal_writer(path: str) -> bsqlite.Database needs { std.sys.Fs } fails { bsqlite.Error } {
+    let db = bsqlite.Database.open_rw(path)?
+    errdefer bsqlite.Database.close(move db)
+    let _ = db.exec("PRAGMA journal_mode=WAL")?
+    move db
+}
+
+test "a competing WAL writer cannot consume an in-flight approval or repeat the commit" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let tmp = std.r#test.TempDir.with_prefix("durable-writers")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let path = tmp.join("workflow.db")?
+        let first = Store.open(wal_writer(path)?, TEST_KEY)?
+        defer Store.close(move first)
+        let wait = first.start("migration", Review {})?
+        let second = open_file(path)?
+        defer Store.close(move second)
+        let id = wait.checkpoint_id
+        let committed = first.db.transaction_immediate { mut tx =>
+            let next = resume_wait(mut tx, id, "approved", TEST_KEY)?
+            let blocked = try {
+                let _ = second.resume(id, "denied")?
+                false
+            } catch {
+                Error.StaleEpoch => true
+                error => fail error
+            }
+            assert blocked
+            next
+        }?
+        assert committed.point == .Fork { choices: 2 }
+        let consumed = try {
+            let _ = second.resume(id, "denied")?
+            false
+        } catch {
+            Error.AlreadyConsumed => true
+            error => fail error
+        }
+        assert consumed
+        assert second.checkpoint(committed.checkpoint_id)? == committed
+    }
+}
+
+test "a delayed completion cannot publish with a stale epoch" {
+    provide { std.sys.MemFs } {
+        let store = Store.open(bsqlite.Database.open_memory_rw()?, TEST_KEY)?
+        defer Store.close(move store)
+        let c = store.start("migration", Review {})?
+        let stale = try {
+            store.db.transaction_immediate { mut tx =>
+                let current = claim(mut tx, c, TEST_KEY)?
+                let delayed = Branch { claim_epoch: c.claim_epoch, ..current.clone() }
+                let after = Branch { status: .Completed, ..current }
+                transition(mut tx, delayed, after, TEST_KEY)?
+            }?
+            false
+        } catch {
+            Error.StaleEpoch => true
+            error => fail error
+        }
+        assert stale
+        assert store.branches("migration")?[0].status == .Suspended
+    }
+}
