@@ -28,7 +28,7 @@ pub fn Store.start<P: Program + std.Storable + std.Clone>(
     let key = store.key
     store.db.transaction_immediate { mut tx =>
         let branch = new_branch(mut tx, workflow_id, .None, .None, key)?
-        let e = advance(Program.start(p.clone()), .None, branch, branch.branch_id, 0, key)?
+        let e = advance(start(p.clone()), branch, branch.branch_id, 0, key)?
         publish(mut tx, branch, move e, key)?
     }?
 }
@@ -38,14 +38,14 @@ priv fn resume_wait(mut tx: bsqlite.Database, checkpoint_id: i64, payload: str, 
     if !(e.checkpoint.point is .Wait) { fail Error.WrongOperation }
     let branch = claim(mut tx, e.checkpoint, key)?
     let id = next_id(mut tx)?
-    let k = thaw<()>(e, key)?
-    let next = advance(std.effect.resume(move k, ()), .Some(payload.clone()), branch, id, e.checkpoint.seq + 1, key)?
+    let k = thaw<str>(e, key)?
+    let next = advance(std.effect.resume(move k, payload.clone()), branch, id, e.checkpoint.seq + 1, key)?
     publish(mut tx, branch, move next, key)?
 }
 
-/// The program reads payload with its next reply. A commit consumes the old
-/// wait and publishes its successor atomically. StaleEpoch includes a refused
-/// writer lock. A rollback leaves the wait available. On an uncertain commit,
+/// The parked wait returns payload. A commit consumes the old wait and
+/// publishes its successor atomically. StaleEpoch includes a refused writer
+/// lock. A rollback leaves the wait available. On an uncertain commit,
 /// inspect the head before retrying.
 pub fn Store.resume(mut store: Store, checkpoint_id: i64, payload: str) -> Checkpoint needs { std.sys.Fs } fails { Error, bsqlite.Error } {
     let key = store.key
@@ -74,7 +74,7 @@ priv fn fork_child(mut tx: bsqlite.Database, parent_checkpoint_id: i64, choice_i
     if parent.status != .Suspended || parent.checkpoint_id != parent_checkpoint_id { fail Error.AlreadyConsumed }
     let child = new_branch(mut tx, parent.workflow_id, .Some(parent_checkpoint_id), .Some(choice_index), key)?
     let k = thaw<u64>(e, key)?
-    let next = advance(std.effect.resume(move k, choice_index), .None, child, child.branch_id, e.checkpoint.seq + 1, key)?
+    let next = advance(std.effect.resume(move k, choice_index), child, child.branch_id, e.checkpoint.seq + 1, key)?
     publish(mut tx, child, move next, key)?
 }
 

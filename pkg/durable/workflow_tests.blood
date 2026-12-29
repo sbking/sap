@@ -6,32 +6,20 @@ priv const TEST_KEY: [u8; 32] = [42u8; 32]
 priv struct Review {}
 
 impl Program for Review {
-    fn start(move _p: Review) -> Step {
-        handle closed {
-            Durable.note("plan", "add index")
-            Durable.wait("approval", "Proceed?")
-            let answer = Durable.reply()
-            if answer == "approved" {
-                let index = Durable.fork("strategy", 2)
-                if index == 0 { "fast" } else { "staged" }
-            } else if answer == "trial" {
-                let index = Durable.fork("variant", 3)
-                if index == 0 { "denied" }
-                else if index == 1 {
-                    let location = Durable.fork("region", 2)
-                    if location == 0 {
-                        Durable.wait("review", "OK?")
-                        Durable.reply()
-                    } else { "ready" }
-                } else { "ready" }
-            } else { "denied" }
-        } with Durable {
-            return(value) => if value == "denied" { Step.fail(move value) } else { Step.complete(move value) }
-            wait(topic, prompt, k) => Step.wait(move topic, move prompt, move k)
-            reply(k) => Step.reply(move k)
-            fork(label, choices, k) => Step.fork(move label, choices, move k)
-            note(key, val, k) => Step.note(move key, move val, move k)
-        }
+    fn run(move _p: Review) -> str needs { Durable } {
+        durable.note("plan", "add index")
+        let answer = durable.wait("approval", "Proceed?")
+        if answer == "approved" {
+            let index = durable.fork("strategy", 2)
+            if index == 0 { "fast" } else { "staged" }
+        } else if answer == "trial" {
+            let index = durable.fork("variant", 3)
+            if index == 0 { Durable.fail("denied") }
+            else if index == 1 {
+                let location = durable.fork("region", 2)
+                if location == 0 { durable.wait("review", "OK?") } else { "ready" }
+            } else { "ready" }
+        } else { Durable.fail("denied") }
     }
 }
 

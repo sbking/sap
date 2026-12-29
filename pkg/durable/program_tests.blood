@@ -4,15 +4,15 @@ priv fn fixture() -> Envelope fails { Error } {
     let branch = Branch {
         workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 1,
     }
-    advance(Program.start(Review {}), .None, branch, 1, 0, TEST_KEY)?
+    advance(start(Review {}), branch, 1, 0, TEST_KEY)?
 }
 
 priv fn answer(e: Envelope, move text: str, id: i64) -> Envelope fails { Error } {
     let branch = Branch {
         workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 2,
     }
-    let k = thaw<()>(e, TEST_KEY)?
-    advance(std.effect.resume(move k, ()), .Some(move text), branch, id, e.checkpoint.seq + 1, TEST_KEY)?
+    let k = thaw<str>(e, TEST_KEY)?
+    advance(std.effect.resume(move k, move text), branch, id, e.checkpoint.seq + 1, TEST_KEY)?
 }
 
 priv fn choose(e: Envelope, index: u64, id: i64) -> Envelope fails { Error } {
@@ -20,7 +20,7 @@ priv fn choose(e: Envelope, index: u64, id: i64) -> Envelope fails { Error } {
         workflow_id: "migration", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 2,
     }
     let k = thaw<u64>(e, TEST_KEY)?
-    advance(std.effect.resume(move k, index), .None, branch, id, e.checkpoint.seq + 1, TEST_KEY)?
+    advance(std.effect.resume(move k, index), branch, id, e.checkpoint.seq + 1, TEST_KEY)?
 }
 
 test "a restored approval delivers its input and an independent copy can fail" {
@@ -32,7 +32,7 @@ test "a restored approval delivers its input and an independent copy can fail" {
 
 priv fn refuses(e: Envelope) -> bool fails { Error } {
     try {
-        let k = thaw<()>(e, TEST_KEY)?
+        let k = thaw<str>(e, TEST_KEY)?
         std.effect.abort(move k)
         false
     } catch {
@@ -73,45 +73,40 @@ test "nested branches can park and consume another string wait" {
     assert done.checkpoint.point == .Completed("reviewed by the release team")
 }
 
-@derive(Copy)
-priv enum Misuse { Unread, Twice }
+priv struct Pick {
+    priv label: str
+    priv choices: u64
+}
 
-impl Program for Misuse {
-    fn start(move p: Misuse) -> Step {
-        handle closed {
-            let text = Durable.reply()
-            if p is .Twice {
-                Durable.wait("again", "Second?")
-                let _ = Durable.reply()
-                let _ = Durable.reply()
-            }
-            text
-        } with Durable {
-            return(value) => Step.complete(move value)
-            wait(topic, prompt, k) => Step.wait(move topic, move prompt, move k)
-            reply(k) => Step.reply(move k)
-            fork(label, choices, k) => Step.fork(move label, choices, move k)
-            note(key, val, k) => Step.note(move key, move val, move k)
-        }
+// The program lends the heap label it owns to every park. A string built
+// during the step moves into the operation instead.
+impl Program for Pick {
+    fn run(move p: Pick) -> str needs { Durable } {
+        durable.note(p.label, p.label)
+        let index = durable.fork(p.label, p.choices)
+        let prompt = "Run strategy $index of ${p.choices} on the orders index?"
+        Durable.wait(p.label.clone(), move prompt)
     }
 }
 
-test "a reply without a pending wait answer fails the step at its next stop" {
+test "lent and moved heap strings reach the checkpoint and a zero-way fork is refused" {
     let branch = Branch {
-        workflow_id: "misuse", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 1,
+        workflow_id: "pick", branch_id: 1, checkpoint_id: 1, status: .Claimed, claim_epoch: 1,
     }
-    for misuse in [Misuse.Unread, .Twice] {
-        let reply: Option<str> = if misuse is .Twice { .Some("first") } else { .None }
-        let rejected = try {
-            let e = advance(Program.start(misuse), move reply, branch, 1, 0, TEST_KEY)?
-            if e.checkpoint.point is .Wait { .. } {
-                let _ = answer(e, "second", 2)?
-            }
-            false
-        } catch {
-            Error.WrongOperation => true
-            error => fail error
-        }
-        assert rejected
+    let label = "choose one of the strategies for the orders index"
+    let fork = advance(start(Pick { label: label.clone(), choices: 2 }), branch, 1, 0, TEST_KEY)?
+    assert fork.checkpoint.topic == label
+    assert fork.checkpoint.notes == [Note { key: label.clone(), val: label.clone() }]
+    let wait = choose(fork, 1, 2)?
+    assert wait.checkpoint.topic == label
+    assert wait.checkpoint.point == .Wait { prompt: "Run strategy 1 of 2 on the orders index?" }
+    assert answer(wait, "go", 3)?.checkpoint.point == .Completed("go")
+    let refused = try {
+        let _ = advance(start(Pick { label: label.clone(), choices: 0 }), branch, 1, 0, TEST_KEY)?
+        false
+    } catch {
+        Error.InvalidChoice => true
+        error => fail error
     }
+    assert refused
 }

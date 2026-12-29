@@ -1,9 +1,11 @@
 # Approve a migration once, then try both plans
 
-[The workflow](main.blood) is one ordinary Blood function under a closed
-`durable.Durable` handler. It records a plan, waits for approval, then forks
-between two ways to build an index. `durable.Store` keeps every step in a
-SQLite file through `pkg/bsqlite`.
+[The workflow](main.blood) is one ordinary Blood function, `run`, that
+declares `needs { durable.Durable }`. It records a plan with `durable.note`,
+waits for approval with `durable.wait`, which returns the approval text, then
+uses `durable.fork` to try two ways to build an index. A declined request
+would end the workflow with `durable.Durable.fail`. `durable.Store` installs
+the handler and keeps every step in a SQLite file through `pkg/bsqlite`.
 
 The run:
 

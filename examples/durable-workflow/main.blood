@@ -4,29 +4,16 @@ namespace durable_workflow
 priv struct Migration {}
 
 impl durable.Program for Migration {
-    fn start(move _p: Migration) -> durable.Step {
-        handle closed {
-            durable.Durable.note("plan", "Index orders by customer")
-            durable.Durable.wait("approval", "Compare two migration plans?")
-            let reply = durable.Durable.reply()
-            if reply == "approved" {
-                let choice = durable.Durable.fork("strategy", 2)
-                if choice == 0 {
-                    durable.Durable.note("risk", "Blocks writes during the build")
-                    "Build the index in one transaction"
-                } else {
-                    durable.Durable.note("risk", "Keeps writes open")
-                    "Build concurrently, verify, then switch reads"
-                }
-            } else { "declined" }
-        } with durable.Durable {
-            return(plan) => if plan == "declined" {
-                durable.Step.fail(move plan)
-            } else { durable.Step.complete(move plan) }
-            wait(topic, prompt, k) => durable.Step.wait(move topic, move prompt, move k)
-            reply(k) => durable.Step.reply(move k)
-            fork(label, choices, k) => durable.Step.fork(move label, choices, move k)
-            note(key, val, k) => durable.Step.note(move key, move val, move k)
+    fn run(move _p: Migration) -> str needs { durable.Durable } {
+        durable.note("plan", "Index orders by customer")
+        let reply = durable.wait("approval", "Compare two migration plans?")
+        if reply != "approved" { return durable.Durable.fail("declined") }
+        if durable.fork("strategy", 2) == 0 {
+            durable.note("risk", "Blocks writes during the build")
+            "Build the index in one transaction"
+        } else {
+            durable.note("risk", "Keeps writes open")
+            "Build concurrently, verify, then switch reads"
         }
     }
 }

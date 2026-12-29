@@ -1,50 +1,60 @@
 namespace durable
 
-/// Only wait and fork park the program. Read the text supplied with a wait
-/// by calling reply once, after the wait returns. A note belongs to the next
-/// checkpoint, including a terminal one. Move strings into the handler so
-/// none borrow a frame.
-// Parking operations return copies: natively, aborting a continuation parked
-// at an operation with an owned result can drop that result's slot.
+/// Only wait and fork park the program. A wait returns the text supplied by
+/// the resume that consumes it. A note belongs to the next checkpoint,
+/// including a terminal one. Fail ends the step as Failed and never returns.
+/// Operations own their strings so no argument borrows the parked stack.
+/// The wait, fork and note helpers lend a literal or a string the program
+/// value owns. Move a string built during the step into the operation.
 pub multishot effect Durable {
-    fn wait(move topic: str, move prompt: str) -> ()
-    fn reply() -> str
+    fn wait(move topic: str, move prompt: str) -> str
     fn fork(move label: str, choices: u64) -> u64
     fn note(move key: str, move val: str) -> ()
+    fn fail(move reason: str) -> str
 }
 
-/// Install a closed handler with a direct call to the workflow. Keep each
-/// step bounded and local while the driver holds the write lock. Request
-/// external work via wait and supply its result on a subsequent resume.
+/// Park until a resume supplies the text this returns.
+pub fn wait(topic: str, prompt: str) -> str needs { Durable } {
+    Durable.wait(topic.clone(), prompt.clone())
+}
+
+/// Park until the driver forks a branch for a zero-based index below choices.
+pub fn fork(label: str, choices: u64) -> u64 needs { Durable } {
+    Durable.fork(label.clone(), choices)
+}
+
+/// Attach a note to the next checkpoint without parking.
+pub fn note(key: str, val: str) needs { Durable } {
+    Durable.note(key.clone(), val.clone())
+}
+
+/// Write the workflow in run. The store installs the closed handler and
+/// completes the step with its result. Keep each step bounded and local while
+/// the driver holds the write lock. Request external work with a wait and
+/// supply its result on a later resume.
 pub trait Program {
-    fn start(move p: Self) -> Step;
+    fn run(move p: Self) -> str needs { Durable };
 }
 
-pub linear enum Step {
+priv linear enum Step {
     Completed(str)
     Failed(str)
-    Wait(str, str, OwnedMultiCont<(), Step>)
-    Reply(OwnedMultiCont<str, Step>)
+    Wait(str, str, OwnedMultiCont<str, Step>)
     Fork(str, u64, OwnedMultiCont<u64, Step>)
     Note(str, str, OwnedMultiCont<(), Step>)
 }
 
-pub fn Step.complete(move value: str) -> Step { .Completed(move value) }
-
-pub fn Step.fail(move reason: str) -> Step { .Failed(move reason) }
-
-pub fn Step.wait(move topic: str, move prompt: str, move k: OwnedMultiCont<(), Step>) -> Step {
-    .Wait(move topic, move prompt, move k)
-}
-
-pub fn Step.reply(move k: OwnedMultiCont<str, Step>) -> Step { .Reply(move k) }
-
-pub fn Step.fork(move label: str, choices: u64, move k: OwnedMultiCont<u64, Step>) -> Step {
-    .Fork(move label, choices, move k)
-}
-
-pub fn Step.note(move key: str, move val: str, move k: OwnedMultiCont<(), Step>) -> Step {
-    .Note(move key, move val, move k)
+priv fn start<P: Program>(move p: P) -> Step {
+    handle closed { Program.run(move p) } with Durable {
+        return(value) => Step.Completed(move value)
+        wait(topic, prompt, k) => Step.Wait(move topic, move prompt, move k)
+        fork(label, choices, k) => Step.Fork(move label, choices, move k)
+        note(key, val, k) => Step.Note(move key, move val, move k)
+        fail(reason, k) => {
+            std.effect.abort(move k)
+            Step.Failed(move reason)
+        }
+    }
 }
 
 @derive(Eq, Show, bind.Pack)
@@ -95,45 +105,24 @@ priv fn record(branch: Branch, id: i64, seq: i64, move topic: str, move point: P
     }
 }
 
-// A step runs from a resume or start to the next park. The reply is the
-// text supplied by the resume, if any. A reply continuation cannot be
-// aborted, so misuse is reported at the next park or terminal step.
-priv fn advance(move step: Step, move reply: Option<str>, branch: Branch, id: i64, seq: i64, key: [u8]) -> Envelope fails { Error } {
+// A step runs from a start or resume to the next park or terminal result.
+priv fn advance(move step: Step, branch: Branch, id: i64, seq: i64, key: [u8]) -> Envelope fails { Error } {
     let notes: Vec<Note> = []
-    let pending = move reply
-    let misused = false
     loop (current: Step = move step) {
         match move current {
             .Completed(value) => {
-                if misused { fail .WrongOperation }
                 let checkpoint = record(branch, id, seq, "completed", .Completed(move value), move notes)
                 return Envelope { checkpoint, snapshot: [] }
             }
             .Failed(reason) => {
-                if misused { fail .WrongOperation }
                 let checkpoint = record(branch, id, seq, "failed", .Failed(move reason), move notes)
                 return Envelope { checkpoint, snapshot: [] }
             }
             .Wait(topic, prompt, k) => {
-                if misused {
-                    std.effect.abort(move k)
-                    fail .WrongOperation
-                }
                 let c = record(branch, id, seq, move topic, .Wait { prompt }, move notes)
                 return freeze(move k, move c, key)?
             }
-            .Reply(k) => {
-                let .Some(text) = std.mem.replace(mut pending, .None) else {
-                    misused = true
-                    continue(std.effect.resume(move k, ""))
-                }
-                continue(std.effect.resume(move k, move text))
-            }
             .Fork(label, choices, k) => {
-                if misused {
-                    std.effect.abort(move k)
-                    fail .WrongOperation
-                }
                 if choices == 0 {
                     std.effect.abort(move k)
                     fail .InvalidChoice
