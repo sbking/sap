@@ -1,5 +1,10 @@
 # Probe a frozen decision in the browser
 
+[Program.run](program.blood) selects the same lease, deck or dungeon model
+on both targets. The models pass borrowed labels to `verify.fork_choose`
+and `verify.fork_range`. [verify.fork_start](../../pkg/verify/fork.blood)
+installs the closed handler that captures each decision.
+
 Build the native CLI and the freestanding module together from the repository
 root. The Node harness stages an isolated Blood workspace with this package,
 `std` and `pkg/verify`. It needs Node, Blood with portable continuations, Clang

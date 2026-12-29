@@ -77,7 +77,7 @@ priv fn lease(move enforce_fencing: bool, move dedup: bool) needs { verify.Fork 
             state = state * 4 + (if rejected { 2 } else { 0 }) + (if handoff { 1 } else { 0 })
             verify.fork_dedup("schedule", state)
         }
-        let next = verify.Fork.choose(event_names(events.view_of()), events.len())
+        let next = verify.fork_choose(event_names(events.view_of()), events.len())
         let Event { who, action } = events[next]
         let token = clients[who].token
         let before = stored
@@ -108,7 +108,7 @@ priv fn lease(move enforce_fencing: bool, move dedup: bool) needs { verify.Fork 
         // A proof has no witness. Record the forced release after cancellation.
         let state = stored | (active << 8) | (clients[0].token << 16) | (clients[1].token << 24)
         if events.len() == 1 && action is .Release { state |= (who + 1) << 32 }
-        verify.Fork.guide(step_name(step), state.to_i64(), .Maximize)
+        verify.fork_maximize(step_name(step), state.to_i64())
         if wrote {
             verify.fork_always("no_stale_write", stored >= before, "a stale token overwrote a newer value")
         }

@@ -48,7 +48,7 @@ priv fn combat(move hand: Vec<Card>, move hp: u64, move energy: u64, move goal: 
         let state = remaining | (energy << 8) | (plays << 16) | (block << 24) |
             (strength << 32) | (if vulnerable { 1u64 << 40 } else { 0 })
         verify.fork_dedup("play", state)
-        let pick = verify.Fork.choose("card", hand.len())
+        let pick = verify.fork_choose("card", hand.len())
         verify.fork_assume(hand[pick].cost <= energy)
         energy -= hand[pick].cost
         plays += 1
@@ -63,7 +63,7 @@ priv fn combat(move hand: Vec<Card>, move hp: u64, move energy: u64, move goal: 
         let damage = hp - remaining
         // End with the damage guide so only damage ranks the next beam.
         let snapshot = damage | (energy << 8) | (block << 16) | (strength << 24) | (if vulnerable { 1u64 << 32 } else { 0 })
-        verify.Fork.guide(step_name(plays), snapshot.to_i64(), .Maximize)
+        verify.fork_maximize(step_name(plays), snapshot.to_i64())
         verify.fork_maximize("damage_progress", damage.to_i64())
         if goal is .Some(target) && damage >= target {
             verify.fork_fail("combat", "target", "damage target reached")

@@ -1,6 +1,6 @@
 # Blood packages
 
-Blood's own packages. With a released compiler, `blood pkg add csv` fetches the matching version, and `blood map 'csv.*' --docs` then lists what it offers. Most have a README. Packages marked *early* have had the least testing and use, so expect more bugs and changes there.
+With a released compiler, `blood pkg add csv` fetches the matching version. Run `blood map 'csv.*' --docs` to see its API. Packages marked *early* have had less testing and change more often.
 
 > **Warning:** Blood's cryptography and TLS are early pre-alpha and unaudited: `std.crypto`, BLAKE3 in `std.hash`, `bls`, `kzg`, `merkle`, `secp256k1`, `tls`, and anything built on them, such as `jwt`. Don't use them in production.
 
@@ -123,6 +123,7 @@ Gzip, Deflate and Zstandard are in `std.compress`.
 - `abi`: C, Metal, WGSL and HLSL headers from Blood structs
 - `binfmt`: ELF, Mach-O, PE, archives and DWARF line tables
 - `blood_core`: shared types for assets, snapshots and caches
+- `durable` (early): saves workflow checkpoints in SQLite and resumes or forks them
 - `git` (early): reads a local Git repository: index, objects, refs, history, diffs and status
 - `git.config` (early): lexes Git config bytes
 - `jni` (early): Java Native Interface bindings
