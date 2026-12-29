@@ -388,6 +388,8 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
     let blocks = Vec.with_capacity<compiler.BirBlock>(cap_blocks)
     let counts = Vec.with_capacity<compiler.BlockOwnership>(cap_blocks)
     let abort_sites: Vec<compiler.BirAbortSite> = []
+    let abort_cleanups: Vec<WriteBlock> = []
+    let clean_results: Vec<u32> = []
     let is_view_str_ret = bir_is_view_str(env.module, env.header.return_type)
     let pred_spans: Vec<Option<u32>> = if schedule.has_any { write_pred_spans(g) } else { [] }
     for bi in 0..n_blocks {
@@ -415,6 +417,11 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
             for m in start..end {
                 write_view_read_in_place(env, reg_types, mut out.insts[m])
                 match out.insts[m].op {
+                    .Call { dst } | .CallFn { dst } => {
+                        if plan.clean_calls.contains(oi) {
+                            clean_results.push(dst)
+                        }
+                    }
                     compiler.BirOp.ArenaSave | compiler.BirOp.ArenaRestore | compiler.BirOp.ArenaAllocSlice | compiler.BirOp.ArenaEmptySlice => { arena_ops = true }
                     _ => ()
                 }
@@ -434,10 +441,24 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
                     if site.op == oi { break Option.Some([blood.Ordinal.index(l).to_u32() for l in site.shared]) }
                 } else { Option<Vec<u32>>.None }
                 let logical_site_id = abort_sites.len().to_u32()
+                // Lowering stages owned temporary arguments after CFG ownership
+                // has planned the source locals. The call's trailing drops run
+                // on return. An abandoned call needs them before its abort ladder.
+                let abort_block = blood.Ordinal.index(ab).to_u32()
+                if site_inst + 1 < end && out.insts[site_inst].op is .Call | .CallFn {
+                    let cleanup = WriteBlock {}
+                    for j in site_inst + 1..end {
+                        if !(out.insts[j].op is .DropSlot) { fail WriteGap.Control }
+                        cleanup.insts.push(out.insts[j].clone())
+                        cleanup.counts.push(out.counts[j].clone())
+                    }
+                    abort_block = (cap_blocks + abort_cleanups.len()).to_u32()
+                    abort_cleanups.push(move cleanup)
+                }
                 abort_sites.push(compiler.BirAbortSite {
                     logical_site_id,
-                    block: bi.to_u32(), inst: site_inst.to_u32(), abort_block: blood.Ordinal.index(ab).to_u32(),
-                    multi: replay.is_some(), shared_slots: replay ?? [],
+                    block: bi.to_u32(), inst: site_inst.to_u32(), abort_block,
+                    dead_reads: plan.dead_reads.contains(oi), multi: replay.is_some(), shared_slots: replay ?? [],
                 })
             }
             if schedule.has_any && schedule.after[i].len() != 0 { write_events(mut out, plan.slot_steps, mut schedule.after[i], op_origin) }
@@ -460,6 +481,21 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
         blocks.push(compiler.BirBlock { id: blocks.len().to_u32(), label: "unmatched", insts: [], term: compiler.BirTerminator.Trap { kind: compiler.BirTrapKind.AssertionFailed, origin: Option.None }, loop_origin: Option.None })
         counts.push(compiler.BlockOwnership { dead_on_entry: [], entry: Vec.filled(n_slots, compiler.SlotState.Maybe), insts: [] })
     }
+    for site in abort_sites {
+        let id = site.abort_block.to_u64()
+        if id < cap_blocks { continue }
+        let .Fallible { abort: .Some(ab) } = g.blocks.rows[site.block.to_u64()].term else { fail WriteGap.Control }
+        let target = blood.Ordinal.index(ab)
+        let entry = plan.boundary.entry[target].clone()
+        let cleanup = std.mem.replace(mut abort_cleanups[id - cap_blocks], WriteBlock {})
+        for inst in cleanup.insts {
+            let .DropSlot { slot } = inst.op else { fail WriteGap.Control }
+            entry[slot.to_u64()] = .Init
+        }
+        blocks.push(compiler.BirBlock { id: site.abort_block, label: emit_block_label(id), insts: cleanup.insts,
+            term: .Jump { target: target.to_u32() }, loop_origin: .None })
+        counts.push(compiler.BlockOwnership { dead_on_entry: [], entry, insts: cleanup.counts })
+    }
     let has_arena_mark = for bi in 0..n_env_blocks { if env.blocks[bi].arena_mark is Option.Some { break true } } else { false }
     let uses_arena = env.header.uses_arena || has_arena_mark || arena_ops
     let function = compiler.BirFunction {
@@ -470,7 +506,7 @@ priv fn emit_bir_core(env: WriteEnv, g: Cfg, plan: Plan) -> compiler.BirFunction
         fails: env.header.fails.clone(), wired: env.header.wired.clone(), needs: env.header.needs.clone(), call_caps: env.header.call_caps.clone(),
         call_muts: write_call_muts(env, g),
         counted: Option.Some(compiler.FnOwnership { regs: reg_flags, slots: slot_flags, blocks: counts }),
-        abort_sites,
+        abort_sites, clean_results, raw_source: plan.raw_source,
     }
     // The block-reordering and instruction-rewriting passes below do not renumber abort sites.
     if function.abort_sites.len() != 0 { return function }

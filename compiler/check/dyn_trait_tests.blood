@@ -53,6 +53,7 @@ pub const DYN_SHAPE: str = "namespace t; trait Shape { fn area(x: Self) -> u64 }
 test "resolve refuses dyn Trait with the enum, generic and service alternatives" {
     assert dyn_verdict("${DYN_SHAPE}dyn Shape) -> u64 { 0u64 }", 2u64) == "unsupported_type"
     assert dyn_verdict("${DYN_SHAPE}view dyn Shape) -> u64 { 0u64 }", 2u64) == "unsupported_type"
+    assert dyn_verdict("namespace t; effect Ask { fn ask() -> u64 }\ntrait Task { fn run(move t: Self) needs { Ask } }\nfn f(t: dyn Task) {}", 3) == "unsupported_type"
     let word = dyn_refusal_word("${DYN_SHAPE}dyn Shape) -> u64 { 0u64 }", 2u64)
     assert word == "`dyn Shape`: ${blood.TRAIT_OBJECT_FIX}"
     assert !word.contains("trait_object")

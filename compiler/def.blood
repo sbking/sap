@@ -106,6 +106,8 @@ pub const TARGET_OS_WORDS: [TargetOsWord; 4] = [
 pub const TARGET_OS_MASK: u8 = TARGET_OS_WORDS[0].bit | TARGET_OS_WORDS[1].bit | TARGET_OS_WORDS[2].bit | TARGET_OS_WORDS[3].bit
 
 pub struct DefOpSig {
+    /// Only trait methods can declare control effects.
+    pub services: Vec<TypeBound> = []
     name: str
     params: Vec<Param>
     ret: std.meta.Ty

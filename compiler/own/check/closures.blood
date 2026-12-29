@@ -76,6 +76,11 @@ priv fn check_made_rules(ctx: CheckBodyCtx, at: MadeSite, body: blood.cfg.Cfg, b
         }
     } else { Option<u32>.None }
     let from_closure: Option<u32> = match at.scope { MadeScope.Root => Option<u32>.None, MadeScope.Nested { closure } => Option.Some(closure) }
+    if sig.raw_source && at.maker.op_view(at.made) is .Closure { dst }
+        && at.maker.type_node(at.maker.temp_ty(dst)) is .Some(.Closure { needs }) && !needs.is_empty() {
+        out.diags.push(CheckDiag { code: .BorrowAcrossSuspend, site: at.maker.op_site(at.made),
+            why: .Ceiling("a suspending callback cannot introduce a raw address"), from_closure })
+    }
     if leak_into is Option.Some(into) {
         // Read the capture's root local directly from `at.maker`: when `at.scope` is `Nested`,
         // `at.maker` is an un-remapped closure body sharing `g`'s local ids, while `ctx.domains`

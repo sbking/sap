@@ -409,8 +409,8 @@ test "a comma after a contract asks for a clause of its own" {
     assert item_accepted("fn f(a: u64) -> u64 ensures { r => r > 0 } ensures { r => r < a } { a }")
 }
 
-test "impl header refuses needs clauses with pure-trait guidance" {
-    let want = "impl blocks cannot declare `needs`; traits are strictly pure — use a `service` and `layer` for capability-bearing operations"
+test "impl header refuses needs clauses with method guidance" {
+    let want = "impl blocks cannot declare `needs`. Declare control effects on individual trait methods and their implementations"
     assert parse_refused_saying("impl A for B needs { C } {}", 13, want)?
     assert parse_refused_saying("impl A for B needs {} {}", 13, want)?
     assert parse_refused_saying("@derive impl A for B needs { C };", 21, want)?

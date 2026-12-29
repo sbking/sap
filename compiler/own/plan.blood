@@ -421,10 +421,15 @@ priv fn plan_facts_owned(g: blood.cfg.Cfg, domains: BodyDomains, mode: ModeResul
         if plan_drop_kills_loan(g, domains, flow, live, path, at) { continue }
         if plan_drop_place(known, path) is .Some(place) { facts.drops.push(blood.cfg.OwnerDrop { place, at }) }
     }
+    let suspends = g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } })
     for oi in 0..oracle.op_sig_idx.len() {
         let si = oracle.op_sig_idx[oi]
         if si != std.u32.MAX && si.to_u64() < oracle.summaries.len() {
             let callee = oracle.summaries[si.to_u64()]
+            if suspends {
+                if suspend_reads_end(g, oracle, oi) { facts.dead_reads.push(blood.Ordinal.of(oi)) }
+                if sg_clean_call(g, oracle, oi) { facts.clean_calls.push(blood.Ordinal.of(oi)) }
+            }
             // A local closure's summary numbers its captures first (`check_closure_input`); the
             // call's own arguments follow them.
             let cap_n: u32 = if oi < oracle.call_captures.len() { oracle.call_captures[oi].len().to_u32() } else { 0u32 }
@@ -685,7 +690,8 @@ pub fn plan_cfg_with_memo(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomain
     plan_call_changes(g_out, facts, mut write_env)
     let ix = plan_order(g_out)
     plan_split_fallible_irq_edges(g, facts, live, tails, ix, mut g_out)?
-    let p = blood.cfg.Plan { slot_steps: blood.cfg.SlotPlan { ops: [], actions: [], drops: [] }, multishot_sites: facts.multishot_sites.clone() }
+    let p = blood.cfg.Plan { slot_steps: blood.cfg.SlotPlan { ops: [], actions: [], drops: [] }, multishot_sites: facts.multishot_sites.clone(),
+        dead_reads: facts.dead_reads.clone(), clean_calls: facts.clean_calls.clone(), raw_source: facts.sig.raw_source }
     let types0 = write_env.module.types.len()
     let structs0 = write_env.module.structs.len()
     let enums0 = write_env.module.enums.len()

@@ -78,9 +78,9 @@ priv fn repeated_calls() -> u64 {
     let trace: u64 = 0
     let sum = handle {
         effects.combinators.twice() {
-            let flag = Choice.flip()
-            record(mut trace, if flag { 1 } else { 2 })
-            flag
+            let digit: u64 = if Choice.flip() { 1 } else { 2 }
+            record(mut trace, digit)
+            digit
         }
     } with Choice {
         flip(k) => resume(mut k, true) + resume(move k, false)

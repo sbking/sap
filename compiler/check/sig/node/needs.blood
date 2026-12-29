@@ -166,6 +166,17 @@ pub fn sn_needs(d: blood.Def, deps: blood.Sigs, refs: Vec<std.meta.Def>) -> Vec<
     sn_expand_needs(deps, sn_slots(d, refs)?)?
 }
 
+/// Trait dictionaries hold no service or host capabilities. The applied
+/// control labels are compared after substituting Self in impl_op_header.
+priv fn sn_method_controls(deps: blood.Sigs, name: str, needs: Vec<blood.SlotPath>) fails { blood.Rejected, blood.Unsupported } {
+    for label in needs {
+        let row = blood.row_at(deps, label) ?? fail missing(.Whole, .Malformed)
+        if !(deps.sig_view(row.to_u64()).node is .Service { mode } && mode.is_control()) {
+            fail reject(.Whole, .TypeMismatch, [.Word("trait method `$name` can declare only control effects. Use a service and layer for other capabilities")])
+        }
+    }
+}
+
 priv fn sn_fn_needs(d: blood.Def, deps: blood.Sigs, refs: Vec<blood.TypeBound>, mut types: blood.Types, mut ix: TypeInterner) -> Vec<blood.SlotPath> fails { blood.Rejected, blood.Unsupported } {
     let raw: Vec<blood.SlotPath> = []
     for n in refs {

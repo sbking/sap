@@ -148,8 +148,8 @@ priv fn x_ty_walk_nominal(types: blood.Types, env: blood.Sigs, storable_params: 
 /// Whether `Evidence.Bound { param, bound }` names an existing trait bound on the enclosing
 /// definition's own generic parameter (or the synthetic trailing `Self` bound on a trait default
 /// method) rather than an ambient `needs` service (per `blood.check.own_need_evidence`:
-/// `param = generics.len() + k`, or `Test`'s synthetic `Asserts` at `param = 0`). Trait and
-/// impl methods cannot declare `needs` in source, and `instantiate_cfg` resolves every trait
+/// `param = generics.len() + k`, or `Test`'s synthetic `Asserts` at `param = 0`). Control effects
+/// take no service evidence. `instantiate_cfg` resolves every trait
 /// bound across closure bodies before `lift_cfg`.
 priv fn x_ev_is_trait_bound(kind: blood.DefKind, param: u32, bound: u32) -> bool {
     let b = bound.to_u64()
@@ -826,11 +826,17 @@ priv fn x_has_slot_adapter_arg(x: XOut, d: XG, args: Vec<Arg>) -> bool {
     false
 }
 
-/// Whether `g` uses callback formal `li` solely through direct `Callee.Local` calls that
-/// `x_splice` can inline (`<= 1` call, or same-span mutually exclusive defer copies, with no
-/// nested-closure capture/call and no value or place use). A slot adapter whose formal fails this
-/// check (for example forwarding `f` into a non-inline helper) stays lifted instead.
-priv fn x_formal_direct_splice_ok(g: Cfg, li: u64) -> bool {
+/// A closed frame cannot carry a callback pointer. A control literal
+/// without an environment can instead be bound at each direct use.
+priv fn x_static_control(cl: CfgClosure) -> bool {
+    cl.inline.is_none() && cl.captures.is_empty() && cl.adapter is .None
+        && cl.body.blocks.rows.any({ b => b.term.has_abort() })
+        && !cl.body.ops.rows.any({ op => op is .Closure | .PromptPush })
+}
+
+/// Reject forwarding, capturing, or using the callback as a value. A
+/// block with nonlocal exits or an adapter also needs a unique call.
+priv fn x_formal_direct_splice_ok(g: Cfg, li: u64, repeated: bool = false) -> bool {
     let lid: blood.LocalId = blood.Ordinal.of(li)
     let top_calls: Vec<OpId> = []
     for oi: u64 in 0..g.ops.rows.len() {
@@ -866,7 +872,7 @@ priv fn x_formal_direct_splice_ok(g: Cfg, li: u64) -> bool {
             if g.place(cap.place).root is Root.Local { local } && local == lid { return false }
         }
     }
-    top_calls.len() <= 1 || x_same_defer_call_copies(g, top_calls)
+    repeated || top_calls.len() <= 1 || x_same_defer_call_copies(g, top_calls)
 }
 
 /// Whether any `publish_local` slot-adapter argument cannot be directly spliced once outside

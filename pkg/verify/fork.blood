@@ -10,12 +10,10 @@ pub multishot effect Fork {
     fn fail(move op: str, move kind: str, move detail: str) -> ()
 }
 
-/// Install a closed handler in start, forwarding each operation to the
-/// matching ForkStep constructor. This keeps the program's direct call
-/// graph visible to the portable continuation checker. Register required
-/// sites in expect so even a site skipped by every path gets checked.
+/// Write the search in run. Register required sites in expect so that
+/// even a site skipped by every path gets checked.
 pub trait ForkProgram {
-    fn start(move p: Self) -> ForkStep;
+    fn run(move p: Self) needs { Fork };
     fn expect(_p: Self, mut _rt: ReachTracker) {}
 }
 
@@ -28,30 +26,6 @@ pub linear enum ForkStep {
     Guide(str, i64, WatermarkDir, OwnedMultiCont<(), ForkStep>)
     Dedup(str, u64, OwnedMultiCont<(), ForkStep>)
     Fail(str, str, str, OwnedMultiCont<(), ForkStep>)
-}
-
-// Linear variants are sealed to their declaring namespace. These constructors
-// let an external program return its operations from a closed handler.
-pub fn ForkStep.done() -> ForkStep { .Done }
-
-pub fn ForkStep.choose(move label: str, count: u64, move k: OwnedMultiCont<u64, ForkStep>) -> ForkStep {
-    .Choose(move label, count, move k)
-}
-
-pub fn ForkStep.reach(kind: ReachKind, move name: str, ok: bool, move detail: str, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
-    .Reach(kind, move name, ok, move detail, move k)
-}
-
-pub fn ForkStep.guide(move name: str, value: i64, dir: WatermarkDir, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
-    .Guide(move name, value, dir, move k)
-}
-
-pub fn ForkStep.dedup(move tag: str, state_hash: u64, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
-    .Dedup(move tag, state_hash, move k)
-}
-
-pub fn ForkStep.fail(move op: str, move kind: str, move detail: str, move k: OwnedMultiCont<(), ForkStep>) -> ForkStep {
-    .Fail(move op, move kind, move detail, move k)
 }
 
 /// Consume a step outside the declaring namespace. The selected callback
@@ -87,33 +61,36 @@ pub fn ForkStep.abort(move step: ForkStep) {
 }
 
 pub fn fork_start<P: ForkProgram>(move p: P) -> ForkStep {
-    ForkProgram.start(move p)
+    handle closed { ForkProgram.run(move p) } with Fork {
+        return(_v) => ForkStep.Done
+        choose(label, count, k) => ForkStep.Choose(move label, count, move k)
+        reach(kind, name, ok, detail, k) => ForkStep.Reach(kind, move name, ok, move detail, move k)
+        guide(name, value, dir, k) => ForkStep.Guide(move name, value, dir, move k)
+        dedup(tag, hash, k) => ForkStep.Dedup(move tag, hash, move k)
+        fail(op, kind, detail, k) => ForkStep.Fail(move op, move kind, move detail, move k)
+    }
 }
 
-/// Choose a zero-based index. Pass a literal or move an owned label.
-/// Use Fork.choose directly for an index that lives across another
-/// suspension so the native backend can certify its origin.
-pub fn fork_choose(move label: str, count: u64) -> u64 needs { Fork } {
-    Fork.choose(move label, count)
+/// Choose a zero-based index. The operation owns a copy of the label.
+pub fn fork_choose(label: str, count: u64) -> u64 needs { Fork } {
+    Fork.choose(label.clone(), count)
 }
 
-/// A binary choice. Its Boolean result can cross a later suspension.
-pub fn fork_flip(move label: str) -> bool needs { Fork } {
-    Fork.choose(move label, 2) == 1
+pub fn fork_flip(label: str) -> bool needs { Fork } {
+    Fork.choose(label.clone(), 2) == 1
 }
 
 /// Inclusive. An inverted range rejects the path. The full u64 domain uses
 /// two 32-bit choices, most significant first, since 2^64 cannot be a count.
-/// As with fork_choose, use Fork.choose directly for an index that must
-/// survive another suspension on native targets.
-pub fn fork_range(move label: str, lo: u64, hi: u64) -> u64 needs { Fork } {
-    if hi < lo { return Fork.choose(move label, 0) }
+pub fn fork_range(label: str, lo: u64, hi: u64) -> u64 needs { Fork } {
+    if hi < lo { return Fork.choose(label.clone(), 0) }
     if hi - lo == std.u64.MAX {
+        let second = label.clone()
         let high = Fork.choose(label.clone(), 1u64 << 32)
-        let low = Fork.choose(move label, 1u64 << 32)
+        let low = Fork.choose(move second, 1u64 << 32)
         return (high << 32) | low
     }
-    lo + Fork.choose(move label, hi - lo + 1)
+    lo + Fork.choose(label.clone(), hi - lo + 1)
 }
 
 pub fn fork_reject() needs { Fork } { let _ = Fork.choose("", 0) }
@@ -122,44 +99,44 @@ pub fn fork_assume(cond: bool) needs { Fork } {
     if !cond { fork_reject() }
 }
 
-pub fn fork_always(move name: str, ok: bool, move detail: str) needs { Fork } {
-    Fork.reach(.Always, move name, ok, move detail)
+pub fn fork_always(name: str, ok: bool, detail: str) needs { Fork } {
+    Fork.reach(.Always, name.clone(), ok, detail.clone())
 }
 
-pub fn fork_always_or_unreachable(move name: str, ok: bool, move detail: str) needs { Fork } {
-    Fork.reach(.AlwaysOrUnreachable, move name, ok, move detail)
+pub fn fork_always_or_unreachable(name: str, ok: bool, detail: str) needs { Fork } {
+    Fork.reach(.AlwaysOrUnreachable, name.clone(), ok, detail.clone())
 }
 
-pub fn fork_sometimes(move name: str, ok: bool) needs { Fork } {
-    Fork.reach(.Sometimes, move name, ok, "")
+pub fn fork_sometimes(name: str, ok: bool) needs { Fork } {
+    Fork.reach(.Sometimes, name.clone(), ok, "")
 }
 
-pub fn fork_reachable(move name: str) needs { Fork } {
-    Fork.reach(.Reachable, move name, true, "")
+pub fn fork_reachable(name: str) needs { Fork } {
+    Fork.reach(.Reachable, name.clone(), true, "")
 }
 
-pub fn fork_unreachable(move name: str, move detail: str) needs { Fork } {
-    Fork.reach(.Unreachable, move name, false, move detail)
+pub fn fork_unreachable(name: str, detail: str) needs { Fork } {
+    Fork.reach(.Unreachable, name.clone(), false, detail.clone())
 }
 
-pub fn fork_maximize(move name: str, value: i64) needs { Fork } {
-    Fork.guide(move name, value, .Maximize)
+pub fn fork_maximize(name: str, value: i64) needs { Fork } {
+    Fork.guide(name.clone(), value, .Maximize)
 }
 
-pub fn fork_minimize(move name: str, value: i64) needs { Fork } {
-    Fork.guide(move name, value, .Minimize)
+pub fn fork_minimize(name: str, value: i64) needs { Fork } {
+    Fork.guide(name.clone(), value, .Minimize)
 }
 
 /// Equal keys promise identical possible futures, including safety and
 /// reachability observations. Include the control point and all relevant state.
 /// A folded prefix contributes observations if the shared state can finish.
 /// Sampled trials only fold cycles within the current path.
-pub fn fork_dedup(move tag: str, state_hash: u64) needs { Fork } {
-    Fork.dedup(move tag, state_hash)
+pub fn fork_dedup(tag: str, state_hash: u64) needs { Fork } {
+    Fork.dedup(tag.clone(), state_hash)
 }
 
-pub fn fork_fail(move op: str, move kind: str, move detail: str) needs { Fork } {
-    Fork.fail(move op, move kind, move detail)
+pub fn fork_fail(op: str, kind: str, detail: str) needs { Fork } {
+    Fork.fail(op.clone(), kind.clone(), detail.clone())
 }
 
 @derive(Eq, bind.Pack)

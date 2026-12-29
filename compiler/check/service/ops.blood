@@ -86,9 +86,15 @@ priv fn trait_op_state(move ctx: Env, decl_op: blood.DefOpSig, body: std.meta.Ex
         fn_params.push(blood.SigParam { binder: p.binder, ty: pty })
     }
     let fn_ret = sig_type_import(ctx.sigs, empty, ctx.own.types, want.ret, fn_spec, mut fn_types, mut fn_ix)? ?? fail gap(at, blood.Feature.Generics)
+    let needs = want.needs.clone()
+    for need in mut needs {
+        for arg in mut need.effect_args {
+            arg = sig_type_import(ctx.sigs, empty, ctx.own.types, arg, fn_spec, mut fn_types, mut fn_ix)? ?? fail gap(at, .Generics)
+        }
+    }
     let actual = blood.Sig {
         hash: ctx.own.hash, generics, types: fn_types,
-        node: blood.SigNode.Fn { params: fn_params, ret: fn_ret, needs: [], fails: want.fails.clone(), has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: want.from.clone() },
+        node: blood.SigNode.Fn { params: fn_params, ret: fn_ret, needs, fails: want.fails.clone(), has_requires: false, intrinsic: Option.None, inline: false, budget: Option.None, from: want.from.clone() },
     }
     let saved_kind = ctx.subject_kind
     let saved_pres_base = ctx.op_pres_base
@@ -100,6 +106,7 @@ priv fn trait_op_state(move ctx: Env, decl_op: blood.DefOpSig, body: std.meta.Ex
     op_ctx.op_pres_base = op_ctx.pres_locals.op_base_at(def_op_idx)
     op_ctx.self_param = Option.Some(m.to_u32())
     let s = state_for(op_ctx)
+    s.b.g.header.needs = body_needs(op_ctx, mut s, match op_ctx.own.node { .Fn { needs: row } => row.clone(), _ => [] }, at)?
     s.b.g.header.fails = want.fails.clone()
     s.b.g.header.from = want.from.clone()
     structural_grants(op_ctx, mut s)?
@@ -288,4 +295,3 @@ pub fn op_header_layer(ctx: Env, op_ctx: Env, mut s: State, params: Vec<blood.Si
     }
     s.b.g.header.fails = full
 }
-

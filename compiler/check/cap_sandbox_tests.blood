@@ -595,16 +595,18 @@ priv fn cs_attach_impl_need(mut env: blood.Sigs, impl_row: u64, svc_row: u32, op
     env.sigs[impl_row] = sig
 }
 
-priv fn cs_world_old_syntax(ns: str, src: str, path: str) -> bool {
+priv fn cs_world_refuses_capability(ns: str, src: str, path: str) -> bool {
     try { let _ = cs_world(ns, src, path)?; false } catch {
-        blood.Rejected { diags } => diags.len() > 0 && diags[0].code is blood.Code.OldSyntax
+        blood.Rejected { diags } => diags.len() > 0 && diags[0].code is blood.Code.TypeMismatch
         blood.Unsupported { .. } => false
     }
 }
 
-priv fn cs_world_add_old_syntax(mut w: CsWorld, ns: str, src: str, path: str) -> bool {
+priv fn cs_world_add_refuses_capability(world: CsWorld, ns: str, src: str, path: str) -> bool {
+    // Signing can fail after earlier declarations have been installed.
+    let w = world.clone()
     try { cs_world_add(mut w, ns, src, path)?; false } catch {
-        blood.Rejected { diags } => diags.len() > 0 && diags[0].code is blood.Code.OldSyntax
+        blood.Rejected { diags } => diags.len() > 0 && diags[0].code is blood.Code.TypeMismatch
         blood.Unsupported { .. } => false
     }
 }
@@ -682,7 +684,7 @@ test "B12: fn() pointers stay isolated while non-inline closures capture service
 
 test "B12: == and != forward provided layers into std.Eq impl evidence" {
     let impure = "namespace std;\ntrait Eq { fn eq(a: Self, b: Self) -> bool }\nservice EqSalt { fn salt() -> u64; }\nstruct Tag { n: u64 }\nimpl Eq for Tag { fn eq(a: Tag, b: Tag) -> bool needs { EqSalt } { (a.n + EqSalt.salt()) == (b.n + EqSalt.salt()) } }\n"
-    assert cs_check_with_impls("$impure fn bad_eq(a: Tag, b: Tag) -> bool { a == b }") == "rej:old_syntax"
+    assert cs_check_with_impls("$impure fn bad_eq(a: Tag, b: Tag) -> bool { a == b }") == "rej:type_mismatch"
     let hdr = "namespace std;\ntrait Eq { fn eq(a: Self, b: Self) -> bool }\nservice EqSalt { fn salt() -> u64; }\nlayer SaltOne: EqSalt { fn salt() -> u64 { 1u64 } }\nstruct Tag { n: u64 }\nimpl Eq for Tag { fn eq(a: Tag, b: Tag) -> bool { a.n == b.n } }\n"
     assert cs_check_with_impls_needs("$hdr fn ok_eq(a: Tag, b: Tag) -> bool { provide { SaltOne } { (a == b) && !(a != b) } }", [(4, 1u32, 0, 1)]) == "ok"
     assert cs_check_with_impls_needs("$hdr fn bad_eq(a: Tag, b: Tag) -> bool { a == b }", [(4, 1u32, 0, 1)]) == "rej:service_wiring"
@@ -715,13 +717,12 @@ priv fn cs_status_impls(w: CsWorld, src: str, home: str) -> str {
     }
 }
 
-/// Source-level `impl` `needs` are refused with `OldSyntax`; synthetic `SigNode.Impl.op_needs`
-/// below still pins `impl_need_evidence` for `extern service`, `std.Unsafe` and `Arena` until
-/// the wire field is retired.
+/// Source-level capability needs on methods fail when signing; synthetic `SigNode.Impl.op_needs`
+/// below still pins `impl_need_evidence` for `extern service`, `std.Unsafe` and `Arena` independently.
 priv const CS_IMPL_RAW: str = "namespace app;\nextern service Raw { fn c_hit() -> u64 = \"labs\"; }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 needs { Raw } { Raw.c_hit() + x.n } }\nfn run<T: Run>(x: T) -> u64 { Run.go(x) }\n"
 
 test "cap sandbox: a needs {} fn cannot reach an extern service through a trait impl's op" {
-    assert cs_world_old_syntax("app", CS_IMPL_RAW, CS_APP)
+    assert cs_world_refuses_capability("app", CS_IMPL_RAW, CS_APP)
     let raw_call = "namespace app;\nextern service Raw { fn c_hit() -> u64 = \"labs\"; }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 { Raw.c_hit() + x.n } }\n"
     assert cs_check_with_impls(raw_call) == "rej:service_wiring"
     let pure_raw = "namespace app;\nextern service Raw { fn c_hit() -> u64 = \"labs\"; }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 { x.n } }\nfn run<T: Run>(x: T) -> u64 { Run.go(x) }\n"
@@ -736,8 +737,8 @@ test "cap sandbox: a needs {} fn cannot reach an extern service through a trait 
 }
 
 test "cap sandbox: a trait impl's op that needs std.Unsafe or Arena runs only where they are held" {
-    assert cs_world_old_syntax("std", "namespace std;\nservice Unsafe {}\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 needs { Unsafe } { x.n } }\n", "std/w0c_unsafe.blood")
-    assert cs_world_old_syntax("std.mem", "namespace std.mem;\nservice Arena {}\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 needs { Arena } { x.n } }\n", "std/mem/w0c_arena.blood")
+    assert cs_world_refuses_capability("std", "namespace std;\nservice Unsafe {}\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 needs { Unsafe } { x.n } }\n", "std/w0c_unsafe.blood")
+    assert cs_world_refuses_capability("std.mem", "namespace std.mem;\nservice Arena {}\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 needs { Arena } { x.n } }\n", "std/mem/w0c_arena.blood")
     let un = cs_world("std", "namespace std;\nservice Unsafe {}\ntrait Run { fn go(x: Self) -> u64 }\nstruct Evil { n: u64 }\nimpl Run for Evil { fn go(x: Evil) -> u64 { x.n } }\n", "std/w0c_unsafe.blood")?
     cs_attach_impl_need(mut un.env, 3, 0u32, 0, 1)?
     assert cs_status_impls(un, "namespace app; fn t(e: std.Evil) -> u64 { std.Run.go(e) }", "app.t").contains("rej:service_wiring:")
@@ -817,7 +818,7 @@ priv fn cs_no_caps_pkg() -> blood.PkgMeta {
 
 test "cap sandbox: an impl op over an unattainable bundle member is refused as package caps, never as missing needs" {
     let w = cs_world("std.sys", CS_IMPL_CAPS, "std/sys/w0c_impl_caps.blood")?
-    assert cs_world_add_old_syntax(mut w, "app", CS_IMPL_CAPS_APP, CS_APP)
+    assert cs_world_add_refuses_capability(w, "app", CS_IMPL_CAPS_APP, CS_APP)
     let pure_app = "namespace app;\ntrait Read { fn read(x: Self) -> u64 }\nstruct Doc { n: u64 }\nimpl Read for Doc { fn read(d: Doc) -> u64 { d.n } }\n"
     cs_world_add(mut w, "app", pure_app, CS_APP)?
     cs_attach_impl_need(mut w.env, 7, 0u32, 0, 1)?
@@ -1812,8 +1813,8 @@ test "#280: a trait impl or layer need cannot forward an unshareable service int
         "namespace std.tasks;\nservice Tasks { fn width() -> u64; }\nfn par_map<T, U>(items: [T], f: |T| -> U from {}) -> U needs { Tasks } { let _ = Tasks.width(); f(items[0]) }\n",
         "std/tasks_mock.blood",
     )?
-    assert cs_world_add_old_syntax(
-        mut w,
+    assert cs_world_add_refuses_capability(
+        w,
         "app",
         "namespace app;\nservice Ping { fn hit() -> u64; }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Tag { n: u64 }\nimpl Run for Tag { fn go(x: Tag) -> u64 needs { Ping } { Ping.hit() + x.n } }\n",
         "apps/demo/helpers280b.blood",
@@ -2096,12 +2097,12 @@ test "cap sandbox: an entry that needs an extern service is told the provide tha
     assert cs_status_pkg(w, "namespace tok; fn main() needs { std.Unsafe } { }", path, "tok.main", ffi_pkg, rows).contains("`.Unsafe` is reserved for `std`")
 }
 
-/// Regression: source-level `impl` `needs` are refused with `OldSyntax`; with synthetic
+/// Regression: capability needs on methods fail when signing; with synthetic
 /// `op_needs`, a zero-cap root declaring `needs { std.sys.Fs }` still hits `own_need_evidence`,
 /// and both the up-front check and `own_need_evidence` refuse it.
 test "cap sandbox: a zero-cap root cannot launder a trait impl's Fs need through its own needs" {
     let bad_impl = "namespace std.sys;\nservice Fs { fn read() -> u64; }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Thing { n: u64 }\nimpl Run for Thing { fn go(x: Thing) -> u64 needs { Fs } { Fs.read() + x.n } }\n"
-    assert cs_world_old_syntax("std.sys", bad_impl, "std/sys/entry_impl.blood")
+    assert cs_world_refuses_capability("std.sys", bad_impl, "std/sys/entry_impl.blood")
     let src = "namespace std.sys;\nservice Fs { fn read() -> u64; }\nlayer SystemFs: Fs { fn read() -> u64 { 1u64 } }\ntrait Run { fn go(x: Self) -> u64 }\nstruct Thing { n: u64 }\nimpl Run for Thing { fn go(x: Thing) -> u64 { x.n } }\n"
     let std_id = blood.PackageId.of_root("std")
     let zero = blood.PkgMeta { id: blood.PackageId.of_root("apps/demo"), trust: blood.PackageTrust.User, allow_ffi: false, is_root: true, is_external: false, caps: 0u32, test_caps: 0u32, root: "apps/demo", entry: "app.main" }
@@ -3129,7 +3130,7 @@ test "cap sandbox: an external package's declared needs stay inside its granted 
     assert cs_status_pkg(w, "namespace lib; $fs_used", "pkg/lib/lib.blood", "lib.f", local, rows) == "ok"
 }
 
-/// Source cannot write `needs` on an impl op (`OldSyntax`), so this checks a signature that carries one.
+/// Only control effects are legal on source methods. Exercise a synthetic capability row here.
 test "cap sandbox: an external package's impl op needs stay inside its granted caps" {
     let fs_svc = fx_sig([], blood.SigNode.Service { origin: sn_origin(blood.resolve.origin("std.sys", "Fs", 0)), ops: [], foreign: false })
     let impl_sig = fx_sig([blood.TyNode.Bool], blood.SigNode.Impl { target: blood.SlotPath { slots: [0] }, args: [], self_ty: blood.Ordinal.of(0), ops: [0u32], op_needs: [blood.SigOpNeeds { needs: [blood.SlotPath { slots: [1] }] }] })
@@ -3494,7 +3495,7 @@ pub fn entry() -> u64 {
 }
 
 test "writer limits: an impl cannot spend the target's service evidence" {
-    // Source impl methods cannot declare needs. The checker accepts per-op needs in signatures.
+    // Build a synthetic per-op capability row. Source methods may require only control effects.
     let op = blood.SigOp { name: "get", params: [], ret: blood.TY_ZERO, fails: [], symbol: .None }
     let trait_sig = fx_sig([], .Trait { origin: blood.NominalOrigin { a: 1, b: 2 }, ops: [op.clone()] })
     let slot0 = blood.SlotPath { slots: [0] }

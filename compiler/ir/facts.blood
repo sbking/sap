@@ -202,6 +202,9 @@ pub struct FactsSig {
     /// Some suspend site here or in a suspending callee needs its caller's
     /// dynamic extent. Only a scoped handler may delimit such a computation.
     pub requires_scope: bool = false
+    /// May introduce a raw address independent of the argument values.
+    /// This survives capability encapsulation at a trusted boundary.
+    pub raw_source: bool = false
 }
 
 /// One layer provider charged at a non-platform `provide` site for `Access`-time Law S1 verification.
@@ -264,6 +267,8 @@ pub struct Facts {
     sig: FactsSig
     /// Operations whose suffix passed the multi-shot replay checks.
     pub multishot_sites: Vec<ReplaySite> = []
+    pub dead_reads: Vec<blood.cfg.OpId> = []
+    pub clean_calls: Vec<blood.cfg.OpId> = []
     release: blood.Column<blood.cfg.UseId, Release> = blood.Column.new<blood.cfg.UseId, Release>()
     loans: blood.Column<blood.cfg.LoanId, blood.cfg.Loan> = blood.Column.new<blood.cfg.LoanId, blood.cfg.Loan>()
     drops: Vec<blood.cfg.OwnerDrop> = []

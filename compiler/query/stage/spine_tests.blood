@@ -646,11 +646,10 @@ test "header bounds read applied signatures and impl buckets without invoking me
             let valid = "$bound\n$implementation\nfn hold(move x: S) -> G<S> { G { val: x } }"
             assert real_check(valid, request)?.is_clean()
             let impure = "impl Run for S { fn run(x: Self) -> u64 needs { Clock } { Clock.now() + x.n } }"
-            assert try { let _ = real_check("$bound\n$impure", request)?; false } catch {
-                blood.drive.ImportFault.Rejected(faults) => faults.len() > 0 && faults[0].diags.len() > 0 && faults[0].diags[0].code is .OldSyntax
-                blood.drive.ImportFault.Duplicate(_) | blood.drive.ImportFault.Query(_) | blood.drive.ImportFault.Malformed(_) => false
-                _ => ?
-            }
+            let denied = real_check("$bound\n$impure", request)?
+            assert !denied.is_clean()
+            let fault = decode_answer<blood.drive_core.Fault>(denied.result.issues[0].fault)?
+            assert fault.why is .Rejected { diags } && diags[0].code is .TypeMismatch
         }
     }
 }
@@ -4778,28 +4777,16 @@ test "body_called_methods_in and body_verify_impl_ops inherit host_reach, interr
 
     // (a) Partial impl writing only [0] inherits risky_def (host_reach=4, may_interrupt=true) and Self: Portable -> Param(0): Portable.
     let ops_a: Vec<blood.cfg.Cfg> = [pure_op.clone()]
-    let unsh_a: Option<blood.NominalOrigin> = .None
-    let bnds_a: Vec<blood.SlotBound> = []
-    let det_a = true
-    let hr_a: u32 = 0
-    let ohr_a: Vec<u32> = []
-    let irq_a = false
-    let oirq_a: Vec<bool> = []
-    assert body_verify_impl_ops(reordered_impl_sig(imp_id, imp_generics, imp_types, [0]), mut ops_a, base_env.clone(), callees.clone(), .Some(3), mut unsh_a, mut bnds_a, mut det_a, mut hr_a, mut ohr_a, mut irq_a, mut oirq_a, 255) is .None
-    assert hr_a == 4 && ohr_a == [0, 4, 4] && irq_a && oirq_a == [false, true, true]
-    assert bnds_a.len() == 1 && bnds_a[0].slot == 0 && bnds_a[0].kind is .Portable
+    let summary_a = blood.own.empty_sig(0)
+    assert body_verify_impl_ops(reordered_impl_sig(imp_id, imp_generics, imp_types, [0]), mut ops_a, base_env.clone(), callees.clone(), .Some(3), mut summary_a, 255) is .None
+    assert summary_a.host_reach == 4 && summary_a.op_host_reach == [0, 4, 4] && summary_a.may_interrupt && summary_a.op_may_interrupt == [false, true, true]
+    assert summary_a.slot_bounds.len() == 1 && summary_a.slot_bounds[0].slot == 0 && summary_a.slot_bounds[0].kind is .Portable
 
     // (b) Partial impl overriding constrained default 1 (`[0, 1]`) while inheriting pure default 2 drops default 1's host_reach & interrupt.
     let ops_b: Vec<blood.cfg.Cfg> = [pure_op.clone(), pure_op]
-    let unsh_b: Option<blood.NominalOrigin> = .None
-    let bnds_b: Vec<blood.SlotBound> = []
-    let det_b = true
-    let hr_b: u32 = 0
-    let ohr_b: Vec<u32> = []
-    let irq_b = false
-    let oirq_b: Vec<bool> = []
-    assert body_verify_impl_ops(reordered_impl_sig(imp_id, imp_generics, imp_types, [0, 1]), mut ops_b, base_env, callees, .Some(3), mut unsh_b, mut bnds_b, mut det_b, mut hr_b, mut ohr_b, mut irq_b, mut oirq_b, 255) is .None
-    assert hr_b == 0 && ohr_b.len() == 0 && !irq_b && oirq_b.len() == 0
+    let summary_b = blood.own.empty_sig(0)
+    assert body_verify_impl_ops(reordered_impl_sig(imp_id, imp_generics, imp_types, [0, 1]), mut ops_b, base_env, callees, .Some(3), mut summary_b, 255) is .None
+    assert summary_b.host_reach == 0 && summary_b.op_host_reach.len() == 0 && !summary_b.may_interrupt && summary_b.op_may_interrupt.len() == 0
 }
 
 test "contract and check preserve LAYER_STEP_NESTED_CALL rule and accept documented rewrites" {

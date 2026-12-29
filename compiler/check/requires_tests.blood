@@ -574,7 +574,7 @@ test "a self-recursive companion dot call reaches contract totality" {
 
 test "a generic companion's impure dictionary precedes a later requires type error" {
     let impure = "namespace t;\nservice Clock { fn peek() -> bool; }\ntrait Flag { fn ok(x: Self) -> bool }\nstruct Key { n: u64 }\nimpl Flag for Key { fn ok(x: Key) -> bool needs { Clock } { Clock.peek() } }\nfn probe() -> bool { true }"
-    assert cs_check_with_impls(impure) == "rej:old_syntax"
+    assert cs_check_with_impls(impure) == "rej:type_mismatch"
     let src = """
         namespace t;
         service Clock { fn peek() -> bool; }

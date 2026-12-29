@@ -18,9 +18,23 @@ priv fn suspension_loan(live: LiveResult, loans: LoanTable, oi: u64, boundary: S
     for li in 0..loans.metas.len() {
         if !own_bit(live.before_op_active, base, li) || !own_bit(live.after_op_active, base, li) { continue }
         let source = loans.metas[li].source
-        if moves_with_frame(source) || (boundary is .Closed && !(source is .Static)) { return .Some(li) }
+        // A copied string owns its bytes. Its provenance tracks retention
+        // for transient contracts, not an address into the caller.
+        if moves_with_frame(source) || (boundary is .Closed && !(source is .Static | .CopiedStrParam)) { return .Some(li) }
     }
     .None
+}
+
+/// A checked, named control callee which can run detached has no use of
+/// borrowed inputs or their loans on any resume or abort edge. An indirect
+/// call, a service and an operation packet give no such guarantee.
+priv fn suspend_reads_end(g: blood.cfg.Cfg, oracle: CalleeOracle, oi: u64) -> bool {
+    let .Call { callee } = g.ops.rows[oi] else { return false }
+    if callee is .Local | .Op { return false }
+    let si = oracle_sig_idx(oracle, oi)
+    if si == std.u32.MAX { return false }
+    let summary = oracle.summaries[si.to_u64()]
+    !summary.requires_scope && !summary.control_effects.is_empty()
 }
 
 priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, mut out: CheckResult) {
@@ -38,10 +52,12 @@ priv fn check_suspend(ctx: CheckBodyCtx, cur: StateCursor, id: blood.cfg.OpId, m
     match ctx.g.ops.rows[oi] {
         .Call { args } | .EffectPerform { args } | .Intrinsic { args } => {
             let actuals = oracle_call_args(ctx.oracle, oi, args)
+            let reads_end = suspend_reads_end(ctx.g, ctx.oracle, oi)
             for ai in 0..actuals.len() {
                 let arg = actuals[ai]
                 let path = flow_arg_path(ctx.g, ctx.domains, arg)
                 let binder = check_arg_binder(ctx.g, ctx.oracle, id, ai, actuals.len())
+                if reads_end && binder is .View { continue }
                 if suspend_arg_moves(ctx, cur, arg, path, binder, flow_slot_arg(loans, id, ai)) {
                     check_note(ctx.g, mut out, id, .BorrowAcrossSuspend, path, ctx.domains)
                     return

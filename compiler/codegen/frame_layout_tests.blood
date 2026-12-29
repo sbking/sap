@@ -803,3 +803,36 @@ test "frame layout preserves the source of a copied external slice and refuses a
         start: 0, end: 0, writable: false, bounds: .Checked })
     assert fl_t_has_issue(frame_layout_run(m, mut memo, f, sites, cfg), .BorrowedSlotAcrossSuspend)
 }
+
+test "frame_layout: a checked scalar result keeps argument taint and raw or foreign returns stay opaque" {
+    let m = empty_wire().module
+    m.types = [.Unit, .Scalar { scalar: .U32 }, .Scalar { scalar: .U64 }]
+    let caller = fl_t_ref(mut m, "demo.consumer")
+    let target = fl_t_ref(mut m, "demo.helper")
+    let site = SuspendCallSite { fn_def: caller, block_id: 0, inst_idx: 4 }
+    let slots: Vec<BirSlot> = [BirSlot { id: 0, name: "cell", ty: 2, kind: .Local }]
+    let mem = abi_memo(m)
+    for checked in [false, true] {
+        for arg in [0u32, 2u32] {
+            let own = fl_t_plain_own(4, 1, [5])
+            own.blocks[0].entry = [.Init]
+            let f = fl_t_fn(caller, 2, [2, 1, 2, 2], slots.clone(), [], [fl_t_ret(0, [
+                fl_t_c64(0, 0), fl_t_c32(1, 0),
+                fl_t_inst(.AtomicAddr { dst: 2, place: BirPlace { root: 0, projections: [] } }),
+                fl_t_inst(.Call { dst: 3, callee: target, args: [.ByValue { reg: arg, convention: .Read }] }),
+                fl_t_park(0, 1),
+            ], 3)], .Some(move own))
+            if checked { f.clean_results = [3] }
+            let layout = frame_layout_run(m, mut mem, f, [site], FrameLayoutConfig {})
+            assert layout.has_errors == (!checked || arg == 2)
+        }
+    }
+    let body = fl_t_fn(target, 2, [2], [], [], [fl_t_ret(0, [fl_t_c64(0, 7)], 0)], .Some(fl_t_plain_own(1, 0, [1])))
+    m.functions.push(BirFunctionEntry { def: target, function: body })
+    assert fl_clean_returns(m, abi_memo(m)).contains(target)
+    m.functions[0].function.raw_source = true
+    assert !fl_clean_returns(m, abi_memo(m)).contains(target)
+    m.functions[0].function.raw_source = false
+    m.functions[0].function.export_name = .Some("foreign")
+    assert !fl_clean_returns(m, abi_memo(m)).contains(target)
+}

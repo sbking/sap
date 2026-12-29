@@ -319,6 +319,9 @@ pub fn Cfg.refuse_nonlocal(g: Cfg) fails { blood.Unsupported } {
 /// whose initialiser is a view is a Read { Value } site with release Read and a loan, not a graph form.
 pub struct Plan {
     pub multishot_sites: Vec<blood.ReplaySite> = []
+    pub dead_reads: Vec<OpId> = []
+    pub clean_calls: Vec<OpId> = []
+    pub raw_source: bool = false
     /// Exact sparse instruction deltas. Every producer supplies these before admission.
     slot_steps: SlotPlan
     temps: TempPlan = TempPlan {}

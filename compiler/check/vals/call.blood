@@ -148,9 +148,10 @@ priv fn v_callee_suspends(env: Env, s: State, callee: blood.Callee, evidence: Ve
             let direct = blood.SlotPath { slots: [slot] }
             let sig = try { nominal_sig_view(env, direct, at)? } catch { blood.Unsupported { .. } => return false }
             match sig.node {
+                .Trait { ops } => return op.to_u64() < ops.len() && !ops[op.to_u64()].needs.is_empty()
                 blood.SigNode.Impl { op_needs, .. } => (direct, blood.impl_op_needs(op_needs, op))
                 _ => {
-                    // A trait or service op runs what its evidence chose: an impl's method, or a layer.
+                    // A service operation runs the layer selected by its evidence.
                     if evidence.len() == 0 { return false }
                     let ei = blood.Ordinal.index(evidence[0])
                     if ei >= s.b.g.evidence.len() { return false }
@@ -799,4 +800,3 @@ pub fn v_like(mut s: State, shape: VShape, from: u32, origin: std.meta.Expr) -> 
     let n = v_new(mut s, shape.clone(), ty, origin)
     v_typed(mut s, n, ty)
 }
-

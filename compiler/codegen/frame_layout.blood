@@ -446,6 +446,13 @@ priv fn fl_type_is_bool_or_unit(m: BirModule, ty: u32) -> bool {
     idx < m.types.len() && (m.types[idx] is BirTypeNode.Bool || m.types[idx] is BirTypeNode.Unit)
 }
 
+/// A view or slice descriptor carries a typed loan. Its address cannot
+/// flow to an owned result in checked Blood. Keep raw scalar addresses
+/// and opaque (including foreign) provenance even on a last read.
+priv fn fl_typed_loan(m: BirModule, ty: u32, taint: u8) -> bool {
+    taint == 1 && m.types[ty.to_u64()] is .Slice | .View
+}
+
 priv fn fl_type_is_borrowed_carrier(m: BirModule, ty: u32) -> bool {
     let idx: u64 = ty.to_u64()
     if idx >= m.types.len() { return true }
@@ -974,6 +981,7 @@ priv fn fl_step_forward_inst(
     f: BirFunction,
     cfg: FrameLayoutConfig,
     pure_intra_defs: Set<u32>,
+    clean_results: Set<u32>,
     closures: KnownClosures,
     op: BirOp,
     lo: LocalOperands,
@@ -1103,11 +1111,21 @@ priv fn fl_step_forward_inst(
                     // Do not assume `Static`: LLVM may materialize an owned recursive copy.
                     ()
                 },
-                BirOp.Call { callee, .. } | BirOp.CallFn { callee, .. } => {
+                BirOp.Call { callee, dst } | BirOp.CallFn { callee, dst } => {
+                    let checked = has_counted && clean_results.contains(dst)
                     let in_t: u8 = 0u8
-                    for r in lo.reads { in_t = fl_combine_taint(in_t, reg_taint[r.to_u64()]) }
+                    for r in lo.reads {
+                        // The pinned callback descriptor is not an input to
+                        // the callback. Its actual arguments still propagate.
+                        let taint = reg_taint[r.to_u64()]
+                        if checked && ((op is .CallFn && r == callee && taint == 1)
+                            || fl_typed_loan(m, f.reg_types[r.to_u64()], taint)) { continue }
+                        in_t = fl_combine_taint(in_t, taint)
+                    }
                     for s in lo.slots {
                         let su: u64 = s.to_u64()
+                        if checked && !addr_taken[su] && !slot_is_ref[su]
+                            && fl_typed_loan(m, f.slots[su].ty, slot_taint[su]) { continue }
                         in_t = fl_combine_taint(in_t, slot_taint[su])
                         if addr_taken[su] || slot_is_ref[su] { in_t = fl_combine_taint(in_t, mem_taint) }
                     }
@@ -1116,7 +1134,7 @@ priv fn fl_step_forward_inst(
                         closures.code.lookup(callee) is .Some(code)
                             && (pure_intra_defs.contains(code) || cfg.clean_return_defs.contains(code))
                     } else { fl_all_targets_in(f, callee, pure_intra_defs) || fl_all_targets_in(f, callee, cfg.clean_return_defs) }
-                    if !proved_ret_clean {
+                    if !checked && !proved_ret_clean {
                         in_t = fl_combine_taint(in_t, mem_taint)
                         if cfg.unknown_call_taint { in_t = fl_combine_taint(in_t, 2u8) }
                     }
@@ -1757,6 +1775,11 @@ priv fn fl_layout_run_with(
         }
     }
     let (ty_borrow, ty_linear) = fl_compute_type_tables(m, memo)
+    // An owned value may have a heap buffer but no borrowed storage.
+    let clean_results = Set.new<u32>()
+    for dst in f.clean_results {
+        if dst.to_u64() < nr && !ty_borrow[f.reg_types[dst.to_u64()].to_u64()] { clean_results.insert(dst) }
+    }
     for si in 0u64..ns {
         let s = f.slots[si]
         slot_is_ref[si] = fl_slot_is_param_ref(s)
@@ -1849,7 +1872,7 @@ priv fn fl_layout_run_with(
                 let reg_ch: bool = false
                 let isite = SuspendCallSite { fn_def: f.def, block_id: blk.id, inst_idx: ii.to_u32() }
                 fl_step_forward_inst(
-                    m, f, cfg, clean_defs, closures, op, lo, isite, ns, nr,
+                    m, f, cfg, clean_defs, clean_results, closures, op, lo, isite, ns, nr,
                     slot_needs_drop.view_of(), slot_is_linear.view_of(), slot_is_ref.view_of(), slot_has_borrow_ty.view_of(), slot_is_imut.view_of(),
                     reg_needs_drop.view_of(), reg_is_linear.view_of(), has_counted,
                     mut cur_st, mut cur_taint, mut cur_addr, mut cur_mem_t, mut cur_scap,
@@ -1998,7 +2021,7 @@ priv fn fl_layout_run_with(
             }
             let dummy_ch: bool = false
             fl_step_forward_inst(
-                m, f, cfg, clean_defs, closures, op, lo, isite, ns, nr,
+                m, f, cfg, clean_defs, clean_results, closures, op, lo, isite, ns, nr,
                 slot_needs_drop.view_of(), slot_is_linear.view_of(), slot_is_ref.view_of(), slot_has_borrow_ty.view_of(), slot_is_imut.view_of(),
                 reg_needs_drop.view_of(), reg_is_linear.view_of(), has_counted,
                 mut cur_st, mut cur_taint, mut cur_addr, mut cur_mem_t, mut cur_scap,
@@ -2399,6 +2422,21 @@ priv fn fl_layout_run_with(
                     _ => (),
                 }
                 for ai in 0u64..args.len() {
+                    if has_counted && op is .Call && abort is .Some(row) && row.dead_reads {
+                        // Only the call boundary is discharged. Anything live
+                        // in this frame is still checked and spilled below.
+                        match args[ai] {
+                            .ByPlace { convention: .Read, place } => {
+                                let taint = site_taint_pre[srow + place.root.to_u64()]
+                                if taint == 0 || fl_typed_loan(m, place_ty(f, place), taint) { continue }
+                            }
+                            .ByValue { convention: .Read, reg } => {
+                                let taint = reg_taint[reg.to_u64()]
+                                if taint == 0 || fl_typed_loan(m, f.reg_types[reg.to_u64()], taint) { continue }
+                            }
+                            _ => ()
+                        }
+                    }
                     if cfg.allow_external_borrows && has_counted && abort is .Some
                         && callback_literal(f, f.blocks[vs.bi], vs.ii, args[ai]) is .Some(reg)
                         && m.types[f.reg_types[reg.to_u64()].to_u64()] is .Closure {
@@ -2469,16 +2507,7 @@ priv fn fl_layout_run_with(
             let rid: u32 = ri.to_u32()
             let ty: u32 = f.reg_types[ri]
             if capture { locations.push(FrameLocation { cell: .Reg(rid), occupancy: .Always }) }
-            if logical { continue }
             let item = FrameItemKind.Reg { id: rid }
-            let Option.Some(tl) = type_layout(m, mut memo, ty) else {
-                issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: ty.to_u64() })
-                continue
-            }
-            if tl.size > 0u64 && !fl_is_pow2(tl.align) {
-                issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
-                continue
-            }
             let rt: u8 = reg_taint[ri]
             let is_stat: bool = reg_static[ri]
             let counted_borrow: bool = match f.counted {
@@ -2494,6 +2523,15 @@ priv fn fl_layout_run_with(
             }
             if reg_is_linear[ri] && !is_borrow && !cfg.allow_linear_across_suspend {
                 issues.push(FrameIssue { kind: FrameIssueKind.LinearLiveAcrossSuspend, site: sc, item, detail: ty.to_u64() })
+            }
+            if logical { continue }
+            let Option.Some(tl) = type_layout(m, mut memo, ty) else {
+                issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: ty.to_u64() })
+                continue
+            }
+            if tl.size > 0u64 && !fl_is_pow2(tl.align) {
+                issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
+                continue
             }
             let own_kind: FrameOwnershipKind = if is_borrow {
                 FrameOwnershipKind.Borrowed
@@ -2560,15 +2598,6 @@ priv fn fl_layout_run_with(
                 locations.push(FrameLocation { cell: .Slot(s.id), occupancy })
                 if is_maybe { bits += 1 }
             }
-            if logical { continue }
-            let Option.Some(tl) = type_layout(m, mut memo, s.ty) else {
-                issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: s.ty.to_u64() })
-                continue
-            }
-            if tl.size > 0u64 && !fl_is_pow2(tl.align) {
-                issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
-                continue
-            }
             let descriptor = cfg.allow_external_borrows && has_counted && m.types[s.ty.to_u64()] is .Slice
                 && site_taint[srow + si] == 0 && !site_addr[srow + si] && !dep_slot_borrowed[si]
             let pinned = (external[si] || descriptor) && !(vs.kind is .DirectPark)
@@ -2587,6 +2616,15 @@ priv fn fl_layout_run_with(
             }
             if slot_is_linear[si] && !is_ref && !is_borrow && !cfg.allow_linear_across_suspend {
                 issues.push(FrameIssue { kind: FrameIssueKind.LinearLiveAcrossSuspend, site: sc, item, detail: s.ty.to_u64() })
+            }
+            if logical { continue }
+            let Option.Some(tl) = type_layout(m, mut memo, s.ty) else {
+                issues.push(FrameIssue { kind: FrameIssueKind.UnknownTypeLayout, site: sc, item, detail: s.ty.to_u64() })
+                continue
+            }
+            if tl.size > 0u64 && !fl_is_pow2(tl.align) {
+                issues.push(FrameIssue { kind: FrameIssueKind.InvalidAlignment, site: sc, item, detail: tl.align })
+                continue
             }
             let own_kind: FrameOwnershipKind = if pinned {
                 FrameOwnershipKind.ExternalBorrow
@@ -2773,7 +2811,7 @@ priv fn fl_clean_returns(m: BirModule, memo: AbiMemo) -> Set<u32> {
             is_clean[i] = false
         } else {
             let ret_ok: bool = fn_i.return_type.to_u64() < nt_m && !ty_borrow_m[fn_i.return_type.to_u64()]
-            is_clean[i] = ret_ok && !fl_fn_has_direct_addr_source(fn_i)
+            is_clean[i] = ret_ok && !fn_i.raw_source && fn_i.export_name.is_none() && !fl_fn_has_direct_addr_source(fn_i)
         }
     }
     let tbuf_m: Vec<u32> = Vec.new()

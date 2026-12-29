@@ -909,7 +909,7 @@ priv const CP4_PZ_STD: str = "\nnamespace std.mem;\nservice Arena {}\nnamespace 
 test "cp4 arena: an impl op cannot declare needs { Arena }" {
     let make = "trait Make { fn make(w: Self) -> [u64] }\nstruct M {}\nimpl Make for M { fn make(w: Self) -> [u64] needs { std.mem.Arena } { std.slice.new<u64>(4, 99) } }\nfn entry() -> u64 { provide { std.mem.Arena } { let xs: [u64] = Make.make(M {})\n xs.len } }"
     let s1 = cp4_std(CP4_PZ_STD, make, 9101)
-    assert s1.starts_with("rejected old_syntax")
+    assert s1.starts_with("rejected type_mismatch")
 }
 
 test "cp4 arena: a layer op refuses arena storage its service op cannot name" {
@@ -924,7 +924,7 @@ test "cp4 arena: a layer op refuses arena storage its service op cannot name" {
 test "cp4 arena: a demoted block cannot use an impl op with needs { Arena }" {
     let touch = "trait Touch { fn touch(w: Self) -> u64 }\nstruct M {}\nimpl Touch for M { fn touch(w: Self) -> u64 needs { std.mem.Arena } { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] } }\n@inline fn take(f: || -> view str from { f }) -> view str from { f } { f() }\nfn entry() -> u64 { provide { std.mem.Arena } { let s: view str = take(|| -> view str { let _ = Touch.touch(M {})\n \"x\" })\n s.len } }"
     let s3 = cp4_std(CP4_PZ_STD, touch, 9103)
-    assert s3.starts_with("rejected old_syntax")
+    assert s3.starts_with("rejected type_mismatch")
 }
 
 test "cp4 arena: a write through a copy beside an unread sibling is a live view" {

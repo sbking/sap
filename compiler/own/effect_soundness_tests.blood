@@ -771,6 +771,23 @@ fn delegate() -> u64 needs { Ask } { borrowed("static") }
     assert probe_actual(ok) == "accepted"
 }
 
+test "closed helpers can finish a read before suspending but cannot retain the input or a derived loan" {
+    for (work, accepted) in [
+        ("let _ = s; Ask.ask()", true),
+        ("let answer = Ask.ask(); let _ = s; answer", false),
+        ("let v: view str = s; let answer = Ask.ask(); let _ = v; answer", false),
+    ] {
+        let p = handled_probe("""
+fn helper(s: str) -> u64 needs { Ask } { $work }
+fn run() -> u64 {
+    handle closed { let label = "local"; helper(label) } with Ask { ask(k) => resume(move k, 1) }
+}
+""")?
+        if accepted { assert probe_actual(p) == "accepted" }
+        else { assert probe_actual(p) == "borrow_across_suspend" }
+    }
+}
+
 test "a closed multi-shot body cannot replay a linear cleanup" {
     let p = handled_probe("""
 linear enum Step { Done(u64), More(std.effect.OwnedMultiCont<u64, Step>) }

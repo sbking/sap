@@ -29,8 +29,11 @@ blood build --release verify_fork.main -o verify-fork
 ./verify-fork
 ```
 
-[One closed handler](main.blood) runs three ordinary Blood functions. Each
-`Fork.choose` gives the driver the rest of the computation.
+[Program.run](main.blood) selects one of three ordinary Blood functions.
+Each call to `verify.fork_choose` or `verify.fork_range` gives the driver the
+rest of the computation. The [library](../../pkg/verify/fork.blood) installs
+the closed handler. A program can reuse borrowed labels and keep earlier
+choices while it makes the next one.
 
 | Read | Try | What the verdict means |
 |---|---|---|

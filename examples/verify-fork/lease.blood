@@ -76,7 +76,7 @@ priv fn lease(move enforce_fencing: bool, move dedup: bool) needs { verify.Fork 
             state = state * 4 + (if rejected { 2 } else { 0 }) + (if handoff { 1 } else { 0 })
             verify.fork_dedup("schedule", state)
         }
-        let next = verify.Fork.choose(event_names(events.view_of()), events.len())
+        let next = verify.fork_choose(event_names(events.view_of()), events.len())
         let Event { who, action } = events[next]
         let token = clients[who].token
         match action {

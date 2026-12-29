@@ -355,6 +355,12 @@ pub fn impl_op_header(
                 let op_name = t_ops[op_idx].name
                 fail reject(at, .TypeMismatch, [.Word("impl method `$op_name` takes a `fails E` callback, which a trait method cannot declare")])
             }
+            let allowed = [import_need(ctx, mut s, sig, target, p, sub, at)? for p in t_ops[op_idx].needs]
+            for need in s.b.g.header.needs {
+                if !effect_contains(ctx, allowed, need, at)? {
+                    fail reject(at, .TypeMismatch, [.Word("impl method `${t_ops[op_idx].name}` needs `${sig_name(ctx, need)}`, which its trait method does not declare")])
+                }
+            }
             op_header_equal(ctx, ctx, mut s, params, ret, row, from, sig.types, target, t_ops[op_idx], sub, at)?
         }
         _ => fail missing(at, blood.Construct.Malformed)

@@ -695,7 +695,7 @@ priv fn cont_emit_save_block(
 }
 
 /// A resumed callee ignores entry arguments, but its reference attributes still
-/// require the original, valid pointer. Only a verified ExternalBorrow may supply it.
+/// require a valid pointer. A dead read needs only fresh, aligned storage.
 priv fn cont_resume_borrow(
     mut out: str, mut fe: FnEmitter, c: FnCtx, layout: FnFrameLayout,
     sf: SiteFrameLayout, slot_cells: [ContCell], index: u64, pa: ParamAbi, form: CallSiteKind,
@@ -711,6 +711,17 @@ priv fn cont_resume_borrow(
     let .Some(bi) = tf_block_idx(c.f, sf.site.block_id) else { fail BodyGap { reason: "missing borrowed call" } }
     let ii = sf.site.inst_idx.to_u64()
     if ii >= c.f.blocks[bi].insts.len() { fail BodyGap { reason: "missing borrowed call instruction" } }
+    if c.f.abort_site(sf.site.block_id, ii) is .Some(site) && site.dead_reads
+        && c.f.blocks[bi].insts[ii].op is .Call { args } && index < args.len()
+        && (args[index] is .ByValue { convention: .Read } | .ByPlace { convention: .Read }) {
+        let attr = call_ptr_param_attr(form, pa)
+        if pa is .UnpackedSlice { return "$attr null, i64 0" }
+        if pa is .RefPtr { size, align } {
+            let ptr = "%reentry_read_${fresh_tmp(mut fe)}"
+            c_push_entry_alloca(mut fe, ptr, "[$size x i8]", align)
+            return "$attr $ptr"
+        }
+    }
     let root = match c.f.blocks[bi].insts[ii].op {
         .Call { args, .. } | .CallFn { args, .. } => {
             if index >= args.len() { fail BodyGap { reason: "missing reference argument" } }

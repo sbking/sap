@@ -732,6 +732,10 @@ pub struct BirFunction {
     /// handler) with its abort-unwind entry, in block then instruction order. Empty for a body that
     /// never suspends. A pass that renumbers blocks or instructions keeps these rows in lockstep.
     abort_sites: Vec<BirAbortSite> = [],
+    /// Call results whose checked callee cannot mint addresses. Frame
+    /// layout checks the concrete result type and argument provenance.
+    pub clean_results: Vec<u32> = []
+    pub raw_source: bool = false
 }
 
 /// Suspend site `(block, inst)` (block id, instruction index) and `abort_block`, the block the
@@ -747,6 +751,8 @@ pub struct BirAbortSite {
     pub logical_site_id: u32 = 0
     /// The checked suffix can be replayed, even when its prompt lives in another unit.
     pub multi: bool = false
+    /// This direct call's read arguments are dead on every re-entry edge.
+    pub dead_reads: bool = false
     /// Owned slots certified immutable on every exit, including immediate abort.
     pub shared_slots: Vec<u32> = []
 }
