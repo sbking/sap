@@ -25,59 +25,128 @@ float filament(float offset, float width) {
     return width/radius * exp(-offset*offset/(radius*radius));
 }
 
-vec3 blood(vec4 water, float dist, vec2 grad, vec2 wave, vec2 p, vec2 splash,
-           float impact, vec3 V, float sun) {
-    // Continue the surface frame around the lip using the sheet's arc,
-    // where vertical displacement alone would leave a horizontal crease.
-    float roll = cascade*smoothstep(0.,.26,st.y);
-    float strand = cascade*smoothstep(.16,.38,st.y);
-    vec2 velocity = mix(water.gb,vec2(0.,3.),roll);
-    vec2 along = velocity/max(2.,length(velocity));
-    vec2 across = vec2(along.y,-along.x);
+// Compact, differentiable swells on a triangular lattice. Return the
+// elevation and both analytic derivatives so magnification stays smooth.
+vec3 swell(vec2 p) {
+    vec2 i = floor(p+dot(p,vec2(.3660254)));
+    vec2 a = p-i+dot(i,vec2(.2113249));
+    vec2 j = a.x>a.y ? vec2(1.,0.) : vec2(0.,1.);
+    vec2 b = a-j+.2113249, c = a-.5773503;
+    vec3 angle = 6.2831853*vec3(random(i),random(i+j),random(i+1.));
+    vec3 x = cos(angle), y = sin(angle);
+    vec3 u = vec3(a.x,b.x,c.x), v = vec3(a.y,b.y,c.y);
+    vec3 h = u*x+v*y;
+    vec3 w = max(vec3(0.),.5-u*u-v*v);
+    vec3 k = w*w*w;
+    vec3 dh = -8.*k*h;
+    return 70.*vec3(dot(k*w,h),dot(k*w,x)+dot(dh,u),dot(k*w,y)+dot(dh,v));
+}
+
+vec3 billows(vec2 p) {
+    // Longitudinal stretch keeps the smaller folds on the same broad ridge.
+    p.x += .081*sin(3.12*p.y+1.74*p.x);
+    vec3 surge = swell(p*vec2(1.59,.64));
+    vec2 curl = vec2(surge.z,-surge.y);
+    vec3 fold = swell(p*vec2(3.16,1.29)+.033*curl+.21*surge.x);
+    return surge*vec3(1.08,.035,.018)+fold*vec3(.31,.012,.006);
+}
+
+// Elliptic GGX profile in reflected angular coordinates. Conserve the
+// integrated energy as the normal footprint widens the strip light.
+float stripLight(vec2 uv, vec2 size, float variance) {
+    vec2 width2 = size*size+variance;
+    float d = 1.+dot(uv,uv/width2);
+    return size.x*size.y*inversesqrt(width2.x*width2.y)/(d*d);
+}
+
+vec3 blood(vec4 water, float dist, vec2 grad, vec2 wave, vec3 V, float sun) {
+    float roll = cascade*smoothstep(0.,.16,st.y);
+    float strand = cascade*smoothstep(.085,.32,st.y);
     float bank = max(0.,-dist);
-    float edge = exp(-15.*bank);
-    // Broad, smooth swells stretched along the current. Surface tension
-    // suppresses the fine relief visible through the translucent sap.
-    float drift = 3.2*p.y+1.1*p.x-clock*1.55;
-    float warp = sin(3.6*p.x+.97*p.y+.68*cos(drift));
-    float pleat = sin(6.7*p.x-1.8*p.y+warp+.83*sin(drift));
-    float fold = .19*cos(drift+.88*warp);
-    vec2 detail = across*(.053*pleat+.055*fold)+along*(.029*cos(drift+warp));
-    vec2 slope = grad*(.64*edge-.06*sqrt(edge))+.11*wave+detail;
-    slope += .075*splash+impact*.09*vec2(pleat,warp);
+    float edge = exp(-17.*bank);
+
+    // Two overlapping backtraces keep the shear bounded, even where the
+    // velocity turns abruptly at the splitter. Drift the lattice downstream
+    // while the shorter traces carry the local departures from that drift.
+    vec2 velocity = mix(water.gb,vec2(0.,4.),roll);
+    vec2 drift = vec2(0.,.37);
+    vec2 shear = .78*velocity/max(3.65,length(velocity))-drift;
+    float t = clock*.73;
+    vec2 p = local.xz+vec2(0.,shape.x)-t*drift;
+    float f = fract(t);
+    vec3 current = mix(billows(p-shear*(f-.5)),billows(p-shear*(fract(t+.5)-.5)),
+                       smoothstep(0.,1.,abs(2.*f-1.)));
+    vec2 along = velocity/max(.5,length(velocity));
+    vec2 across = vec2(along.y,-along.x);
+    vec2 slope = grad*(.67*edge-.092*sqrt(edge))+.12*wave;
+    slope += mix(current.yz,mat2(across,along)*current.yz,.71);
+    float crest = 0., impact = 0.;
+    vec2 jet = vec2(0.);
+    if (tier==1. && cascade<.5 && local.z<.85) {
+        for (int i=0;i<6;i++) {
+            vec2 delta = local.xz-mouth[i].xy;
+            float r = length(delta);
+            if (r<.85) {
+                vec3 ring = impactRing(delta,mouth[i]);
+                float pool = exp(-4.7*r);
+                vec2 radial = delta/max(.01,r);
+                vec2 churn = swell(delta*11.+vec2(mouth[i].x,clock*1.41)).yz;
+                slope += ring.y*radial+pool*(current.yz+.054*churn);
+                crest += ring.z;
+                impact += pool;
+                float feed = texture2D(state,atlas(vec2(mouth[i].x,3.4),0.)).a;
+                jet -= radial*pool*(1.-smoothstep(.12,.68,feed));
+            }
+        }
+    }
+
+    // Roll the surface normal into the sheet frame. Corrugations stretch
+    // into long flutes in free fall as the sheet narrows to an ellipse.
+    float angle = 6.2831853*st.x;
+    float fall = shape.x*3.45-clock*2.83+local.x*2.4;
+    float flute = sin(3.*angle+.83*sin(fall)+.43*sin(5.*angle-fall*.64));
+    float twist = .24*flute+.085*sin(6.*angle-fall*.71);
+    vec3 sheet = surface+vec3(twist*surface.z,.05*cos(fall+angle),-twist*surface.x);
     vec3 N = normalize(mix(vec3(-slope.x,1.,-slope.y),
-                           surface+vec3(-detail.x,detail.y,0.),roll));
+                           sheet+vec3(-current.y,current.z,0.)*(1.-strand),roll));
     float ndv = clamp(dot(N,V),0.,1.);
     vec3 R = reflect(-V,N);
-    float fresnel = .028+.972*pow(1.-ndv,5.);
+    float fresnel = .022+.978*pow(1.-ndv,5.);
 
-    // The absorbing path lengthens into the trough. At the waterfall it
-    // follows the shrinking chord of the ribbon instead of the channel bed.
-    float chord = smoothstep(.14,.82,ndv);
-    float path = mix(.24+1.13*(1.-exp(-11.*bank)),.115+1.47*chord,roll);
-    float crest = min(1.,length(splash)*1.55);
-    float film = clamp(water.r,.55,1.35)*(.96+.08*pleat+.43*fold-.49*crest-.17*impact);
-    float bloodThickness = max(.32,path*film/max(.35,ndv));
-    vec3 transmission = exp(-vec3(1.15,11.5,13.)*bloodThickness);
-    float thin = mix(edge,1.-chord,roll);
-    float scatter = (.77*thin+.63*crest+.55*impact+.16*strand)*(.76+.24*sun);
-    vec3 body = vec3(.334,.068,.108)*transmission*(.76+.24*sun)
-              + vec3(.083,.001,.006)*scatter + vec3(.0033,.00055,.0013);
+    // Whole blood is effectively opaque beyond the first millimetre.
+    // Only the contact film and the short chord at the edge of a sheet
+    // transmit red. Elsewhere the body colour is shallow backscatter.
+    float lit = (.31+.69*sun)*smoothstep(-.65,.58,current.x+dot(slope,vec2(.7,.5)));
+    vec3 body = mix(vec3(.0086,.00038,.00074),vec3(.028,.0008,.00148),lit);
+    float chord = min(abs(cos(angle)),1.28*ndv);
+    float film = mix(6.7*bank*clamp(water.r,.75,1.2),
+                     1.9*chord*chord*(1.+.24*flute),roll);
+    float pathMm = (.038+film)/sqrt(.451+.549*ndv*ndv);
+    body += vec3(.24,.0019,.0031)*exp(-vec3(5.9,9.,8.)*pathMm)*(.68+.32*sun);
 
-    // Keep the illuminants low and grazing. Only the narrow side lights
-    // continue down the falling ribbon, never a white arc across its face.
-    float roughness = .03;
+    // Broad returns and a narrower hot centre share a direction. The
+    // variance term filters both without lifting the dark troughs.
     vec3 gx = dFdx(N), gy = dFdy(N);
-    float variance = min(.032,.19*(dot(gx,gx)+dot(gy,gy)));
-    float key = sheen(R,lightDir,4./(roughness*roughness),variance);
-    float bankLight = .86*sheen(R,vec3(-.593,.483,-.645),950.,variance)
-                    + .62*sheen(R,vec3(-.17,.52,-.84),770.,variance)
-                    + .53*filament(R.y+.16*R.z-.245,.019)*smoothstep(.13,.54,-R.x);
-    float sideLight = filament(R.x+.24*R.y-.57*R.z,.027)
-                    + .33*filament(R.x-.33*R.y+.78*R.z,.041);
-    float sky = .017+.19*sheen(R,vec3(-.77,.45,-.78),36.,variance);
-    float reflection = sky+21.*key*sun+13.*bankLight*(1.-roll)+1.25*sideLight*strand;
-    return body*(1.-fresnel)+vec3(1.,.977,.964)*fresnel*reflection;
+    float roughness = .012;
+    float variance = roughness*roughness+min(.026,.31*(dot(gx,gx)+dot(gy,gy)));
+    vec2 uv = vec2(.766*R.x-.643*R.z,dot(R,vec3(.4,.783,.477)));
+    vec2 left = uv+vec2(.14+.23*uv.y,.024);
+    vec2 right = uv-vec2(.274-.21*uv.y,.136);
+    float key = 17.*stripLight(left,vec2(.044,.157),variance)
+              + 34.*stripLight(left,vec2(.013,.095),variance);
+    float fill = 12.*stripLight(right,vec2(.032,.108),variance)
+               + 23.*stripLight(right,vec2(.011,.078),variance);
+    float side = 8.*filament(R.x+.73*R.z+.16*R.y,.038)
+               + 3.*filament(R.x-.89*R.z-.26*R.y,.029);
+    float reflection = .006+(key+fill)*smoothstep(.28,.58,R.y)*(.53+.47*sun)*(1.-strand);
+    reflection += side*strand*smoothstep(-.2,.39,R.z)*(.69+.31*sin(fall+angle));
+    reflection += (crest+impact)*sheen(R,lightDir,470.,variance)*70.;
+    // Gold belongs to the reflection of the incoming jet, never to an
+    // emissive annulus in the blood. Only ripples facing the jet catch it.
+    float amber = max(0.,dot(R.xz,jet))*smoothstep(.13,.59,R.y);
+    amber *= exp(-42.*pow(abs(dot(R.xz,vec2(jet.y,-jet.x))),2.));
+    vec3 lights = vec3(1.,.961,.952)*reflection+vec3(5.,2.58,.38)*amber;
+    return mix(body,lights,fresnel);
 }
 
 void main() {
@@ -87,6 +156,12 @@ void main() {
     bool fall = cascade>.5;
     if ((!fall && dist>.003) || water.r<.11) discard;
     float phase = smoothstep(.32,.67,water.a);
+    if (fall && tier==0. && night>0.) {
+        // The receiving reservoir also dyes the unrolled simulation rows
+        // behind it. Keep the upstream colour on the airborne part of the jet.
+        float feed = texture2D(state,vec2(flowUv.x,atlas(vec2(0.,3.4),0.).y)).a;
+        phase *= mix(1.,smoothstep(.12,.68,feed),night*(1.-smoothstep(3.76,4.13,shape.x)));
+    }
     vec3 V = normalize(cameraPosition-world);
     vec2 pixel = cell/domain;
     vec2 ex = vec2(pixel.x,0.), ey = vec2(0.,pixel.y);
@@ -112,7 +187,6 @@ void main() {
     // Broad eddies refract the stone independently of the small capillary ripples.
     vec2 eddy = vec2(texture2D(stone,wind*.088).r,texture2D(stone,.069*wind.yx).r)-.5;
     slope += eddy*.095;
-    float impact = 0.;
     vec2 splash = vec2(0.);
     if (!fall && tier>0. && local.z<1.4) {
         for (int i=0;i<6;i++) {
@@ -120,7 +194,6 @@ void main() {
             float radius = length(delta);
             float contact = exp(-radius*4.3);
             splash += delta/(radius+.003)*contact*(.58+.83*sin(radius*31.-clock*6.5+3.*sin(delta.x*23.+clock*4.)));
-            impact += contact;
         }
     }
     slope += splash;
@@ -170,8 +243,8 @@ void main() {
     float beads = mix(foam(p,flow,time),foam(p,flow,time+.5),abs(2.*fract(time)-1.));
     honey += vec3(1.6,1.0,.48)*max(0.,beads)+vec3(1.,.37,.04)*min(0.,beads);
     honey += vec3(1.,.995,.975)*optics;
-    vec3 crimson = blood(water,dist,grad,wave,p,splash,impact,V,sun);
-    vec3 color = mix(honey,crimson,phase);
+    vec3 color = honey;
+    if (phase>0.) color = mix(honey,blood(water,dist,grad,wave,V,sun),phase);
     if (tier>0. && !fall && local.z<-.04) {
         float basin = 10.;
         for(int i=0;i<6;i++) basin=min(basin,length(local.xz-mouth[i].xy)-mouth[i].z-.15);
@@ -180,7 +253,11 @@ void main() {
     if (tier==2.) color *= 1.-.999*night;
     gl_FragColor = vec4(max(color,vec3(.0)),1.);
     #include <tonemapping_fragment>
-    // Only Sap has a finishing tint. Blood is shaded entirely before AgX.
+    // Preserve the pigment ratios at the toe of the AgX curve while
+    // letting AgX roll off neutral reflections.
+    vec2 ratio = color.gb/max(.0001,color.r);
+    gl_FragColor.gb = mix(gl_FragColor.gb,gl_FragColor.rr*ratio,
+                          phase*(1.-smoothstep(.02,.31,ratio.x)));
     float white = smoothstep(.04,.8,optics);
     gl_FragColor.rgb *= mix(vec3(1.045,.923,.083),vec3(1.),max(phase,white));
     #include <colorspace_fragment>

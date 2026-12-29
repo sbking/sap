@@ -10,6 +10,22 @@ vec2 atlas(vec2 local, float level) {
     return (local + vec2(6., (level+1.)*12.-end))/domain;
 }
 
+// Height, radial slope and crest of a jet's impact ring. Evaluate
+// the same profile on the mesh and at the finer spacing of the reflections.
+vec3 impactRing(vec2 delta, vec3 jet) {
+    float r = length(delta);
+    float a = atan(delta.y,delta.x+.00001);
+    float t = clock*4.7+jet.x*12.;
+    float lobe = sin(5.*a+t)+.52*sin(8.*a-.73*t);
+    float rim = r-(.097+.2*jet.z+.017*lobe);
+    float crown = exp(-rim*rim*410.);
+    float height = crown*(.048+.042*lobe+.031*lobe*lobe);
+    float phase = 42.*rim-t*1.84+.48*sin(3.*a+t);
+    float wake = smoothstep(.01,.1,rim)*exp(-4.6*abs(rim));
+    float slope = -345.*rim*height+.33*wake*cos(phase);
+    return vec3(height+.017*wake*sin(phase),slope,crown*(1.+.41*lobe));
+}
+
 // Signed distance to the same tapered triangle used for the moving valve.
 float wedge(vec2 p, vec4 gate) {
     float a = gate.z, c = cos(a), s = sin(a);

@@ -23,8 +23,16 @@ void main() {
         local.y = -.037 + bulge + (amplitude-1.)*.126;
         if (tier>0. && local.z<1.4) {
             for(int i=0;i<6;i++) {
-                float r = length(local.xz-mouth[i].xy);
-                local.y += exp(-r*6.)*(.132+.084*cos(r*26.-clock*6.));
+                vec2 delta = local.xz-mouth[i].xy;
+                float r = length(delta);
+                float lift = exp(-r*6.)*(.132+.084*cos(r*26.-clock*6.));
+                #ifdef BASALT_SPILLWAY
+                if (water.a>.32 && r<.85) {
+                    float red = smoothstep(.32,.67,water.a);
+                    lift = mix(lift,impactRing(delta,mouth[i]).x,red);
+                }
+                #endif
+                local.y += lift;
             }
         }
         float end = tier==0. ? 3.5 : 8.2;
@@ -50,6 +58,19 @@ void main() {
         throat *= (1.+pulse*bend)*smoothstep(.025,.33,water.r);
         float width = radius*throat;
         float thick = mix(.097,min(.117,radius*.327)*(.84+.3*exp(-1.4*depth)+pulse),bend);
+        #ifdef BASALT_SPILLWAY
+        if (water.a>.32) {
+            // Keep the landing and the channel tangent fixed while drawing
+            // the sheet closer to the basalt and stretching its cross section.
+            float red = smoothstep(.32,.67,water.a);
+            depth -= red*.18*(1.-cos(turn)-v);
+            slip = mix(slip,.19*sin(turn)+.231*(1.-exp(-1.55*depth)),red);
+            float stretch = red*(1.-exp(-depth*3.));
+            width *= 1.+.32*stretch;
+            thick *= 1.-.61*stretch;
+            flowUv.x = mix(flowUv.x,.5+(position.x+radius*a)/12.,red*(1.-bend));
+        }
+        #endif
         float roundness = smoothstep(0.,.8,bend);
         float profile = mix(sign(b)*pow(abs(b),.12),b,roundness);
         float lobe = 1.+(.057*sin(4.*angle+depth*3.-clock*1.81)+.035*sin(angle*6.-depth*2.))*bend;

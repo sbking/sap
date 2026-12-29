@@ -135,6 +135,7 @@ export class TravertineScene {
         })
       const wet = (cascade: number) =>
         new ShaderMaterial({
+          defines: tier === 1 ? { BASALT_SPILLWAY: 1 } : {},
           uniforms: { ...common, cascade: { value: cascade } },
           side: DoubleSide,
           vertexShader: domain + liquidVertex,
