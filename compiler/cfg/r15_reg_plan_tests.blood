@@ -243,6 +243,68 @@ test "R1.5 a staged caught value is defined on its edge and released when unused
     assert Planned.of(g.clone(), p.clone()) is Option.None
 }
 
+priv fn r15_perform(got: TempId) -> Op {
+    Op.EffectPerform { dst: got, target: EffectOp { effect: blood.SlotPath { slots: [0] }, op: 0 }, args: [], conventions: [] }
+}
+
+priv fn r15_park(dst: TempId, call: bool) -> Op {
+    if !call { return r15_perform(dst) }
+    Op.Call { dst, callee: blood.Callee.Slot { slot: 0 }, args: [], type_args: [], evidence: [], conventions: [] }
+}
+
+priv fn r15_owned_plan(g: Cfg, owned: [u64]) -> Plan {
+    let layout = r15_layout(g)
+    for t in owned { layout.kinds[t] = TempKind { own: TempOwn.Owned, storage: TempStorage.Counted } }
+    Plan { slot_steps: r2_no_slot_steps(g, plan_temps(g, layout.clone())), boundary: r1_empty_boundary(g), temps: plan_temps(g, layout) }
+}
+
+// Block 0 holds a string across a park whose owned result both later reads
+// need. Block 2 is the park's abort ladder.
+priv fn r15_parked(call: bool) -> Cfg {
+    let g = Cfg { entry: blood.Ordinal.of(0) }
+    let held = r15_temp(mut g)
+    let number = r15_temp(mut g)
+    let got = r15_temp(mut g)
+    let a = r15_op(mut g, Op.Pure { dst: held, scalar: Scalar.Text { value: "held" }, args: [], traps: false })
+    let b = r15_op(mut g, Op.Pure { dst: number, scalar: Scalar.Lit { bits: 7 }, args: [], traps: false })
+    let park = r15_op(mut g, r15_park(got, call))
+    r15_block(mut g, [a, b, park], Term.Fallible { ok: blood.Ordinal.of(1), failures: [], abort: .Some(blood.Ordinal.of(2)) })
+    let reads: Vec<OpId> = [r15_inspect(mut g, got), r15_inspect(mut g, held)]
+    r15_block(mut g, reads, Term.Return { value: number })
+    r15_block(mut g, [], Term.Abort)
+    g
+}
+
+test "an abort edge drops what its park holds but never the result it never got" {
+    for call in [false, true] {
+        let g = r15_parked(call)
+        let p = r15_owned_plan(g, [2])
+        assert p.temps.blocks[2].dead_on_entry == [blood.Ordinal.of(0)]
+        assert !p.temps.flags[0].needs_zero
+        assert Planned.of(g.clone(), p.clone()) is Option.Some
+    }
+}
+
+test "a shared abort ladder zeroes the first result, which only the second park holds" {
+    let g = Cfg { entry: blood.Ordinal.of(0) }
+    let number = r15_temp(mut g)
+    let first = r15_temp(mut g)
+    let second = r15_temp(mut g)
+    let lit = r15_op(mut g, Op.Pure { dst: number, scalar: Scalar.Lit { bits: 7 }, args: [], traps: false })
+    let one = r15_op(mut g, r15_perform(first))
+    let two = r15_op(mut g, r15_perform(second))
+    let ladder: Option<BlockId> = .Some(blood.Ordinal.of(3))
+    r15_block(mut g, [lit, one], Term.Fallible { ok: blood.Ordinal.of(1), failures: [], abort: ladder })
+    r15_block(mut g, [two], Term.Fallible { ok: blood.Ordinal.of(2), failures: [], abort: ladder })
+    let reads: Vec<OpId> = [r15_inspect(mut g, first), r15_inspect(mut g, second)]
+    r15_block(mut g, reads, Term.Return { value: number })
+    r15_block(mut g, [], Term.Abort)
+    let p = r15_owned_plan(g, [1, 2])
+    assert p.temps.blocks[3].dead_on_entry == [first]
+    assert p.temps.flags[1].needs_zero
+    assert Planned.of(g.clone(), p.clone()) is Option.Some
+}
+
 test "R1.5 TempKind.borrowed classifies all TempOwn variants on planned TempFlags" {
     assert !(TempKind { own: TempOwn.Plain, storage: TempStorage.Bits }.borrowed())
     assert !(TempKind { own: TempOwn.Owned, storage: TempStorage.Counted }.borrowed())
