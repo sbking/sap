@@ -24,8 +24,7 @@
           <section id="opening">
             <h1>Sap</h1>
             <p class="subtitle">a language for trees</p>
-            <p>Most languages assume a running program only ever takes one path. You have one call stack, you step forward, and once you take a branch the other branches are gone.</p>
-            <p>That works fine until you need a program to branch: checking every interleaving of a distributed protocol, searching moves in a game or planner, generating layouts under constraints, or pausing a workflow to try two options from the same point. The moment you hit one of those, you stop writing normal code and start building an explicit state machine, a replay log, or a custom interpreter just so you can save and rewind execution.</p>
+            <p>Most languages give you one call stack and one path forward. Sap adds multi-shot effects and portable continuations to Blood, so ordinary loops can branch, backtrack, or freeze to bytes without hand-rolled state machines.</p>
             <nav class="actions">
               <a href="#lease">Try it in WebAssembly</a>
               <a href="#blood">Read about Blood</a>
@@ -33,8 +32,8 @@
           </section>
           <div id="blood" tabindex="-1"></div>
           <section id="lineage">
-            <h2><svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M494.75 307.36 A20 20 0 0 1 529.25 307.36 L648.24 510 A158 158 0 1 1 375.76 510 Z"/></svg>Built on Blood.</h2>
-            <p>Sap is a port of Blood, a compiled systems language with compile-time ownership, no garbage collector, and typed effects. Sap inherits Blood's LLVM native builds, small freestanding WebAssembly output, checked errors (<code>fails</code>), and fast incremental checks, and extends it with multi-shot continuations so programs can branch like trees. If you want the base language without multi-shot branching, use Blood.</p>
+            <h2><svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M494.75 307.36 A20 20 0 0 1 529.25 307.36 L648.24 510 A158 158 0 1 1 375.76 510 Z"/></svg>Built on <strong>BLOOD.</strong></h2>
+            <p>Sap is a port of Blood, inheriting LLVM native builds, small freestanding WebAssembly, <mark>compile-time ownership</mark> with <mark>no garbage collector</mark>, <mark>typed effects</mark>, and fast incremental checks. If you don't need multi-shot branching, use Blood.</p>
             <a href="https://blood-lang.org/">visit blood-lang.org →</a>
           </section>
           <div class="tools">
@@ -49,10 +48,7 @@
       <article>
         <section id="effects">
           <h2>How multi-shot effects work in plain code</h2>
-          <div class="prose">
-            <p>In Sap, you write ordinary imperative code with local variables, <code>while</code> loops, and heap values. When a function reaches a decision point, it raises a <code>multishot effect</code> and hands the rest of its execution to a handler as an ordinary owned value.</p>
-            <p>That handler can resume the same point once (<code>resume(move k, value)</code>), resume it several times to explore different branches (<code>resume(mut k, value)</code>), abort it cleanly (<code>abort(move k)</code>, running <code>defer</code> cleanup on anything the frame owned), or serialize the suspended frame into bytes (<code>std.effect.to_bytes</code>) and thaw it in another process or in the browser under WebAssembly (<code>std.effect.from_bytes</code>) to keep branching from that exact line without re-running the prefix.</p>
-          </div>
+          <p>Write normal loops with local variables and heap values. When a function hits a decision point, its handler receives the rest of the execution as an owned value: resume it once, resume it many times, abort it with <code>defer</code> cleanup, or freeze it to bytes.</p>
           <div class="bench">
             <div class="instrument">
               <div class="modes" id="operations" role="group" aria-label="Frame operation">
@@ -67,10 +63,7 @@
 
         <section id="race">
           <h2>Stop one decision before a distributed bug</h2>
-          <div class="prose">
-            <p>Say two clients share a lease and you forgot fencing tokens on storage. You write the protocol as one plain loop (acquire, stall, TTL expires, write, release) and let Sap's search driver explore the choices. Breadth-first search finds the 6-step stale-write race (<code>A acquire -&gt; A stall -&gt; A TTL expires -&gt; B acquire -&gt; B write -&gt; A write</code>) and freezes the live execution right before step 6 into an 846-byte <code>.capsule</code> file.</p>
-            <p>You can hand that 846-byte file from a native binary to your browser, running the exact same Sap code compiled to a 159 KB gzipped freestanding WebAssembly module with no server and no WASI. From that frozen step, trying <code>A write</code> hits <code>no_stale_write</code> in one step. Trying <code>A cancel</code> proves the rest of the run safe, without replaying steps 1 through 5. Turn fencing back on and the same loop proves all 178 complete schedules hold (folding equivalent states cuts 467 branches down to 161).</p>
-          </div>
+          <p>Write a two-client lease protocol as one plain loop without fencing tokens. BFS finds the 6-step stale-write race and freezes step 6 into an 846-byte capsule. Open it in this 159 KB freestanding WebAssembly runtime to test both branches without replaying steps 1 through 5.</p>
           <div class="bench" id="lease" tabindex="-1">
             <div class="instrument">
               <div class="pending" role="status">Loading sap_fork.wasm…</div>
@@ -108,14 +101,14 @@
 
         <section id="drivers">
           <h2>Same loop, different drivers</h2>
-          <p>Because branching is just an effect handler, swapping the driver changes what ordinary imperative code does.</p>
+          <p>Because branching is just an effect handler, swapping the driver changes what the same imperative code does.</p>
           <div role="tablist" aria-label="Examples">
             <button role="tab" id="cards-tab" aria-controls="cards" aria-selected="true">Card combat</button>
             <button role="tab" id="maps-tab" aria-controls="maps" aria-selected="false" tabindex="-1">Constrained dungeons</button>
             <button role="tab" id="workflow-tab" aria-controls="workflow" aria-selected="false" tabindex="-1">Forkable durable workflows (SQLite)</button>
           </div>
           <div id="cards" role="tabpanel" aria-labelledby="cards-tab">
-            <p>Write combat as a plain loop. BFS finds the shortest 4-card lethal line against 47 HP. Freezing right after <code>Rally</code> lets you compare opening with <code>Parry</code> instead (5 cards). Switching to a width-6 beam search on a 110 HP fight finds a 94-damage line after 72 pruned cuts.</p>
+            <p>BFS finds the shortest 4-card lethal line against 47 HP. Freeze after <code>Rally</code> to try <code>Parry</code> instead, or run a width-6 beam search on 110 HP.</p>
             <div class="bench">
               <div class="instrument">
                 <div class="pending" role="status">Loading sap_fork.wasm…</div>
@@ -136,7 +129,7 @@
             </div>
           </div>
           <div id="maps" role="tabpanel" aria-labelledby="maps-tab" hidden>
-            <p>Write a map builder with a flood-fill reachability check. BFS proves all 32 valid layouts solvable (folding symmetric bridge orders), or a seeded sampler draws random layouts that satisfy every invariant.</p>
+            <p>BFS proves all 32 valid maps solvable after folding symmetric builds, or a seeded sampler draws random layouts that pass the flood-fill check.</p>
             <div class="bench">
               <div class="instrument">
                 <div class="pending" role="status">Loading sap_fork.wasm…</div>
@@ -160,7 +153,7 @@
             </div>
           </div>
           <div id="workflow" role="tabpanel" aria-labelledby="workflow-tab" hidden>
-            <p>A migration workflow logs a note, waits for approval, and closes its SQLite database. Later, a fresh process reopens the file, approves, forks into two real execution branches from that checkpoint (blocking build vs. concurrent build), compares both outcomes, promotes the winner, and rejects a second approval (<code>AlreadyConsumed</code>) or a wrong key (<code>Tampered</code>).</p>
+            <p>Suspend for approval, close SQLite, reopen later, fork two migration plans from the same checkpoint, promote the winner, and reject replay or wrong keys.</p>
             <div class="bench">
               <div class="instrument">
                 <div id="steps" role="group" aria-label="Recorded migration">
@@ -178,10 +171,10 @@
         <section id="limits">
           <h2>Current status and honest limits</h2>
           <ul>
-            <li><strong>Pre-alpha, no stability promises.</strong> Sap is still cutting over from Blood. Source files currently use <code>.blood</code>, and there is no standalone installer yet.</li>
-            <li><strong>Not everything can freeze.</strong> Only closed handlers whose live local values are serializable can be saved to bytes. You cannot serialize an open TCP socket or live OS file descriptor, and closures that capture stack references have limits.</li>
-            <li><strong>Snapshots are coupled to the build.</strong> Frozen bytes carry a schema fingerprint for the compiled program. Recompile with changed code and old capsules will not thaw, so this is built for bug repros, interactive branch exploration, and same-build handoffs rather than multi-month workflows across deploys.</li>
-            <li><strong>Integrity, not secrecy.</strong> Capsules are authenticated with HMAC-SHA256 to catch corruption and tampering, not encrypted, and the crypto is unaudited. The browser demos ship with a public demo key so you can inspect and probe them freely.</li>
+            <li><strong>Pre-alpha, no stability promises.</strong> Sap is still cutting over from Blood, source files still use <code>.blood</code>, and there is no standalone installer yet.</li>
+            <li><strong>Not everything can freeze.</strong> Only closed handlers with serializable local state can save to bytes; open sockets, OS file descriptors, and stack-capturing closures cannot.</li>
+            <li><strong>Snapshots match one build.</strong> Frozen bytes carry a compiled schema fingerprint, so they are for bug repros and same-build handoffs rather than cross-deploy workflows.</li>
+            <li><strong>Integrity, not secrecy.</strong> HMAC-SHA256 detects corruption and tampering using unaudited crypto and a public demo key in the browser; it does not encrypt data.</li>
           </ul>
         </section>
         <footer><a href="#sap">Sap ↑</a><button class="sound" aria-pressed="false">Sound: Off</button><a href="https://blood-lang.org/">visit blood-lang.org →</a></footer>

@@ -4,6 +4,9 @@
   font-weight: 200 900;
   font-display: swap;
 }
+@font-face { font-family: OpenMono; src: url('/fonts/openmono-kinky-400.woff2'); font-display: swap }
+@font-face { font-family: OpenMono; src: url('/fonts/openmono-brand-700.woff2'); font-weight: 700; font-display: swap }
+@font-face { font-family: Anton; src: url('/fonts/anton.woff2'); font-display: swap }
 * { box-sizing: border-box }
 :root {
   --ground: #efe8da;
@@ -38,16 +41,19 @@ code { font: .88em/1.48 var(--mono); overflow-wrap: anywhere }
 #sap { background: var(--ground) }
 #sap section { padding: var(--page); background: var(--sand) }
 #sap section p { max-width: 62ch }
-#opening p:not(.subtitle) + p { margin-top: .8em }
 h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; margin-left: -.035em }
 .subtitle { margin: .24em 0 .62em; font-size: min(3.05vw,5svh); letter-spacing: -.028em }
 .actions { display: flex; gap: 1.4em; margin-top: 1.3em; flex-wrap: wrap; font-size: clamp(15px, 1.08vw, 20px); font-weight: 550 }
 .actions a:first-child { padding: 0 1.08em; background: var(--ink); color: var(--paper); border-radius: 5px; text-decoration: none; box-shadow: 0 2px 4px #3f270c30 }
 .actions a:first-child:hover { background: var(--brass) }
-#sap #lineage { background: #0b0b0c; color: #fff7ee; font-size: clamp(18px,1.45vw,27px) }
-#lineage h2 { display: flex; align-items: center; gap: .25em; margin-bottom: .5em; font-size: clamp(48px, 4.72vw, 88px); font-weight: 520 }
-#lineage h2 svg { height: .86em; width: .61em; fill: #ec3348; flex: none }
-#lineage a { margin-top: 1em; font-size: .92em; color: var(--ground) }
+#sap #lineage { --red: #e02438; background: #0b0b0c; color: #fff; font: 400 clamp(16px,min(1.85vw,3.15svh),34px)/1.48 OpenMono, monospace }
+#lineage h2 { display: flex; align-items: center; color: var(--red); font: 700 2.05em/1 'Helvetica Neue', Arial, sans-serif; letter-spacing: -.046em; margin-bottom: .74em; white-space: nowrap }
+#lineage strong { margin-left: .24em; font: 400 1.13em/.96 Anton, Impact, sans-serif; letter-spacing: .006em }
+#lineage h2 svg { height: 1em; width: .705em; fill: currentColor; margin-right: .216em; flex: none }
+#lineage mark { color: #080809; isolation: isolate; position: relative; background: transparent; padding: 0 .12em; font-weight: 700; white-space: nowrap; font-size: .946em }
+#lineage mark::before { position: absolute; content: ''; inset: -.047em -.012em; background: var(--red); z-index: -1; clip-path: polygon(0% 2%,26% 0%,54% 3%,76% 1%,99% 2%,100% 98%,73% 96%,42% 100%,0% 97%) }
+#lineage a { margin-top: 1.1em; font-size: max(14px,.79em); color: #ccc9c6; text-decoration: none }
+#lineage a:hover { text-decoration: underline }
 #lineage a:focus-visible { outline-color: white }
 .world, #motion { display: none }
 #sap.live { position: relative; height: 380svh }
@@ -62,7 +68,7 @@ canvas { touch-action: pan-y pinch-zoom }
 }
 #sap.live section:not([inert]) a { pointer-events: auto }
 #sap.live #opening { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47 }
-#sap.live #lineage { width: 35vw; background: none }
+#sap.live #lineage { width: min(39vw,19.6em); background: none }
 .live section::before { content: ''; position: absolute; z-index: -1; inset: -120vh -16vw -120vh calc(-1 * var(--page)); background: linear-gradient(90deg,#f0e6d666 0%,#f0e6d666 45%,#f0e6d6a6 65%,#f0e6d692 70%,transparent 98%) }
 .live #lineage::before { background: linear-gradient(90deg,#0b0b0c 0%,#0b0b0cf5 40%,#0b0b0cba 67%,transparent 98%) }
 #valves button { position: absolute; left: -23px; top: -23px; width: 46px; height: 46px; border-radius: 50% }
@@ -75,13 +81,10 @@ canvas { touch-action: pan-y pinch-zoom }
 .live #motion { display: inline-flex }
 #motion svg { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; width: 20px }
 article { margin-inline: auto; width: min(1240px, 100% - 2 * var(--page)) }
-article section { padding-block: clamp(64px, 7.6vw, 122px); border-bottom: 1px solid var(--rule) }
-article h2 { margin-bottom: .58em }
-.prose { display: grid; grid-template-columns: 1fr 1fr; gap: 4.4vw }
-#effects .prose { grid-template-columns: 4fr 6fr }
-.prose p { max-width: 64ch }
+article section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px solid var(--rule) }
+article h2 { margin-bottom: .48em }
+article section > p, [role=tabpanel] > p { max-width: 62ch }
 article :is(p,li) code { color: var(--brass) }
-#drivers > p, [role=tabpanel] > p { max-width: 85ch }
 #limits { display: grid; grid-template-columns: .76fr 1.24fr; gap: 6vw }
 #limits ul { list-style: none; padding: 0; max-width: 64ch }
 #limits li { position: relative }
@@ -91,17 +94,18 @@ footer { display: flex; gap: 1em; align-items: center; justify-content: space-be
 footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
 @media (max-width: 1250px), (max-height: 700px) {
   #sap.live #opening { width: 36vw; font-size: 16px; line-height: 1.4 }
-  #sap.live #lineage { width: 39vw }
   .live #opening::before { background: linear-gradient(90deg,#efe5d586 20%,#efe5d5ef 65%,#efe5d5d9 72%,transparent 97%) }
   .actions { gap: .8em; font-size: 14px }
+}
+@media (max-width: 1080px), (max-height: 640px) {
+  #sap #lineage { --red: #ed3348 }
 }
 @media (max-aspect-ratio: 112/100) {
   #sap.live section { width: auto !important; right: var(--page); align-self: start; top: 4svh }
   #sap.live #opening { font-size: clamp(15px,1.86svh,19px); line-height: 1.43 }
-  #sap.live #lineage { font-size: clamp(16px,2.1svh,20px) }
+  #sap #lineage { --red: #ed3348; font-size: clamp(14px,3.94vw,23px) }
   h1 { font-size: min(20vw,9svh) }
   .subtitle { font-size: min(7vw,3.6svh); margin: .24em 0 .5em }
-  #lineage h2 { font-size: min(10vw,6svh) }
   .live #opening::before,.live #lineage::before { inset: -25svh calc(-1 * var(--page)) -14svh; background: linear-gradient(#efe5d5 55%,#efe5d5f5 78%,transparent 100%) }
   .live #lineage::before { background: linear-gradient(#0b0b0c 60%,#0b0b0cf7 75%,transparent) }
   .actions { margin-top: .86em; gap: .9em; font-size: clamp(13px,3.61vw,16px) }
@@ -109,8 +113,7 @@ footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
   .live #opening:not([inert]) ~ .tools { top: 3svh; bottom: auto }
 }
 @media (max-width: 800px) {
-  .prose, #limits { display: block }
-  .prose p + p { margin-top: 1em }
+  #limits { display: block }
   #limits ul { padding-left: 1.3em }
   footer { flex-wrap: wrap; gap: 4px; font-size: 13px }
   footer a:first-child { font-size: 24px }
