@@ -78,24 +78,17 @@ pub fn body_is_template(own_sig: blood.Sig, cfg: blood.cfg.Cfg, env: blood.Sigs,
 /// The owner's methods publish their joined slot bounds, folded determinism, and any unshared
 /// extern they reach. An inheriting layer reads its service's summary too, and always publishing
 /// `Some` for `Impl`, `Layer`, and `Service` lets callers fail closed on missing summaries.
-/// Note: `deterministic` here summarizes op bodies and `unshared` only; rejected trailing
+/// Note: `deterministic` summarizes op bodies, interrupts and unshared externs; rejected trailing
 /// `@interior_mut`/uncopyable layer state is checked per call site and specialization.
-pub fn body_layer_facts(kind: FrontBodyKind, unshared: Option<blood.NominalOrigin>, bounds: Vec<blood.SlotBound>, deterministic: bool, host_reach: u32, move op_host_reach: Vec<u32>, may_interrupt: bool = false, move op_may_interrupt: Vec<bool> = []) -> BodyFactsSig {
+pub fn body_layer_facts(kind: FrontBodyKind, move s: blood.FactsSig) -> BodyFactsSig {
     if !has_method_graphs(kind) { return BodyFactsSig {} }
-    let s = blood.own.empty_sig(0u32)
-    s.deterministic = deterministic && !may_interrupt && unshared is Option.None
-    s.unshared_extern = unshared
-    s.host_reach = host_reach
-    s.may_interrupt = may_interrupt
-    if (kind is .Impl || kind is .Service || kind is .Trait) && host_reach != 0u32 && op_host_reach.len() != 0 {
-        s.op_host_reach = move op_host_reach
-    }
-    if (kind is .Impl || kind is .Service || kind is .Trait) && may_interrupt && op_may_interrupt.len() != 0 {
-        s.op_may_interrupt = move op_may_interrupt
-    }
-    s.slot_bounds = body_sorted_bounds(bounds)
+    s.deterministic = s.deterministic && !s.may_interrupt && s.unshared_extern.is_none()
+    let per_op = kind is .Impl | .Service | .Trait
+    if !per_op || s.host_reach == 0 { s.op_host_reach.clear() }
+    if !per_op || !s.may_interrupt { s.op_may_interrupt.clear() }
+    s.slot_bounds = body_sorted_bounds(s.slot_bounds)
     s.hash = blood.own.sig_hash(s)
-    BodyFactsSig { sig: Option.Some { value: s } }
+    BodyFactsSig { sig: .Some(s) }
 }
 
 /// Whether a body or one of its ops writes a closure or block literal.
@@ -241,9 +234,9 @@ priv fn body_op_row(env: blood.Sigs, own_row: Option<u32>, path: blood.SlotPath)
 /// with no `from` row borrows nothing, so a body that lends a parameter is refused against an empty
 /// allowed set exactly as one naming a parameter the trait leaves out is: the rows are the contract,
 /// and their absence is the strictest row of all.
-/// `unshared` turns true when an op's summary reaches an `extern service` not marked
+/// `summary.unshared_extern` records the origin when an op's summary reaches an `extern service` not marked
 /// `shareable`, or one of its impl evidence rows names a layer that does.
-pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, move env: blood.Sigs, move callees: Vec<Option<blood.FactsSig>>, own_row: Option<u32>, mut unshared: Option<blood.NominalOrigin>, mut bounds: Vec<blood.SlotBound>, mut deterministic: bool, mut host_reach: u32, mut op_host_reach: Vec<u32>, mut may_interrupt: bool, mut op_may_interrupt: Vec<bool>, target_os_mask: u8) -> Option<ConductFault> {
+pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, move env: blood.Sigs, move callees: Vec<Option<blood.FactsSig>>, own_row: Option<u32>, mut summary: blood.FactsSig, target_os_mask: u8) -> Option<ConductFault> {
     let trait_row: Option<u64> = Option.None
     let trait_ops_map: Vec<u64> = []
     let inherited_ops: Vec<bool> = []
@@ -275,24 +268,25 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
                         inherited_ops[k] = true
                         if trait_slot is .Some(slot) && slot < callees.len() && callees[slot] is .Some(facts) {
                             let ir = if facts.op_host_reach.len() == defaults.len() { facts.op_host_reach[di] } else { facts.host_reach }
-                            host_reach = host_reach | ir
+                            summary.host_reach = summary.host_reach | ir
                             inherited_reach[k] = ir
                             let ii = if facts.op_may_interrupt.len() == defaults.len() { facts.op_may_interrupt[di] } else { facts.may_interrupt }
-                            may_interrupt = may_interrupt || ii
+                            summary.may_interrupt = summary.may_interrupt || ii
                             inherited_irq[k] = ii
+                            summary.raw_source = summary.raw_source || facts.raw_source
                         } else {
-                            deterministic = false
+                            summary.deterministic = false
                             all_bodied = false
                         }
                     }
                 }
                 if trait_ops_map.len() != ops.len() { return .Some(malformed) }
                 if has_inherited && trait_slot is .Some(slot) && slot < callees.len() && callees[slot] is .Some(facts) {
-                    unshared = blood.own.unshared_join(unshared, facts.unshared_extern)
-                    if !facts.deterministic { deterministic = false }
+                    summary.unshared_extern = blood.own.unshared_join(summary.unshared_extern, facts.unshared_extern)
+                    if !facts.deterministic { summary.deterministic = false }
                     if facts.slot_bounds.len() != 0 {
                         let diag = try {
-                            blood.own.remap_impl_trait_bounds(own_sig, own_row, env, trait_arity, impl_trait_args, impl_self_ty, facts.slot_bounds, mut bounds)?
+                            blood.own.remap_impl_trait_bounds(own_sig, own_row, env, trait_arity, impl_trait_args, impl_self_ty, facts.slot_bounds, mut summary.slot_bounds)?
                         } catch {
                             blood.Unsupported { feature, site, rule } => return .Some(
                                 if feature is blood.Feature.Construct { what: blood.Construct.Malformed } { malformed }
@@ -326,21 +320,22 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
                         let index = blood.Ordinal.index(body)
                         if target.to_u64() != t || index >= defaults.len() || defaults[index].to_u64() != k || svc.slots.len() != 1 { return .Some(malformed) }
                         if blood.Sigs.slot_of(env, r, env.slot.len()) is .Some(slot) && slot < callees.len() && callees[slot] is .Some(facts) {
-                            unshared = blood.own.unshared_join(unshared, facts.unshared_extern)
+                            summary.unshared_extern = blood.own.unshared_join(summary.unshared_extern, facts.unshared_extern)
                             let inherited_reach = if facts.op_host_reach.len() == defaults.len() { facts.op_host_reach[index] } else { facts.host_reach }
-                            host_reach = host_reach | inherited_reach
-                            if !facts.deterministic { deterministic = false }
+                            summary.host_reach = summary.host_reach | inherited_reach
+                            summary.raw_source = summary.raw_source || facts.raw_source
+                            if !facts.deterministic { summary.deterministic = false }
                             let ii = if facts.op_may_interrupt.len() == defaults.len() { facts.op_may_interrupt[index] } else { facts.may_interrupt }
-                            may_interrupt = may_interrupt || ii
+                            summary.may_interrupt = summary.may_interrupt || ii
                             for b in facts.slot_bounds {
                                 if b.kind.is_callback() { return .Some(malformed) }
                                 let out = if b.kind.is_service() {
                                     blood.SlotBound { slot: blood.INHERITED_SELF_SLOT, kind: b.kind }
                                 } else { b }
-                                blood.own.note_slot_bound(mut bounds, out)
+                                blood.own.note_slot_bound(mut summary.slot_bounds, out)
                             }
                         } else {
-                            deterministic = false
+                            summary.deterministic = false
                         }
                     }
                     .Forward { .. } => ()
@@ -374,8 +369,10 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
     }
     let has_body = false
     for k: u64 in 0..ops.len() {
-        if ops[k].blocks.rows.len() != 0 { has_body = true } else { deterministic = false; all_bodied = false }
+        if ops[k].blocks.rows.len() != 0 { has_body = true } else { summary.deterministic = false; all_bodied = false }
     }
+    // A concrete trait call may rely only on a complete set of bodies.
+    if !all_bodied { summary.raw_source = true }
     if !has_body && !has_inherited { return Option.None }
     let per_op: Vec<u32> = if own_sig.node is .Impl && all_bodied {
         move inherited_reach
@@ -404,18 +401,19 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
                 std.Result.Err { error } => { found = Option.Some { value: error } }
                 std.Result.Ok { value: checked } => {
                     let facts = checked.facts
-                    if !facts.sig.deterministic { deterministic = false }
-                    unshared = blood.own.unshared_join(unshared, facts.sig.unshared_extern)
-                    unshared = blood.own.unshared_join(unshared, body_evidence_unshared(ops[i], one[0].env, one[0].base_callees))
+                    summary.raw_source = summary.raw_source || facts.sig.raw_source
+                    if !facts.sig.deterministic { summary.deterministic = false }
+                    summary.unshared_extern = blood.own.unshared_join(summary.unshared_extern, facts.sig.unshared_extern)
+                    summary.unshared_extern = blood.own.unshared_join(summary.unshared_extern, body_evidence_unshared(ops[i], one[0].env, one[0].base_callees))
                     // `summarize_body` already folds reachable calls, closures, spliced calls, and
                     // call-site evidence with per-method `Callee.Op` selection into `facts.sig.host_reach`.
                     let op_reach = facts.sig.host_reach
-                    host_reach = host_reach | op_reach
+                    summary.host_reach = summary.host_reach | op_reach
                     if own_sig.node is .Impl {
                         if i < trait_ops_map.len() && trait_ops_map[i] < per_op.len() { per_op[trait_ops_map[i]] = op_reach }
                     } else if i < per_op.len() { per_op[i] = op_reach }
                     let op_irq = facts.sig.may_interrupt
-                    may_interrupt = may_interrupt || op_irq
+                    summary.may_interrupt = summary.may_interrupt || op_irq
                     if own_sig.node is .Impl {
                         if i < trait_ops_map.len() && trait_ops_map[i] < per_op_irq.len() { per_op_irq[trait_ops_map[i]] = op_irq }
                     } else if i < per_op_irq.len() { per_op_irq[i] = op_irq }
@@ -428,7 +426,14 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
                     for b in facts.sig.slot_bounds {
                         if b.kind.is_callback() {
                             if found is .None { found = body_impl_worker_formal(op_site, b.slot) }
-                        } else { blood.own.note_slot_bound(mut bounds, b) }
+                        } else { blood.own.note_slot_bound(mut summary.slot_bounds, b) }
+                    }
+                    // A caller with only bound evidence relies on a control
+                    // method being safe to suspend under a closed prompt.
+                    if (own_sig.node is .Impl | .Trait) && !facts.sig.control_effects.is_empty() && facts.sig.requires_scope {
+                        found = .Some(ConductFault.Rejected { stage: .Access, diags: [blood.Diag {
+                            code: .BorrowAcrossSuspend, site: op_site, args: [.Word("a control method cannot retain a caller's borrow across suspension")],
+                        }] })
                     }
                     if trait_row is Option.Some(tr) {
                         let trait_sig = one[0].env.sig_view(tr)
@@ -496,17 +501,17 @@ pub fn body_verify_impl_ops(own_sig: blood.Sig, mut ops: Vec<blood.cfg.Cfg>, mov
             }
         }
     }
-    if found is Option.None && ((host_reach != 0u32 && per_op.len() != 0) || (may_interrupt && per_op_irq.len() != 0)) {
+    if found is Option.None && ((summary.host_reach != 0u32 && per_op.len() != 0) || (summary.may_interrupt && per_op_irq.len() != 0)) {
         if own_sig.node is .Impl {
             if own_row is Option.Some(self_r) && trait_row is Option.Some(tr) {
-                body_impl_op_reach_fixpoint(ops, trait_ops_map, inherited_ops, one[0].env, self_r, tr, host_reach, mut per_op, may_interrupt, mut per_op_irq)
+                body_impl_op_reach_fixpoint(ops, trait_ops_map, inherited_ops, one[0].env, self_r, tr, summary.host_reach, mut per_op, summary.may_interrupt, mut per_op_irq)
             } else {
                 per_op = []
                 per_op_irq = []
             }
         }
-        if host_reach != 0u32 && per_op.len() != 0 { op_host_reach = per_op }
-        if may_interrupt && per_op_irq.len() != 0 { op_may_interrupt = per_op_irq }
+        if summary.host_reach != 0u32 && per_op.len() != 0 { summary.op_host_reach = per_op }
+        if summary.may_interrupt && per_op_irq.len() != 0 { summary.op_may_interrupt = per_op_irq }
     }
     found
 }

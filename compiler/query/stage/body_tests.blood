@@ -300,42 +300,57 @@ priv fn wire_step_layer_facts(want: blood_core.DefId, move slot_lineages: Vec<Op
 }
 
 test "body_layer_facts publishes op_may_interrupt for method kinds, clears deterministic, and omits it for Layer or clean bodies" {
-    let impl_facts = body_layer_facts(.Impl, Option<blood.NominalOrigin>.None, [], true, 0u32, [], true, [true, false])
+    let summary = blood.own.empty_sig(0)
+    summary.may_interrupt = true
+    summary.op_may_interrupt = [true, false]
+    let impl_facts = body_layer_facts(.Impl, summary.clone())
     let .Some(impl_sig) = impl_facts.sig else { assert false; return }
     assert impl_sig.may_interrupt && !impl_sig.deterministic
     assert impl_sig.op_may_interrupt == [true, false]
 
-    let trait_facts = body_layer_facts(.Trait, Option<blood.NominalOrigin>.None, [], true, 0u32, [], true, [true])
+    summary.op_may_interrupt = [true]
+    let trait_facts = body_layer_facts(.Trait, summary.clone())
     let .Some(trait_sig) = trait_facts.sig else { assert false; return }
     assert trait_sig.may_interrupt && !trait_sig.deterministic && trait_sig.op_may_interrupt == [true]
 
-    let service_facts = body_layer_facts(.Service, Option<blood.NominalOrigin>.None, [], true, 0u32, [], true, [true])
+    let service_facts = body_layer_facts(.Service, summary.clone())
     let .Some(service_sig) = service_facts.sig else { assert false; return }
     assert service_sig.may_interrupt && !service_sig.deterministic && service_sig.op_may_interrupt == [true]
 
-    let layer_facts = body_layer_facts(.Layer, Option<blood.NominalOrigin>.None, [], true, 0u32, [], true, [true])
+    let layer_facts = body_layer_facts(.Layer, summary.clone())
     let .Some(layer_sig) = layer_facts.sig else { assert false; return }
     assert layer_sig.may_interrupt && !layer_sig.deterministic && layer_sig.op_may_interrupt.len() == 0
 
-    let clean_facts = body_layer_facts(.Impl, Option<blood.NominalOrigin>.None, [], true, 0u32, [], false, [true, false])
+    summary.may_interrupt = false
+    summary.op_may_interrupt = [true, false]
+    let clean_facts = body_layer_facts(.Impl, summary.clone())
     let .Some(clean_sig) = clean_facts.sig else { assert false; return }
     assert clean_sig.deterministic && !clean_sig.may_interrupt && clean_sig.op_may_interrupt.len() == 0
 
-    let no_ops_facts = body_layer_facts(.Trait, Option<blood.NominalOrigin>.None, [], true, 0u32, [], true, [])
+    summary.may_interrupt = true
+    summary.op_may_interrupt = []
+    let no_ops_facts = body_layer_facts(.Trait, summary.clone())
     let .Some(no_ops) = no_ops_facts.sig else { assert false; return }
     assert no_ops.may_interrupt && !no_ops.deterministic && no_ops.op_may_interrupt.len() == 0
 
-    let reach_facts = body_layer_facts(.Impl, Option<blood.NominalOrigin>.None, [], true, 8u32, [0u32, 8u32], true, [true, false])
+    summary.host_reach = 8
+    summary.op_host_reach = [0, 8]
+    summary.op_may_interrupt = [true, false]
+    summary.raw_source = true
+    let reach_facts = body_layer_facts(.Impl, move summary)
     let .Some(reach_sig) = reach_facts.sig else { assert false; return }
+    assert reach_sig.raw_source
     assert reach_sig.host_reach == 8u32 && reach_sig.op_host_reach == [0u32, 8u32]
     assert reach_sig.op_may_interrupt == [true, false]
 
     let origin = blood.NominalOrigin { a: 77u64, b: 1u64 }
-    let unshared_facts = body_layer_facts(.Service, Option.Some { value: origin }, [], true, 0u32, [], false, [])
+    let unshared = blood.own.empty_sig(0)
+    unshared.unshared_extern = .Some(origin)
+    let unshared_facts = body_layer_facts(.Service, move unshared)
     let .Some(unshared_sig) = unshared_facts.sig else { assert false; return }
     assert !unshared_sig.deterministic && unshared_sig.unshared_extern is Option.Some { .. }
 
-    let fn_facts = body_layer_facts(.Fn, Option<blood.NominalOrigin>.None, [], true, 0u32, [], false, [])
+    let fn_facts = body_layer_facts(.Fn, blood.own.empty_sig(0))
     assert fn_facts.sig is Option.None
 }
 
@@ -343,82 +358,55 @@ test "body_verify_impl_ops propagates inherited trait may_interrupt and handles 
     // Impl with one inherited default (op 0) and one written body (op 1): the trait default's
     // interrupt summary reaches op_may_interrupt[0], and the written body keeps op_may_interrupt[1].
     let (env, own_sig, callees) = wire_inherited_defaults_setup()
-    let unshared: Option<blood.NominalOrigin> = Option.None
-    let bounds: Vec<blood.SlotBound> = []
-    let deterministic = true
-    let host_reach = 0u32
-    let op_host_reach: Vec<u32> = []
-    let may_interrupt = false
-    let op_may_interrupt: Vec<bool> = []
+    let summary = blood.own.empty_sig(0)
     let impl_ops: Vec<blood.cfg.Cfg> = [sb_unit_cfg()]
     let fault = body_verify_impl_ops(
         own_sig, mut impl_ops, move env, move callees, Option.Some { value: 1u32 },
-        mut unshared, mut bounds, mut deterministic, mut host_reach, mut op_host_reach,
-        mut may_interrupt, mut op_may_interrupt, 255u8,
+        mut summary, 255u8,
     )
     assert fault is Option.None
-    assert may_interrupt && !deterministic
-    assert op_may_interrupt == [true, false]
+    assert summary.may_interrupt && !summary.deterministic
+    assert summary.op_may_interrupt == [true, false]
 
     // Impl whose written op has no body: !all_bodied clears deterministic and publishes no per-op rows.
     let (env_b, own_b, callees_b) = wire_inherited_defaults_setup()
-    let unshared_b: Option<blood.NominalOrigin> = Option.None
-    let bounds_b: Vec<blood.SlotBound> = []
-    let deterministic_b = true
-    let host_reach_b = 0u32
-    let op_host_reach_b: Vec<u32> = []
-    let may_interrupt_b = false
-    let op_may_interrupt_b: Vec<bool> = []
+    let summary_b = blood.own.empty_sig(0)
     let bodiless_ops: Vec<blood.cfg.Cfg> = [blood.cfg.Cfg { entry: blood.Ordinal.of(0) }]
     let fault_b = body_verify_impl_ops(
         own_b, mut bodiless_ops, move env_b, move callees_b, Option.Some { value: 1u32 },
-        mut unshared_b, mut bounds_b, mut deterministic_b, mut host_reach_b, mut op_host_reach_b,
-        mut may_interrupt_b, mut op_may_interrupt_b, 255u8,
+        mut summary_b, 255u8,
     )
     assert fault_b is Option.None
-    assert may_interrupt_b && !deterministic_b && op_may_interrupt_b.len() == 0
+    assert summary_b.raw_source
+    assert summary_b.may_interrupt && !summary_b.deterministic && summary_b.op_may_interrupt.len() == 0
 
     // Trait default body ending in Term.Interrupt publishes op_may_interrupt [true].
     let trait_env = blood.Sigs {
         slot: [0u32], defs: [blood.zero_hash()],
         sigs: [wire_two_op_trait(3u64, [0u32])], edges: [[]],
     }
-    let unshared_t: Option<blood.NominalOrigin> = Option.None
-    let bounds_t: Vec<blood.SlotBound> = []
-    let deterministic_t = true
-    let host_reach_t = 0u32
-    let op_host_reach_t: Vec<u32> = []
-    let may_interrupt_t = false
-    let op_may_interrupt_t: Vec<bool> = []
+    let summary_t = blood.own.empty_sig(0)
     let trait_ops: Vec<blood.cfg.Cfg> = [wire_interrupt_cfg()]
     let fault_t = body_verify_impl_ops(
         wire_two_op_trait(3u64, [0u32]), mut trait_ops, move trait_env, [], Option.Some { value: 0u32 },
-        mut unshared_t, mut bounds_t, mut deterministic_t, mut host_reach_t, mut op_host_reach_t,
-        mut may_interrupt_t, mut op_may_interrupt_t, 255u8,
+        mut summary_t, 255u8,
     )
     assert fault_t is Option.None
-    assert may_interrupt_t && !deterministic_t && op_may_interrupt_t == [true]
+    assert summary_t.may_interrupt && !summary_t.deterministic && summary_t.op_may_interrupt == [true]
 
     // Service default body ending in Term.Interrupt publishes op_may_interrupt [true].
     let service_env = blood.Sigs {
         slot: [0u32], defs: [blood.zero_hash()],
         sigs: [wire_one_op_service(4u64)], edges: [[]],
     }
-    let unshared_s: Option<blood.NominalOrigin> = Option.None
-    let bounds_s: Vec<blood.SlotBound> = []
-    let deterministic_s = true
-    let host_reach_s = 0u32
-    let op_host_reach_s: Vec<u32> = []
-    let may_interrupt_s = false
-    let op_may_interrupt_s: Vec<bool> = []
+    let summary_s = blood.own.empty_sig(0)
     let service_ops: Vec<blood.cfg.Cfg> = [wire_interrupt_cfg()]
     let fault_s = body_verify_impl_ops(
         wire_one_op_service(4u64), mut service_ops, move service_env, [], Option.Some { value: 0u32 },
-        mut unshared_s, mut bounds_s, mut deterministic_s, mut host_reach_s, mut op_host_reach_s,
-        mut may_interrupt_s, mut op_may_interrupt_s, 255u8,
+        mut summary_s, 255u8,
     )
     assert fault_s is Option.None
-    assert may_interrupt_s && !deterministic_s && op_may_interrupt_s == [true]
+    assert summary_s.may_interrupt && !summary_s.deterministic && summary_s.op_may_interrupt == [true]
 
     // Layer written op ending in Term.Interrupt sets may_interrupt but never publishes per-op rows.
     let layer_env = blood.Sigs {
@@ -426,21 +414,14 @@ test "body_verify_impl_ops propagates inherited trait may_interrupt and handles 
         sigs: [wire_one_op_service(5u64), wire_service_layer_sig()],
         edges: [[], [Option.Some { value: 0u32 }]],
     }
-    let unshared_l: Option<blood.NominalOrigin> = Option.None
-    let bounds_l: Vec<blood.SlotBound> = []
-    let deterministic_l = true
-    let host_reach_l = 0u32
-    let op_host_reach_l: Vec<u32> = []
-    let may_interrupt_l = false
-    let op_may_interrupt_l: Vec<bool> = []
+    let summary_l = blood.own.empty_sig(0)
     let layer_ops: Vec<blood.cfg.Cfg> = [wire_interrupt_cfg()]
     let fault_l = body_verify_impl_ops(
         wire_service_layer_sig(), mut layer_ops, move layer_env, [], Option.Some { value: 1u32 },
-        mut unshared_l, mut bounds_l, mut deterministic_l, mut host_reach_l, mut op_host_reach_l,
-        mut may_interrupt_l, mut op_may_interrupt_l, 255u8,
+        mut summary_l, 255u8,
     )
     assert fault_l is Option.None
-    assert may_interrupt_l && !deterministic_l && op_may_interrupt_l.len() == 0
+    assert summary_l.may_interrupt && !summary_l.deterministic && summary_l.op_may_interrupt.len() == 0
 
     // Layer Inherited route folds the service default's per-op may_interrupt row into the
     // layer's aggregate may_interrupt without publishing per-op rows.
@@ -456,21 +437,14 @@ test "body_verify_impl_ops propagates inherited trait may_interrupt and handles 
         edges: [[], [Option.Some { value: 0u32 }]],
     }
     let inherited_callees: Vec<Option<blood.FactsSig>> = [Option.Some { value: service_fact }]
-    let unshared_i: Option<blood.NominalOrigin> = Option.None
-    let bounds_i: Vec<blood.SlotBound> = []
-    let deterministic_i = true
-    let host_reach_i = 0u32
-    let op_host_reach_i: Vec<u32> = []
-    let may_interrupt_i = false
-    let op_may_interrupt_i: Vec<bool> = []
+    let summary_i = blood.own.empty_sig(0)
     let inherited_ops: Vec<blood.cfg.Cfg> = []
     let fault_i = body_verify_impl_ops(
         inherited_sig, mut inherited_ops, move inherited_env, move inherited_callees, Option.Some { value: 1u32 },
-        mut unshared_i, mut bounds_i, mut deterministic_i, mut host_reach_i, mut op_host_reach_i,
-        mut may_interrupt_i, mut op_may_interrupt_i, 255u8,
+        mut summary_i, 255u8,
     )
     assert fault_i is Option.None
-    assert may_interrupt_i && !deterministic_i && op_may_interrupt_i.len() == 0
+    assert summary_i.may_interrupt && !summary_i.deterministic && summary_i.op_may_interrupt.len() == 0
 
     // Layer Forward route selects a child instead of a body: accepted with no ops and no interrupt.
     let forward_sig = wire_layer_with_routes([blood.LayerRoute.Forward { need: 0u32 }])
@@ -479,21 +453,14 @@ test "body_verify_impl_ops propagates inherited trait may_interrupt and handles 
         sigs: [wire_one_op_service(7u64), forward_sig.clone()],
         edges: [[], [Option.Some { value: 0u32 }]],
     }
-    let unshared_f: Option<blood.NominalOrigin> = Option.None
-    let bounds_f: Vec<blood.SlotBound> = []
-    let deterministic_f = true
-    let host_reach_f = 0u32
-    let op_host_reach_f: Vec<u32> = []
-    let may_interrupt_f = false
-    let op_may_interrupt_f: Vec<bool> = []
+    let summary_f = blood.own.empty_sig(0)
     let forward_ops: Vec<blood.cfg.Cfg> = []
     let fault_f = body_verify_impl_ops(
         forward_sig, mut forward_ops, move forward_env, [], Option.Some { value: 1u32 },
-        mut unshared_f, mut bounds_f, mut deterministic_f, mut host_reach_f, mut op_host_reach_f,
-        mut may_interrupt_f, mut op_may_interrupt_f, 255u8,
+        mut summary_f, 255u8,
     )
     assert fault_f is Option.None
-    assert deterministic_f && !may_interrupt_f && op_may_interrupt_f.len() == 0
+    assert summary_f.deterministic && !summary_f.may_interrupt && summary_f.op_may_interrupt.len() == 0
 
     // Layer Required route with no service default is malformed.
     let required_sig = wire_layer_with_routes([blood.LayerRoute.Required])
@@ -502,18 +469,11 @@ test "body_verify_impl_ops propagates inherited trait may_interrupt and handles 
         sigs: [wire_one_op_service(8u64), required_sig.clone()],
         edges: [[], [Option.Some { value: 0u32 }]],
     }
-    let unshared_r: Option<blood.NominalOrigin> = Option.None
-    let bounds_r: Vec<blood.SlotBound> = []
-    let deterministic_r = true
-    let host_reach_r = 0u32
-    let op_host_reach_r: Vec<u32> = []
-    let may_interrupt_r = false
-    let op_may_interrupt_r: Vec<bool> = []
+    let summary_r = blood.own.empty_sig(0)
     let required_ops: Vec<blood.cfg.Cfg> = []
     let fault_r = body_verify_impl_ops(
         required_sig, mut required_ops, move required_env, [], Option.Some { value: 1u32 },
-        mut unshared_r, mut bounds_r, mut deterministic_r, mut host_reach_r, mut op_host_reach_r,
-        mut may_interrupt_r, mut op_may_interrupt_r, 255u8,
+        mut summary_r, 255u8,
     )
     assert fault_r is Option.Some { value: ConductFault.Malformed { stage: FaultStage.Access, at: 0 } }
 }

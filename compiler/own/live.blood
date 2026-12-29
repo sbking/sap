@@ -131,7 +131,7 @@ priv fn live_operand_path(g: blood.cfg.Cfg, d: BodyDomains, operand: blood.cfg.O
         blood.cfg.Operand.Local { local } => flow_root(d, blood.cfg.Root.Local { local })
     }
 }
-priv fn live_term<S: LiveSink>(g: blood.cfg.Cfg, d: BodyDomains, flow: FlowResult, term: blood.cfg.Term, mut sink: S) {
+priv fn live_term<S: LiveSink>(g: blood.cfg.Cfg, d: BodyDomains, flow: FlowResult, term: blood.cfg.Term, mut sink: S, detached: bool = false) {
     let used: Option<blood.cfg.TempId> = match term {
         blood.cfg.Term.Return { value } | blood.cfg.Term.Raise { value } => Option.Some(value)
         blood.cfg.Term.Branch { cond } => Option.Some(cond)
@@ -143,7 +143,11 @@ priv fn live_term<S: LiveSink>(g: blood.cfg.Cfg, d: BodyDomains, flow: FlowResul
     }
     if mode_is_exit_term(term) {
         for i in 0..g.header.param_count.to_u64() {
-            if g.locals.rows[i].binder == blood.Binder.Mut || flow.param_ref_written[i] || param_has_scope_frame(g, d, i) {
+            // A moved handle's writes must be published in the summary.
+            // That synthetic exit use keeps no value in the detached frame.
+            // Actual reads, returns and derived loans still generate liveness.
+            let writeback = flow.param_ref_written[i] && !(detached && g.locals.rows[i].binder is .Move)
+            if g.locals.rows[i].binder is .Mut || writeback || param_has_scope_frame(g, d, i) {
                 if flow_root(d, .Local { local: blood.Ordinal.of(i) }) is .Some(path) {
                     live_path(d, path, mut sink)
                 }

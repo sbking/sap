@@ -499,7 +499,7 @@ test "needs expands SigNode.Bundle across services, member layers, nested bundle
 }
 
 test "sn_impl_needs_for and sig_single propagate impl_needs_union to inherited trait defaults" {
-    let s_a = fx_sig([], blood.SigNode.Service { origin: blood.NominalOrigin { a: 71, b: 1 }, ops: [], foreign: false })
+    let s_a = fx_sig([], blood.SigNode.Service { origin: blood.NominalOrigin { a: 71, b: 1 }, ops: [], foreign: false, mode: .OneShot })
     let s_b = fx_sig([], blood.SigNode.Service { origin: blood.NominalOrigin { a: 71, b: 2 }, ops: [], foreign: false })
     let op_unit = blood.SigOp { name: "d0", params: [], ret: blood.Ordinal.of(0), fails: [], symbol: Option.None }
     let op_1 = blood.SigOp { name: "r1", ..op_unit.clone() }

@@ -552,15 +552,7 @@ priv fn item_fn(d: blood.Def, p: blood.Presentation, name: str, f: blood.DefFn, 
     let ret_has_tail = from_starts_braced(f.from_clause) || (!has_from && f.services.len() == 0 && has_fails)
     item_params(d, p, f.params, param_base, level_base, Option.None, mut o)?; item_return(d, p, f.ret, ret_has_tail, mut o)?
     print_from(p, f.from_clause, param_base, level_base, f.params.len(), mut o)?
-    if f.services.len() != 0 {
-        put(mut o, " ${context_text(blood.ContextWord.Needs)} ${punct_text(blood.Punct.LBrace)} ")
-        for i in 0..f.services.len() {
-            item_comma(i, mut o)
-            put(mut o, ref_name(d, p, f.services[i].target)?)
-            item_args(d, p, f.services[i].args, mut o)?
-        }
-        put(mut o, " ${punct_text(blood.Punct.RBrace)}")
-    }
+    item_needs(d, p, f.services, mut o)?
     item_fails(d, p, f, mut o)?
     let intrinsic = f.intrinsic
     if intrinsic is Option.Some(value) && !blood.codec.intrinsic_name_ok(value) { fail print_gap(blood.Construct.IntrinsicBody, blood.Site.Expr { id: f.body.id.to_u32() }) }
@@ -738,4 +730,16 @@ priv fn overflow_text(m: std.meta.OverflowMode) -> Option<str> {
 /// Attribute names and overflow modes are identifiers, not fixed terminals.
 priv fn item_overflow(mode: Option<str>, mut o: Out) {
     if mode is Option.Some(value) { put_word_attr("overflow", value, mut o) }
+}
+
+priv fn item_needs(d: blood.Def, p: blood.Presentation, services: Vec<blood.TypeBound>, mut o: Out) fails { blood.Unsupported } {
+    if services.len() != 0 {
+        put(mut o, " ${context_text(blood.ContextWord.Needs)} ${punct_text(blood.Punct.LBrace)} ")
+        for i in 0..services.len() {
+            item_comma(i, mut o)
+            put(mut o, ref_name(d, p, services[i].target)?)
+            item_args(d, p, services[i].args, mut o)?
+        }
+        put(mut o, " ${punct_text(blood.Punct.RBrace)}")
+    }
 }

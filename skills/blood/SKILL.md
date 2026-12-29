@@ -5,7 +5,7 @@ description: Write, test and ship Blood code, or work on the Blood compiler. Use
 
 # Blood
 
-Store in user cache (`--db DIR` / `$BLOOD_DB`). Verdicts auto-sync disk edits on the default branch unless `--read-only-store`.
+User cache (`--db DIR` / `$BLOOD_DB`). Verdicts auto-sync the default branch unless `--read-only-store`.
 
 - **Inner loop:** edit, run `blood test` (skip `check`/`lint`; checks selected tests & what they reach; may skip untested `main()`).
 - **Finish gate (once at end):** `blood check` + `blood lint` (plus `blood build` for binaries).
@@ -96,7 +96,7 @@ tests: std.r#test.TempDir.with_prefix(str)->TempDir needs { std.sys.Env, std.sys
 
 ## Already Exists
 
-Do not hand-roll these, even small helpers: `blood pkg add <name>` (if prompted, re-run with the printed `--caps`/`--allow-ffi`; add `Grant`s then `blood pkg lock`). Open [packages.md](references/packages.md) only for nested pkgs/caps (`blood guide packages`).
+Use `blood pkg add <name>`. Follow prompts for `--caps`/`--allow-ffi`, `Grant`s and `blood pkg lock`. Open [packages.md](references/packages.md) only for nested pkgs/caps (`blood guide packages`).
 
 - **Common:** retry/backoff/jitter/cron: `schedule` | LRU/TTL/single-flight: `cache` | dotenv+TOML: `config` | rate limit/GCRA: `ratelimit` | pool: `pool` | HTTP/router/OpenAPI/SSE/WS: `http` | SQL: `sql` (`sql.sqlite`/`sql.pg`), `bsqlite`, `pg` | logs/metrics/traces: `log` (`std.Log` sinks), `metrics`, `otel`
 - **In `std`:** `std.Redacted`, `std.sync.SingleFlight`, `std.tasks`, `std.{tasks,sim}.SimClock`, `std.sys.Clock.{Test,Fixed}`, `std.sys.MemFs`, `cli`, `std.compress` (gzip/deflate/zstd)
@@ -110,9 +110,10 @@ Needs **Clang 16+** (`$BLOOD_CC`); **macOS 15+** arm64, **Linux x86-64-v3**, or 
 
 ## Ownership
 
-- **Zero-RC 24B buffers:** `buf<T>` (`{ ptr, len, cap }`) and `str` (<=23B inline); `Vec`/`Box<T>` wrap one buffer; recursive enum cells are uniquely owned (stackless `.clone()`). No hidden refcounts/CoW.
+- `buf<T>` owns 24B `{ ptr, len, cap }`. `str` inlines ≤23B. `Vec`/`Box<T>` wrap one buffer. Recursive enums own cells (stackless `.clone()`). No hidden RC/CoW.
 - **Sharing:** `Shared<T>`, `Channel<T>`/`Sink<T>`, `std.sys.Waker` use atomic RC. `Shared<T>` is `linear` (`release*`, `try_unwrap_mutex`); call `x.share()` inside `fork { ... }`. Linear `Vec`: `Vec.new_linear<T>()`, `push_linear`/`pop_linear`, `drain_with`.
-- `std.effect.to_bytes` borrows a portable `OwnedMultiCont`. `std.effect.from_bytes` restores a replayable copy. Both can fail with `ContCodecError`. See `verify.fork` in `examples/verify-fork/`.
+- Trait methods can declare control effects. Impls may use a subset. `impl verify.ForkProgram for Game { fn run(move p: Game) needs { verify.Fork } { let _ = verify.fork_choose(p.label, 3) } }`. Finish borrowed reads before suspension.
+- `std.effect.to_bytes` borrows a portable `OwnedMultiCont`, `from_bytes` restores it. Both fail with `ContCodecError`. See `examples/verify-fork/`.
 - **Modes:** bare borrows; `mut` exclusive; `move` takes ownership. Views do not keep buffers alive.
 
 ## Naming
@@ -149,7 +150,7 @@ Global flags: `--db`, `--store-branch` (not `test`), `--json`, `--color`, `--no-
 - **Linux arm64 (glibc 2.27+):** `install.sh`, `blood update`, and downloads of missing pinned versions use the `linux-arm64` archive when a release has one.
 - **Windows 10/11 x86-64-v3 (experimental in `0.x`):** native builds need Clang 16+, `lld-link`, MSVC C++ Build Tools, Windows SDK. If [Releases](https://github.com/anomalyco/blood/releases) has a Windows ZIP, download, inspect, and run `https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.ps1` in PowerShell 5.1 or 7 (`powershell -File install.ps1` or `pwsh -File install.ps1`); it adds `$env:LOCALAPPDATA\Programs\Blood\bin` to user `PATH`. Open a new terminal and run `blood --version`. Otherwise see `docs/windows-bootstrap.md` in the Blood repo.
 
-**Manual verified archive install (into `~/.local/blood`):** one archive per host plus `SHA256SUMS.txt`; each archive holds `blood` and its precompiled `std-store`, which must stay together in `~/.local/blood`. No GitHub account or `gh` is needed:
+**Manual install** uses the host archive and `SHA256SUMS.txt`. Keep `blood` and `std-store` together in `~/.local/blood`.
 
 ```sh
 (

@@ -12,7 +12,7 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
     }
     if method.symbol is Option.Some || method.variadic_from is Option.Some { fail sg_gap(n, blood.Feature.Construct { what: blood.Construct.TraitOpForm }) }
     let state_count: u64 = 0
-    let blood.cfg.Op.Call { evidence, conventions } = g.op(op) else { fail sg_malformed(n) }
+    let blood.cfg.Op.Call { evidence, conventions, type_args } = g.op(op) else { fail sg_malformed(n) }
     for ev in evidence { state_count = state_count + sg_state_count(g, env, n, ev, 0)? }
     if method.params.len() != args.len() && method.params.len() + state_count != args.len() { fail sg_malformed(n) }
     let reads: Vec<Vec<blood.ParamPath>> = []
@@ -96,7 +96,12 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
     let worker = unshared_ext is Option.None && (!service || sg_worker_io(g, env, n, row, method.name, evidence)?)
     let deterministic = !may_interrupt && unshared_ext is Option.None && sg_op_deterministic(g, env, slot_sigs, n, service, which, method.params.len(), state_count, args, evidence)?
     let controls: Vec<blood.EffectIdentity> = []
-    if evidence.len() > 0 && g.evidence[blood.Ordinal.index(evidence[0])] is .Impl { slot, args: actual }
+    if !service && !method.needs.is_empty() {
+        if type_args.is_empty() { fail sg_malformed(n) }
+        let scope = blood.effect_scope(env, g.types, type_args.slice(1, type_args.len())) ?? fail sg_malformed(n)
+        controls = sg_control_effects(env, sig.types, method.needs, scope, row)
+        if controls.is_empty() { fail sg_malformed(n) }
+    } else if evidence.len() > 0 && g.evidence[blood.Ordinal.index(evidence[0])] is .Impl { slot, args: actual }
         && blood.row_at(env, slot) is .Some(chosen) {
         let provider = env.sig_view(chosen.to_u64())
         match provider.node {
@@ -111,8 +116,17 @@ priv fn sg_trait_op(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, op:
             _ => ()
         }
     }
-    let has_extra = unshared_ext is Option.Some || host_reach != 0u32 || may_interrupt || controls.len() != 0
+    // A bound or service call has no closed set of implementations here.
+    // Only the published summary of a concrete impl can vouch for its body.
+    let raw_source = service || evidence.is_empty()
+    for ev in evidence {
+        let .Impl { slot } = g.evidence[blood.Ordinal.index(ev)] else { raw_source = true; break }
+        let .Some(index) = impl_evidence_slot(env, slot) else { raw_source = true; break }
+        if index >= slot_sigs.len() || !(slot_sigs[index] is .Some(cs) && !cs.raw_source) { raw_source = true; break }
+    }
+    let has_extra = raw_source || unshared_ext is Option.Some || host_reach != 0u32 || may_interrupt || controls.len() != 0
     let out = sg_seal(reads, changes, method.fails.len() + 1, result, [], blood.LoanKind.View, false, deterministic, worker, transient, escapes, bounds, seal_hash && !has_extra)
+    out.raw_source = raw_source
     if controls.len() != 0 { out.control_effects = move controls; out.deterministic = false }
     if has_extra { out.unshared_extern = unshared_ext; out.host_reach = host_reach; out.may_interrupt = may_interrupt; if seal_hash { out.hash = sig_hash(out) } }
     out

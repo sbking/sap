@@ -73,9 +73,9 @@ test "arena lift: a demoted block cannot reach a layer op's arena through its ev
     assert al_verdict(src, 9201).starts_with("rejected block_expand")
 }
 
-test "arena lift: a demoted block cannot reach a nested layer's arena and impl needs are banned" {
-    let impure_impl = "trait Touch { fn touch(w: Self) -> u64 }\nstruct M {}\nimpl Touch for M { fn touch(w: Self) -> u64 needs { std.mem.Arena } { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] } }\nfn entry() -> u64 { 0u64 }"
-    assert al_verdict(impure_impl, 9202).starts_with("rejected old_syntax")
+test "arena lift: a demoted block cannot reach a nested layer's arena and an impl cannot request an arena" {
+    let impure_impl = "trait Touch { fn touch(w: Self) -> u64 }\nstruct M {}\nimpl Touch for M { fn touch(w: Self) -> u64 needs { std.mem.Arena } { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] } }\nfn entry() -> u64 { Touch.touch(M {}) }"
+    assert al_verdict(impure_impl, 9202).starts_with("rejected type_mismatch")
     let nested = "service Inner { fn touch() -> u64 }\nlayer InnerLay: Inner needs { std.mem.Arena } { fn touch() -> u64 { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] } }\nservice Outer { fn sum() -> u64 }\nlayer OuterLay: Outer needs { Inner } { fn sum() -> u64 { Inner.touch() } }\n"
     let src = "${AL_TAKE}${nested}fn entry() -> u64 { provide { std.mem.Arena } { provide { InnerLay, OuterLay } { let s: view str = take(|| -> view str { let _ = Outer.sum()\n \"x\" })\n s.len } } }"
     assert al_verdict(src, 9202).starts_with("rejected block_expand")

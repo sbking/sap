@@ -48,9 +48,7 @@ pub fn visit(mut log: u64, body: (mut u64) -> u64 needs { effects.Choice }) -> u
 }
 
 /// Call `body` twice; the second call runs after the first one's resume.
-pub fn twice(body: || -> bool needs { effects.Choice }) -> u64 needs { effects.Choice } {
-    // A native frame keeps no scalar an unknown callee returned across a
-    // later suspend (it may carry a raw address), so keep only the branch.
-    let first: u64 = if body() { 1 } else { 2 }
-    first * 10 + (if body() { 1 } else { 2 })
+pub fn twice(body: || -> u64 needs { effects.Choice }) -> u64 needs { effects.Choice } {
+    let first = body()
+    first * 10 + body()
 }

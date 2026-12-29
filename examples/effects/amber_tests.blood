@@ -20,6 +20,47 @@ priv fn amber_leaf(move path: Vec<u64>, move name: str, move row: SavedRow, move
 }
 
 @inline(never)
+priv fn name_score(name: view str) -> u64 needs { Choice } {
+    let n = name.len()
+    if Choice.flip() { n } else { 0 }
+}
+
+@inline(never)
+priv fn path_score(row: Row) -> u64 needs { Choice } {
+    let n = row.path[0]
+    if Choice.flip() { n } else { 0 }
+}
+
+priv fn score_row() -> Step {
+    handle closed {
+        let row = Row { name: "a name long enough to require heap storage", path: [7] }
+        let first = name_score(row.name)
+        first + path_score(row)
+    } with Choice {
+        return(n) => Step.Done(n)
+        flip(k) => Step.Flip(move k)
+    }
+}
+
+priv fn restore_flip(move step: Step) -> Step fails { std.effect.ContCodecError } {
+    let bytes = match move step {
+        .Done(_) => fail .InvalidChain
+        .Flip(k) => {
+            defer std.effect.abort(move k)
+            std.effect.to_bytes(k, AMBER_KEY)?
+        }
+    }
+    let k = std.effect.from_bytes<bool, Step>(bytes.view_of(), AMBER_KEY)?
+    std.effect.resume(move k, true)
+}
+
+test "a view and a borrowed struct both expire before their helper suspends" {
+    let next = restore_flip(score_row())?
+    let total = finish_step(restore_flip(move next)?)
+    assert total == "a name long enough to require heap storage".len() + 7
+}
+
+@inline(never)
 priv fn amber_start(keep: bool) -> Step {
     let path: Vec<u64> = [10, 20, 300]
     let name = "a saved path through the ancient forest"
@@ -230,4 +271,31 @@ test "a recursive field has exactly the positional Pack encoding" {
     let k = std.effect.from_bytes<bool, Step>(bytes.view_of(), key.view_of())?
     let value = finish_step(std.effect.resume(move k, true))
     assert value == name.len() + 1
+}
+
+priv fn start_digits() -> Step {
+    handle closed {
+        effects.combinators.twice() { if Choice.flip() { 3u64 } else { 7 } }
+    } with Choice {
+        return(score) => Step.Done(score)
+        flip(k) => Step.Flip(move k)
+    }
+}
+
+test "a callback result survives freezing at its next call" {
+    let next = match start_digits() {
+        .Done(_) => fail std.effect.ContCodecError.InvalidChain
+        .Flip(k) => std.effect.resume(move k, true)
+    }
+    let bytes = match move next {
+        .Done(_) => fail std.effect.ContCodecError.InvalidChain
+        .Flip(k) => {
+            defer std.effect.abort(move k)
+            std.effect.to_bytes(k, AMBER_KEY)?
+        }
+    }
+    let restored = std.effect.from_bytes<bool, Step>(bytes.view_of(), AMBER_KEY)?
+    let a = finish_step(std.effect.resume(mut restored, true))
+    let b = finish_step(std.effect.resume(move restored, false))
+    assert a == 33 && b == 37
 }

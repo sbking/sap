@@ -847,23 +847,12 @@ test "deriver_output_same preserves slot-overflow rejection over fake duplicate 
     assert deriver_output_same(c, existing, existing)
 }
 
-test "resolve bans needs on trait and impl methods while keeping fails and layer needs" {
+test "resolve preserves method needs for trait contract checking" {
     let names = spec_names(["t.Foo", "t.Bar", "t.S", "t.Other", "t.Err"])
-    for (src, kind) in [
-        ("namespace t; trait Foo { fn bar() needs { S } }", "trait"),
-        ("namespace t; trait Foo { fn bar() needs {} }", "trait"),
-        ("namespace t; trait Foo { fn bar() needs { S } { 1 } }", "trait"),
-        ("namespace t; trait Foo { fn bar() needs {} { 1 } }", "trait"),
-        ("namespace t; impl Foo for Bar { fn bar() needs { S } { 1 } }", "impl"),
-        ("namespace t; impl Foo for Bar { fn bar() needs {} { 1 } }", "impl"),
-        ("namespace t; impl Foo for Bar { fn bar() needs { S }; }", "impl"),
-        ("namespace t; impl Foo for Bar { fn bar() needs {}; }", "impl"),
-    ] {
-        assert try { let _ = spec_resolve(src, names)?; false } catch {
-            blood.Rejected { diags } => diags.len() == 1 && diags[0].code is blood.Code.OldSyntax && diags[0].args[0] is blood.DiagArg.Word { text } && text.contains("${kind} method `bar` cannot declare `needs`") && text.contains("service") && text.contains("layer")
-            blood.Unsupported { .. } => false
-        }
-    }
+    let decl = spec_resolve("namespace t; trait Foo { fn bar() needs { S } }", names)?.def
+    assert decl.kind is .Trait { ops } && ops[0].services.len() == 1
+    let body = spec_resolve("namespace t; impl Foo for Bar { fn bar() needs { S } {} }", names)?.def
+    assert body.kind is .Impl { ops } && ops[0].func.services.len() == 1
     let _ = spec_resolve("namespace t; fn Bar.bar() needs { S } {}", names)?
     let _ = spec_resolve("namespace t; trait Foo { fn bar() -> i64 fails { Err } }", names)?
     let _ = spec_resolve("namespace t; impl Foo for Bar { fn bar() -> i64 fails { Err } { 1i64 } }", names)?

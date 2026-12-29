@@ -623,6 +623,9 @@ pub fn impl_need_evidence(env: Env, mut s: State, imp: blood.SlotPath, sig: bloo
     let out: Vec<blood.EvidenceId> = []
     for p in wanted {
         let q = need_path(env, imp, p, at)?
+        // A bound supplies a method dictionary. Its control labels are
+        // discharged at the call site, inside the active prompt.
+        if handle_is_control(env, q, at)? { continue }
         if track_blocked { roots.push(q.clone()) }
         let is_blood = blood_service(env, q, at)?
         let id: Option<blood.EvidenceId> = try {
@@ -874,4 +877,3 @@ priv fn service_reach_attained_via(env: Env, mut s: State, provided: Vec<Provide
     }
     reach_attained_record(env, mut s, provided, i, via, at)?
 }
-

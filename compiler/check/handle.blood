@@ -240,7 +240,9 @@ priv fn handle_body(env: Env, mut s: State, r: Request, closed: bool, effect: bl
             let copy = call_type_ok(env, mut s, input, .PlainBits, at)?
             if frame.modes[i] is .Mut || source.binder is .Mut
                 || (!copy && ((local < s.param_count && source.binder is .View) || !moved.any({ mv => mv.local == lid && mv.ty == input })
-                    || !call_type_ok(env, mut s, input, .NoReferences, at)?)) {
+                    // Ownership checks an abstract owner's live range at
+                    // every suspension, including calls through its bounds.
+                    || (!(pat_node(s.b.g.types, input, at)? is .Param) && !call_type_ok(env, mut s, input, .NoReferences, at)?))) {
                 fail reject(at, .BorrowAcrossSuspend, [.Word("a closed body can only copy plain values or move whole owners")])
             }
             s.bodies[id].params.push(lid)

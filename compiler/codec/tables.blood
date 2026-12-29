@@ -35,6 +35,8 @@ pub const OPS_WITH_PARAM_ATTRS: u64 = 4294967282
 /// (`ServiceMode.MultiShot`). An ordinary `service` writes no marker, so its bytes stay put.
 /// Disjoint from every `SERVICE_*`, `LAYER_*`, `TRAIT_*` and `OPS_*` marker and above `OPS_MAX`.
 pub const SERVICE_CONTROL: u64 = 4294967281
+/// A trait with at least one control row writes the same labels as a function.
+priv const OPS_WITH_NEEDS: u64 = 4294967280
 pub const OPS_MAX: u64 = 16777215
 
 /// Shared `SERVICE_BODIES` ordinal-list reader for Service and Trait decoding.
@@ -514,6 +516,7 @@ pub fn read_sigs(bs: [u8], mut r: Reader, mut d: blood.Def, kind: SigKind) -> Ve
     let with_priv = peek_marker(bs, mut r, OPS_WITH_PRIV)?
     if with_priv && external { fail Malformed { at: privs_at } }
     let with_param_attrs = peek_marker(bs, mut r, OPS_WITH_PARAM_ATTRS)?
+    let with_needs = !external && peek_marker(bs, mut r, OPS_WITH_NEEDS)?
     let n = compound_count(bs, mut r)?
     if n > OPS_MAX { fail Malformed { at: r.at - 4 } }
     let ops: Vec<blood.DefOpSig> = if n == 0 { [] } else { Vec.with_capacity<blood.DefOpSig>(wire_cap(n)) }; let names = Set.with_capacity<str>(wire_cap(n))
@@ -525,6 +528,7 @@ pub fn read_sigs(bs: [u8], mut r: Reader, mut d: blood.Def, kind: SigKind) -> Ve
         let allow_defaults = !external
         let params = read_params_with(bs, mut r, mut d, allow_defaults)?
         let ret = read_type(bs, mut r, mut d)?
+        let services = if with_needs { read_needs(bs, mut r, mut d)? } else { [] }
         let errors = read_ref_set(bs, mut r, mut d)?
         r.type_params = ty_base
         let private = (external || with_priv) && nominal_flag(bs, mut r)?
@@ -566,8 +570,9 @@ pub fn read_sigs(bs: [u8], mut r: Reader, mut d: blood.Def, kind: SigKind) -> Ve
         any_from = any_from || from_clause.rows.len() != 0
         any_attrs = any_attrs || attrs.len() != 0
         any_gens = any_gens || generics.len() != 0
-        ops.push(blood.DefOpSig { name, params, ret, errors, private, symbol, variadic_from, ptr_params, target_mask, from_clause, attrs, generics })
+        ops.push(blood.DefOpSig { name, params, ret, services, errors, private, symbol, variadic_from, ptr_params, target_mask, from_clause, attrs, generics })
     }
+    if with_needs && !ops.any({ op => !op.services.is_empty() }) { fail Malformed { at: r.at } }
     if (marked && !any_from) || (with_attrs && !any_attrs) || (with_generics && !any_gens) || (with_priv && !any_priv) || (with_param_attrs && !any_param_attrs) { fail Malformed { at: r.at } }
     ops
 }
@@ -589,6 +594,11 @@ pub fn put_sigs(d: blood.Def, ops: Vec<blood.DefOpSig>, mut out: Vec<u8>, kind: 
     if marked { put_le(mut out, OPS_WITH_FROM, 4) }
     if with_priv { put_le(mut out, OPS_WITH_PRIV, 4) }
     if with_param_attrs { put_le(mut out, OPS_WITH_PARAM_ATTRS, 4) }
+    let with_needs = ops.any({ op => !op.services.is_empty() })
+    if with_needs {
+        if external { fail Malformed { at: out.len() } }
+        put_le(mut out, OPS_WITH_NEEDS, 4)
+    }
     if ops.len() > OPS_MAX { fail Malformed { at: out.len() } }
     nominal_put_count(mut out, ops.len())?
     let names = Set.with_capacity<str>(ops.len())
@@ -600,7 +610,9 @@ pub fn put_sigs(d: blood.Def, ops: Vec<blood.DefOpSig>, mut out: Vec<u8>, kind: 
         let type_param_count = def_type_params(d) + (if with_generics { op.generics.len() } else { 0 })
         if with_generics { put_type_params_with(d, type_param_count, op.generics, mut out)? }
         if !op_params_defaults_ok(op.params, !external) { fail Malformed { at: out.len() } }
-        let _ = put_params_plain(d, type_param_count, op.params, !external, mut out)?; put_type_with(d, type_param_count, op.ret, mut out)?; put_ref_set(d, op.errors, mut out)?
+        let _ = put_params_plain(d, type_param_count, op.params, !external, mut out)?; put_type_with(d, type_param_count, op.ret, mut out)?
+        if with_needs { put_needs(d, op.services, type_param_count, mut out)? }
+        put_ref_set(d, op.errors, mut out)?
         if external {
             put_flag(mut out, op.private); put_flag(mut out, false)
             match op.symbol {

@@ -91,26 +91,15 @@ namespace checkout
 @derive(Copy)
 priv struct Payment {}
 
-priv fn charge() needs { verify.Fork } {
-    let charged = 10u64
-    if verify.fork_flip("ack lost") { charged += 10 }
-    verify.fork_always("charge_once", charged == 10, "duplicate payment")
-}
-
 impl verify.ForkProgram for Payment {
-    fn expect(_p: Payment, mut rt: verify.ReachTracker) {
-        rt.expect(.Always, "charge_once")
+    fn run(move _p: Payment) needs { verify.Fork } {
+        let charged = 10u64
+        if verify.fork_choose("ack lost", 2) == 1 { charged += 10 }
+        verify.fork_always("charge_once", charged == 10, "duplicate payment")
     }
 
-    fn start(move _p: Payment) -> verify.ForkStep {
-        handle closed { charge() } with verify.Fork {
-            return(_v) => verify.ForkStep.done()
-            choose(label, count, k) => verify.ForkStep.choose(move label, count, move k)
-            reach(kind, name, ok, detail, k) => verify.ForkStep.reach(kind, move name, ok, move detail, move k)
-            guide(name, value, dir, k) => verify.ForkStep.guide(move name, value, dir, move k)
-            dedup(tag, hash, k) => verify.ForkStep.dedup(move tag, hash, move k)
-            fail(op, kind, detail, k) => verify.ForkStep.fail(move op, move kind, move detail, move k)
-        }
+    fn expect(_p: Payment, mut rt: verify.ReachTracker) {
+        rt.expect(.Always, "charge_once")
     }
 }
 
@@ -121,13 +110,12 @@ test "retrying a successful charge bills twice" {
 }
 ```
 
-The closed handler hands each suspended computation to the driver. Keep it once in
-`start` and put the logic in ordinary functions like `charge`. Predeclare required sites
-in `expect` so skipping an assertion on every path fails the test. Use owned labels and
-call `verify.Fork.choose` directly for a numeric index kept across another suspension.
-On native targets this lets the compiler certify the index's origin. Use
-`fork_choose` and `fork_range` for immediate use. A `fork_flip` result can cross a
-suspension.
+Write the program in `run` and put shared logic in ordinary functions that
+declare `needs { verify.Fork }`. The driver installs the closed handler once in
+`fork_start`. Register required sites in `expect` so skipping an assertion on
+every path fails the test. The helpers borrow their labels and details. You can
+reuse the same string and keep a choice across later calls to `fork_choose`,
+`fork_range` or `fork_flip`.
 
 - **Check a fix.** Use `verify.fork(Payment {}, .{})` in a test to require a proof.
   Use `try_fork` to inspect a failure or an incomplete search.

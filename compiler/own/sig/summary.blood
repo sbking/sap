@@ -790,6 +790,13 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
     let kept: Vec<bool> = Vec.filled(pc, false)
     for i: u64 in 0..pc { if i < flow.copy_lost.len() && flow.copy_lost[i] { kept[i] = true } }
     // The arena this body lends from its caller, if it does: what a loan bumped from it publishes.
+    let raw_source = g.header.export_name.is_some()
+    for path in g.header.needs {
+        let row = blood.row_at(env, path) ?? continue
+        if env.sig_view(row.to_u64()).node is .Service { origin, foreign } && (foreign || origin == blood.STD_UNSAFE_ORIGIN) {
+            raw_source = true
+        }
+    }
     let arena = sg_arena_slot(env, g.header.needs)
     let stated = flow_has_result_from(g.header.from)
     let unique_defs: Option<Vec<Option<blood.cfg.OpId>>> = .None
@@ -816,6 +823,7 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
                 blood.cfg.Op.Pure { traps, .. } => if traps { total = false }
                 blood.cfg.Op.Call { callee, evidence, .. } => {
                     if callee is blood.Callee.SelfRef || callee is blood.Callee.Member { total = false }
+                    if !sg_clean_call(g, oracle, oi) { raw_source = true }
                     sg_fold(oracle, oi, mut total, mut deterministic, mut worker_sync, mut unshared_extern, mut host_reach, mut may_interrupt)
                     for ev in evidence {
                         unshared_extern = unshared_join(unshared_extern, sg_evidence_unshared(g.evidence, env, oracle.slot_sigs, oi.to_u32(), ev, 0)?)
@@ -838,7 +846,12 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
                         if !may_interrupt && sg_closure_may_interrupt(g, env, oracle, closure, mut cl_mi_seen, mut cl_mi_memo, oi.to_u32())? { may_interrupt = true; deterministic = false }
                     }
                 }
-                blood.cfg.Op.Intrinsic { .. } => sg_fold(oracle, oi, mut total, mut deterministic, mut worker_sync, mut unshared_extern, mut host_reach, mut may_interrupt)
+                blood.cfg.Op.Intrinsic { row } => {
+                    // Typed buffer moves and text validation expose no raw address.
+                    if blood.intrinsics.row_at(row).caps & blood.Cap.Unsafe.bit() != 0
+                        && !(row is .BufTake | .BufDropFrom | .BufIntoStrUnchecked | .StrFromUtf8Unchecked) { raw_source = true }
+                    sg_fold(oracle, oi, mut total, mut deterministic, mut worker_sync, mut unshared_extern, mut host_reach, mut may_interrupt)
+                }
                 _ => ()
             }
         }
@@ -965,23 +978,36 @@ priv fn summarize_body(g: blood.cfg.Cfg, env: blood.Sigs, domains: BodyDomains, 
     // A handler decides what each perform returns.
     if control_effects.len() != 0 { deterministic = false }
     let requires_scope = sg_requires_scope(g, env, domains, mode, flow, oracle)
-    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects, requires_scope }
+    let out = blood.FactsSig { hash: blood.zero_hash(), reads, changes, origins, total, deterministic, worker_sync, transient, lent_only, slot_bounds: sorted_slot_bounds(slot_bounds), result_origins: results, escapes, unshared_extern, host_reach, may_interrupt, control_effects, requires_scope, raw_source }
     out.hash = sig_hash(out)
     out
 }
 
-/// A frame can be detached only when every live value is independent of
-/// its caller. This is stronger than the ordinary suspension rule, which
-/// also permits external loans while their lender stays on the stack.
+/// Call-site provenance is independent of argument taint. Control
+/// callbacks have an enforced ceiling at their construction site.
+priv fn sg_clean_call(g: blood.cfg.Cfg, oracle: CalleeOracle, oi: u64) -> bool {
+    let .Call { callee } = g.ops.rows[oi] else { return false }
+    let si = oracle_sig_idx(oracle, oi)
+    if si == std.u32.MAX { return false }
+    let s = oracle.summaries[si.to_u64()]
+    if callee is .Local { local } && (local < g.header.param_count || sg_local_is_fn(g, local)) {
+        if s.control_effects.is_empty() || sg_local_is_fn(g, local) { return false }
+    }
+    !s.raw_source
+}
+
 priv fn sg_scoped_value(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, ty: blood.TyId) -> bool {
     if sg_ty_may_borrow(g, env, d, ty) { return true }
     let own = d.type_own[blood.Ordinal.index(ty)]
     own.has_closure || own.continuation.is_some() || own.is_scope_frame
 }
 
+/// A frame can be detached only when every live value is independent of
+/// its caller. This is stronger than the ordinary suspension rule, which
+/// also permits external loans while their lender stays on the stack.
 priv fn sg_requires_scope(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mode: ModeResult, flow: FlowResult, oracle: CalleeOracle) -> bool {
     if !g.blocks.rows.any({ b => b.term is .Fallible { abort: .Some } }) { return false }
-    let live = solve_live(g, d, mode, flow, oracle)
+    let live = solve_live(g, d, mode, flow, oracle, true)
     let nl = g.locals.rows.len()
     for bid in mode.rpo.order {
         let bi = blood.Ordinal.index(bid)
@@ -994,17 +1020,36 @@ priv fn sg_requires_scope(g: blood.cfg.Cfg, env: blood.Sigs, d: BodyDomains, mod
             .Call { callee, args } => {
                 // Dynamic and borrowed callbacks cannot prove a closed
                 // environment. Named calls propagate the proof by summary.
-                if callee is .Op || (callee is .Local { local } && (local < g.header.param_count || sg_local_is_fn(g, local))) { return true }
+                if callee is .Local { local } && (local < g.header.param_count || sg_local_is_fn(g, local)) { return true }
+                if callee is .Op { slot, op } {
+                    // Each implementation and default is checked against the
+                    // declaration in body_verify_impl_ops before publication.
+                    let row = blood.row_at(env, blood.SlotPath { slots: [slot] }) ?? return true
+                    let .Trait { ops } = env.sig_view(row.to_u64()).node else { return true }
+                    if op.to_u64() >= ops.len() || ops[op.to_u64()].needs.is_empty() { return true }
+                }
                 let si = oracle_sig_idx(oracle, oi)
                 if si == std.u32.MAX || oracle.summaries[si.to_u64()].requires_scope { return true }
                 if oi < oracle.call_captures.len() && !oracle.call_captures[oi].is_empty() { return true }
                 for ai in 0..args.len() {
                     let ty = sg_arg_ty(g, args[ai])
                     let binder = check_arg_binder(g, oracle, id, ai, args.len())
+                    if binder is .View && suspend_reads_end(g, oracle, oi) { continue }
+                    // A moved abstract input is checked at the implementation.
+                    // If retained by this frame, it still fails the live check below.
+                    if binder is .Move && callee is .Op && g.type_node(ty) is .Some(.Param) { continue }
                     if binder is .Mut || (binder is .View && !flow_by_value(g, d, ty)) || sg_scoped_value(g, env, d, ty) { return true }
                 }
             }
-            .EffectPerform => ()
+            .EffectPerform { args } => {
+                // Unlike a call argument, an operation payload is itself
+                // delivered across the suspension.
+                for ai in 0..args.len() {
+                    let ty = sg_arg_ty(g, args[ai])
+                    let binder = check_arg_binder(g, oracle, id, ai, args.len())
+                    if binder is .Mut || (binder is .View && !flow_by_value(g, d, ty)) || sg_scoped_value(g, env, d, ty) { return true }
+                }
+            }
             _ => return true
         }
         if suspension_loan(live, flow.loans, oi, .Closed).is_some() { return true }

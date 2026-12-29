@@ -423,8 +423,10 @@ priv fn item_sig_one(d: blood.Def, p: blood.Presentation, q: blood.Presentation,
     member_attrs(d, q, op.attrs, op_scope, mut o)?; if op.target_mask != inherited_mask { target_mask_attr(mut o, op.target_mask, false)? }; extern_binding_attr(mut o, op.symbol); if op.private { put(mut o, "${keyword_text(blood.Keyword.Priv)} ") }
     let level = if body is .Some { 0u64 } else { base }
     put(mut o, "${keyword_text(blood.Keyword.Fn)} "); put(mut o, escape_ident(op.name)); item_generics(d, q, op.generics, own, mut o)?; item_params_ptr(d, q, op.params, base, level, op.variadic_from, op.ptr_params, mut o)?
-    let ret_has_tail = from_starts_braced(op.from_clause) || (op.from_clause.rows.len() == 0 && op.errors.len() > 0)
-    item_return(d, q, op.ret, ret_has_tail, mut o)?; print_from(q, op.from_clause, base, level, op.params.len(), mut o)?; item_wiring(d, q, blood.ContextWord.Fails, op.errors, mut o)?
+    let ret_has_tail = from_starts_braced(op.from_clause) || (op.from_clause.rows.len() == 0 && op.services.is_empty() && op.errors.len() > 0)
+    item_return(d, q, op.ret, ret_has_tail, mut o)?; print_from(q, op.from_clause, base, level, op.params.len(), mut o)?
+    item_needs(d, q, op.services, mut o)?
+    item_wiring(d, q, blood.ContextWord.Fails, op.errors, mut o)?
     if body is .Some(value) {
         put(mut o, " ")
         print_braced(d, q, value, mut o)?

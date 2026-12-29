@@ -260,7 +260,6 @@ priv fn live_note_partial(mut result: LiveResult, at: blood.cfg.Point) {
     if result.enum_drop_partial is .None { result.enum_drop_partial = Option.Some(at) }
 }
 /// Read-only inputs and bitset strides shared across the phases of `solve_live`.
-@derive(Copy)
 priv struct LiveSolveCtx {
     priv g: view blood.cfg.Cfg
     priv domains: view BodyDomains
@@ -270,6 +269,7 @@ priv struct LiveSolveCtx {
     priv hw: u64
     priv ow: u64
     priv lw: u64
+    priv detached: bool
 }
 priv struct LiveHolderSolved { priv reserved_exit: Vec<u64>, priv hbuf: Vec<u64>, priv rbuf: Vec<u64> }
 priv struct LiveLoanScratch { priv hp: Vec<u64>, priv vp: Vec<u64>, priv rp: Vec<u64>, priv holders: LiveBits, priv pending: LiveBits, priv values: Vec<u64> }
@@ -312,7 +312,7 @@ priv fn live_solve_holder_reserved(ctx: LiveSolveCtx, eligible: Vec<bool>, mut r
         let b = blood.Ordinal.index(bid)
         for k in 0..ctx.hw { hgk.kill[k] = 0u64; hgk.gen[k] = 0u64 }
         for k in 0..ctx.lw { rgk.kill[k] = 0u64; rgk.gen[k] = 0u64 }
-        live_term(ctx.g, ctx.domains, ctx.flow, ctx.g.blocks.rows[b].term, mut hgk)
+        live_term(ctx.g, ctx.domains, ctx.flow, ctx.g.blocks.rows[b].term, mut hgk, ctx.detached)
         let i = ctx.g.blocks.rows[b].ops.len()
         while i > 0 {
             i -= 1
@@ -354,7 +354,7 @@ priv fn live_trace_block_loans(ctx: LiveSolveCtx, b: u64, eligible: Vec<bool>, h
     for k in 0..ctx.hw { sc.holders.bits[k] = holder_exit[b * ctx.hw + k] }
     for k in 0..vw { sc.values[k] = ctx.mode.live_val.exit_words[b * vw + k] }
     for k in 0..ctx.lw { sc.pending.bits[k] = reserved_exit[b * ctx.lw + k] }
-    live_term(ctx.g, ctx.domains, ctx.flow, ctx.g.blocks.rows[b].term, mut sc.holders)
+    live_term(ctx.g, ctx.domains, ctx.flow, ctx.g.blocks.rows[b].term, mut sc.holders, ctx.detached)
     mode_term_gen(ctx.g, ctx.g.blocks.rows[b], mut sc.values)
     live_save(mut sc.hp, n * ctx.hw, sc.holders.bits)
     live_save(mut sc.vp, n * vw, sc.values)
@@ -480,6 +480,23 @@ priv fn live_solve_owner_liveness(ctx: LiveSolveCtx, groups: Vec<Option<OwnPathI
     }
     let LiveGenKill { gen: obuf, .. } = move ogk
     let (owner_entry, owner_exit) = mode_solve_backward(ctx.mode.rpo, bcount, ctx.ow, okill, ogen)
+    // A suspending call can leave through the abort ladder before any
+    // after-call drops run. Keep the last-read owners (including lenders)
+    // until the two successors, so both paths discharge the same cleanup.
+    // These inputs are already live before the call. Their loans still
+    // end at the call, independently of the owner's drop point.
+    let cleanup = LiveBits { bits: Vec.filled(ctx.ow, 0u64) }
+    for bid in ctx.mode.rpo.order {
+        let bi = blood.Ordinal.index(bid)
+        let block = ctx.g.blocks.rows[bi]
+        if !(block.term is .Fallible { abort: .Some }) || block.ops.is_empty() { continue }
+        let id = block.ops[block.ops.len() - 1]
+        let oi = blood.Ordinal.index(id)
+        if !suspend_reads_end(ctx.g, ctx.oracle, oi) { continue }
+        for k in 0..ctx.ow { cleanup.bits[k] = before_owner[oi * ctx.ow + k] }
+        live_owner_reverse(ctx.g, ctx.domains, groups, no_replace_keep, ctx.flow, id, mut cleanup)
+        live_or(mut owner_exit, bi * ctx.ow, cleanup.bits, 0, ctx.ow)
+    }
     result.owner_entry = move owner_entry
     result.owner_exit = move owner_exit
     LiveOwnerTables { before_owner, term_owner, mut_param_mask, obuf }
@@ -561,7 +578,7 @@ priv fn live_emit_all_drops(ctx: LiveSolveCtx, dctx: LiveDropCtx, unreach: Vec<b
         }
     }
 }
-priv fn solve_live(g: blood.cfg.Cfg, domains: BodyDomains, mode: ModeResult, flow: FlowResult, oracle: CalleeOracle) -> LiveResult {
+priv fn solve_live(g: blood.cfg.Cfg, domains: BodyDomains, mode: ModeResult, flow: FlowResult, oracle: CalleeOracle, detached: bool = false) -> LiveResult {
     let cur = flow_cursor(g, domains, flow.slabs, g.entry)
     let bcount = g.blocks.rows.len()
     let ocount = g.ops.rows.len()
@@ -576,7 +593,7 @@ priv fn solve_live(g: blood.cfg.Cfg, domains: BodyDomains, mode: ModeResult, flo
         after_op_active: Vec.filled(ocount * lw, 0u64), term_active: Vec.filled(bcount * lw, 0u64),
         loan_ends: Vec.filled(flow.loans.metas.len(), Vec.new<blood.cfg.Point>()), owner_drops: []
     }
-    let ctx = LiveSolveCtx { g, domains, mode, flow, oracle, hw, ow, lw }
+    let ctx = LiveSolveCtx { g, domains, mode, flow, oracle, hw, ow, lw, detached }
     let read_words: Vec<LiveReadWord> = []
     if lw != 0 {
         let nloc = flow.slabs.num_locals.to_u64()

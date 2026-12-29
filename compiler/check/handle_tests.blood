@@ -609,3 +609,16 @@ test "closed handlers reject escaping failures and a scoped token in an owned sl
     let bad = "${HT_ASK}fn run(move k: std.effect.Resume<u64, u64>) -> std.effect.OwnedCont<u64, u64> { move k }"
     assert ht_std_refusal(bad) is .Some(.TypeMismatch)
 }
+
+test "trait controls are required at a bound call and checked per implementation" {
+    let source = "${HT_GEN}trait Runner { fn run(move x: Self) needs { Gen } }\n"
+    let call = "Runner.run(move x)"
+    let src = "${source}fn go<T: Runner>(move x: T) needs { Gen } { $call }"
+    let f = ht_source(src)?
+    assert f.cfg.blocks.rows.any({ block => block.term is .Fallible { abort: .Some } })
+    assert ht_std_refusal("${source}fn go<T: Runner>(move x: T) { $call }") is .Some(.ServiceWiring)
+    let head = "${source}struct X {}\nimpl Runner for X { fn run(move x: X)"
+    assert cs_check_with_impls("$head needs { Gen } { Gen.stop() } }") == "ok"
+    assert cs_check_with_impls("$head {} }") == "ok"
+    assert cs_check_with_impls("${HT_GEN}trait Plain { fn run(x: Self) }\nstruct X {}\nimpl Plain for X { fn run(x: X) needs { Gen } { Gen.stop() } }") == "rej:type_mismatch"
+}

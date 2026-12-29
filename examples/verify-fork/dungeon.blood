@@ -37,20 +37,20 @@ priv fn solvable(corridors: u64, key: u64) -> bool {
 priv fn dungeon() needs { verify.Fork } {
     // Start with three vertical halls. Each bridge must cross a different
     // gap. Building them in the opposite order gives the same map.
-    let first = verify.Fork.choose("bridge", 4)
-    let second = verify.Fork.choose("bridge", 4)
+    let first = verify.fork_choose("bridge", 4)
+    let second = verify.fork_choose("bridge", 4)
     verify.fork_assume(first % 2 != second % 2)
     let halls = 0b1110000u64 | (1u64 << first) | (1u64 << second)
     verify.fork_dedup("halls", halls)
 
-    let extra = verify.Fork.choose("shortcut or stop", 5)
+    let extra = verify.fork_choose("shortcut or stop", 5)
     let corridors = halls
     if extra < 4 {
         verify.fork_assume(halls & (1u64 << extra) == 0)
         corridors |= 1u64 << extra
     }
     verify.fork_dedup("corridors", corridors)
-    let key = 1 + verify.Fork.choose("key room", 4)
+    let key = verify.fork_range("key room", 1, 4)
     verify.fork_always("exit_reachable_with_key", solvable(corridors, key), "broken route")
     verify.fork_sometimes("has_shortcut_loop", corridors != halls)
     // A lossless layout ID lets the caller draw the last accepted map.

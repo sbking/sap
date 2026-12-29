@@ -181,3 +181,14 @@ test "portable body and schema ids survive function table order and type renumbe
     assert before.sites.len() == after.sites.len()
     for i in 0..before.sites.len() { assert before.sites[i].schema == after.sites[i].schema }
 }
+
+test "portable projection rejects raw results even when their integer type has a codec" {
+    let m = portable_fixture(41)
+    m.functions[1].function.blocks[0].insts[0].op = .Call { dst: 0, callee: 3, args: [] }
+    m.functions[3].function.raw_source = true
+    let unsafe_result = portable_registry(m)
+    assert unsafe_result.roots.is_empty() && unsafe_result.rejected[0].reason == .Borrow
+    m.functions[3].function.raw_source = false
+    m.functions[1].function.clean_results = [0]
+    assert portable_registry(m).roots.len() == 1
+}

@@ -147,6 +147,9 @@ priv fn portable_root(
                 _ => fail issue.clone()
             }
         }
+        // Give typed field and payload rejections priority. Raw addresses
+        // disguised as integers have a codec but no safe frame provenance.
+        if layout.has_errors { fail PortableIssue { reason: .Borrow, ..issue.clone() } }
     }
     // The body returns its unhandled result. The operation's continuation
     // returns the dispatcher's result, which may be a linear recursive step.

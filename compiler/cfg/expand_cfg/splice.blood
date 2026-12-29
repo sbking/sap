@@ -7,8 +7,8 @@ namespace blood.cfg;
 /// Drop the call at k. The graph scan holds its unread suffix separately;
 /// a copied formal is split immediately, with its suffix still in the block.
 /// Only the last operation owns a Fallible terminator. Require the splice to
-/// retain its abort destination before removing that edge. A formal's own
-/// call has no control row, so it cannot supply an abort destination.
+/// retain its abort destination before removing that edge, including
+/// the call of a formal that declares a control effect.
 priv fn x_split(mut d: XG, bi: u64, k: u64, remaining: u64, abort: Option<BlockId> = .None) -> (BlockId, Vec<XCatch>) fails { ExpandCfgStop } {
     let n = d.blocks[bi].ops.len()
     if k >= n { fail x_bad() }
@@ -619,7 +619,8 @@ priv fn x_splice_map_locals(mut x: XOut, mut d: XG, mut m: XMap, bi: u64, src: C
         if param && formals.contains(blood.Ordinal.of(li)) {
             let lit = x_closure_arg(d, args[li]) ?? fail x_needs_callee(callee_def, "${label} takes a callback here that is not a block literal", site)
             let cl = x.closures.rows[blood.Ordinal.index(lit.1)]
-            if cl.body.has_control() && (cl.inline is .None || !x_formal_direct_splice_ok(src, li)) {
+            let repeated = x_static_control(cl)
+            if cl.body.has_control() && ((!repeated && cl.inline.is_none()) || !x_formal_direct_splice_ok(src, li, repeated)) {
                 fail x_needs_callee(callee_def, X_CONTROL_MSG, site)
             }
             let top_calls: Vec<OpId> = []
@@ -636,7 +637,7 @@ priv fn x_splice_map_locals(mut x: XOut, mut d: XG, mut m: XMap, bi: u64, src: C
                     }
                 }
             }
-            if top_calls.len() + closure_calls > 1 && !(closure_calls == 0 && x_same_defer_call_copies(src, top_calls)) {
+            if !repeated && top_calls.len() + closure_calls > 1 && !(closure_calls == 0 && x_same_defer_call_copies(src, top_calls)) {
                 fail x_needs_callee(callee_def, "${label} calls its block more than once; only one call of a block expands so far", site)
             }
             let _ = d.dead.insert(lit.0)
@@ -952,7 +953,7 @@ priv fn x_copy_body_splice_one(mut x: XOut, mut d: XG, src: Cfg, m: XMap, c: XCo
 @derive(Copy)
 priv enum XSpliceCap { DeferToCaller, TrackInline }
 
-priv struct XBlockSplice { priv cl: CfgClosure, priv span: Option<u32>, priv cont: BlockId, priv slot: PlaceId, priv inner_catches: Vec<XCatch>, priv c: XCopied }
+priv struct XBlockSplice { priv cl: CfgClosure, priv span: Option<u32>, priv cont: BlockId, priv slot: PlaceId, priv inner_catches: Vec<XCatch>, priv abort: Option<BlockId>, priv c: XCopied }
 
 /// Shared prologue and body copy for splicing block literal `closure` at `call`: checks arity,
 /// splits `call`'s block, aliases/binds formals, allocates the join slot, copies `cl.body`, and
@@ -975,7 +976,8 @@ priv fn x_splice_block_copy(mut x: XOut, mut d: XG, call: OpId, closure: blood.C
     }
     let m = XMap { locals: [XLocal.Local { id: blood.Ordinal.of(i) } for i: u64 in 0..x.locals.rows.len()] }
     let binds: Vec<XBind> = []
-    let (cont, inner_catches) = x_split(mut d, bi, at.1, 0)?
+    let abort = if at.1 + 1 == d.blocks[bi].ops.len() && d.blocks[bi].term is .Fallible { abort: edge } { edge } else { Option<BlockId>.None }
+    let (cont, inner_catches) = x_split(mut d, bi, at.1, 0, abort)?
     for j: u64 in 0..args.len() {
         let p = cl.params[j]
         let ty = x.locals.rows[blood.Ordinal.index(p)].ty
@@ -992,7 +994,7 @@ priv fn x_splice_block_copy(mut x: XOut, mut d: XG, call: OpId, closure: blood.C
     let c = x_copy(mut x, mut d, cl.body, m, Vec.filled(cl.body.blocks.rows.len(), true), Option<XCopied>.None, call_suppressed)?
     d.blocks[bi].term = Term.Goto { to: x_bl(c, cl.body.entry) }
     d.blocks[bi].term_span = span
-    XBlockSplice { cl, span, cont, slot, inner_catches, c }
+    XBlockSplice { cl, span, cont, slot, inner_catches, abort, c }
 }
 
 priv fn x_fill_landing(mut d: XG, mut catches: Vec<XCatch>, ci: u64, trace: Trace, bb: BlockId, span: Option<u32>, value: TempId) -> BlockId {
@@ -1186,6 +1188,7 @@ priv fn x_splice_block(mut x: XOut, mut d: XG, mut w: XWire, src: Cfg, abort: Op
                 let spec = XNonlocalSpec { meta: s.cl.inline, step, kind, value: v, bb, span: bs }
                 Option.Some { value: x_nonlocal(mut x, mut d, mut w, src, abort, spec, mut chain)? }
             }
+            Term.Abort if s.abort.is_some() => s.abort
             Term.Abort => {
                 // The literal's own unwind is complete. Bypass all catches,
                 // but take the helper's Unwinding chain before leaving it.

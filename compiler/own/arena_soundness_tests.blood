@@ -51,9 +51,9 @@ priv fn asr_service_op(env: blood.Sigs, name: str) -> Option<blood.SigOp> {
     Option.None
 }
 
-test "arena soundness: a layer op cannot fill a caller's mut formal from the arena and impl needs are banned" {
+test "arena soundness: a layer op cannot fill a caller's mut formal from the arena and an impl cannot request an arena" {
     let bad = "trait Fill { fn fill(w: Self, mut out: [u64]); }\nstruct F {}\nimpl Fill for F { fn fill(w: Self, mut out: [u64]) needs { std.mem.Arena } { out = std.slice.new<u64>(4, 0) } }\n"
-    assert compile_probe_closed("${ASR_STD}${bad}", "")?.verdict == "resolve:old_syntax"
+    assert compile_probe_closed("${ASR_STD}${bad}", "")?.verdict == "sig:type_mismatch"
     let t = "service Fill { fn fill(mut out: [u64]); }\nlayer Lay: Fill needs { std.mem.Arena } { fn fill(mut out: [u64]) { out = std.slice.new<u64>(4, 0) } }\n"
     let p = compile_probe_closed("${ASR_STD}${t}", "")?
     let facts = check_body_full(p.cfg, p.env, p.callees, Option<u32>.None)?
@@ -63,7 +63,7 @@ test "arena soundness: a layer op cannot fill a caller's mut formal from the are
 
 test "arena soundness: an impl op cannot declare needs { Arena }" {
     let t = "trait Make { fn make(w: Self) -> [u64] }\nstruct M {}\nimpl Make for M { fn make(w: Self) -> [u64] needs { std.mem.Arena } { std.slice.new<u64>(4, 99) } }\n"
-    assert compile_probe_closed("${ASR_STD}${t}", "")?.verdict == "resolve:old_syntax"
+    assert compile_probe_closed("${ASR_STD}${t}", "")?.verdict == "sig:type_mismatch"
 }
 
 test "arena soundness: a layer op cannot return arena storage its service op cannot name" {
@@ -105,7 +105,7 @@ test "arena soundness: a read sibling that opens no pair cannot suppress the liv
 
 test "arena soundness: a layer op may bump the arena its body was lent and keep none of it" {
     let bad = "trait Sum { fn sum(w: Self) -> u64; }\nstruct T { n: u64 }\nimpl Sum for T { fn sum(w: Self) -> u64 needs { std.mem.Arena } { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] + w.n } }\n"
-    assert compile_probe_closed("${ASR_STD}${bad}", "")?.verdict == "resolve:old_syntax"
+    assert compile_probe_closed("${ASR_STD}${bad}", "")?.verdict == "sig:type_mismatch"
     let t = "service Sum { fn sum(n: u64) -> u64; }\nlayer SumLay: Sum needs { std.mem.Arena } { fn sum(n: u64) -> u64 { let s: [u64] = std.slice.new<u64>(2, 7)\n s[0] + n } }\n"
     let p = compile_probe_closed("${ASR_STD}${t}", "")?
     assert p.verdict == "accepted"

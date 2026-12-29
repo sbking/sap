@@ -10,6 +10,16 @@ priv fn aa_probe(src: str, want: str) -> ProbeBody fails { std.Malformed, NotFou
     compile_probe_closed("${STRICT_STD}${AA_HDR}${src}", want)?
 }
 
+test "a scalar forwarded from atomic_addr stays a raw source across helper boundaries" {
+    let p = aa_probe("""
+fn address(b: Boxed) -> u64 { box_addr(b) }
+fn forwarded(b: Boxed) -> u64 { address(b) }
+""", ".forwarded")?
+    assert p.verdict == "accepted"
+    let body = check_body_full(p.cfg, p.env, p.callees, .None)?
+    assert body.facts.sig.raw_source
+}
+
 test "atomic_addr with Use.Mut rejects a live view str directly" {
     assert aa_probe("fn bad_lit() -> u64 { let s: str = \"hi\"; let v: view str = s; let _ = str_slot_addr(mut s); v.len }", ".bad_lit")?.verdict == "live_view"
     assert aa_probe("fn bad_heap() -> u64 { let s: str = std.text.concat(\"a\", \"b\"); let v: view str = s; let _ = str_slot_addr(mut s); v.len }", ".bad_heap")?.verdict == "live_view"

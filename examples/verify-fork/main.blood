@@ -27,20 +27,11 @@ impl verify.ForkProgram for Program {
         }
     }
 
-    fn start(move p: Program) -> verify.ForkStep {
-        handle closed {
-            match move p {
-                .Dungeon => dungeon()
-                .Deck { hand, hp, energy, goal } => combat(move hand, move hp, move energy, move goal)
-                .Lease { enforce_fencing, dedup } => lease(move enforce_fencing, move dedup)
-            }
-        } with verify.Fork {
-            return(_v) => verify.ForkStep.done()
-            choose(label, count, k) => verify.ForkStep.choose(move label, count, move k)
-            reach(kind, name, ok, detail, k) => verify.ForkStep.reach(kind, move name, ok, move detail, move k)
-            guide(name, value, dir, k) => verify.ForkStep.guide(move name, value, dir, move k)
-            dedup(tag, hash, k) => verify.ForkStep.dedup(move tag, hash, move k)
-            fail(op, kind, detail, k) => verify.ForkStep.fail(move op, move kind, move detail, move k)
+    fn run(move p: Program) needs { verify.Fork } {
+        match move p {
+            .Dungeon => dungeon()
+            .Deck { hand, hp, energy, goal } => combat(move hand, move hp, move energy, move goal)
+            .Lease { enforce_fencing, dedup } => lease(move enforce_fencing, move dedup)
         }
     }
 }

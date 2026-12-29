@@ -44,16 +44,7 @@ impl verify.ForkProgram for Scenario {
         }
     }
 
-    fn start(move p: Scenario) -> verify.ForkStep {
-        handle closed { exercise(move p) } with verify.Fork {
-            return(_v) => verify.ForkStep.done()
-            choose(label, count, k) => verify.ForkStep.choose(move label, count, move k)
-            reach(kind, name, ok, detail, k) => verify.ForkStep.reach(kind, move name, ok, move detail, move k)
-            guide(name, value, dir, k) => verify.ForkStep.guide(move name, value, dir, move k)
-            dedup(tag, hash, k) => verify.ForkStep.dedup(move tag, hash, move k)
-            fail(op, kind, detail, k) => verify.ForkStep.fail(move op, move kind, move detail, move k)
-        }
-    }
+    fn run(move p: Scenario) needs { verify.Fork } { exercise(move p) }
 }
 
 priv fn exercise(move p: Scenario) needs { verify.Fork } {
@@ -75,7 +66,7 @@ priv fn exercise(move p: Scenario) needs { verify.Fork } {
             if bug && x == 10 { verify.fork_fail("grid", "edge", "fell off the right edge") }
         }
         .Ranked { dir, bug } => {
-            let n = verify.Fork.choose("rank", 6)
+            let n = verify.fork_range("rank", 0, 5)
             if dir is .Maximize { verify.fork_maximize("score", n.to_i64()) }
             else { verify.fork_minimize("score", n.to_i64()) }
             let _ = verify.fork_flip("expand")
@@ -120,7 +111,7 @@ priv fn exercise(move p: Scenario) needs { verify.Fork } {
             else { verify.fork_always("ready", true, "unrelated detail") }
         }
         .Join { reject, delay } => {
-            let route = verify.Fork.choose("route", 4)
+            let route = verify.fork_choose("route", 4)
             if route == 3 { return }
             if route == 2 {
                 verify.fork_sometimes("hit", true)
@@ -152,7 +143,7 @@ priv fn exercise(move p: Scenario) needs { verify.Fork } {
             verify.fork_dedup("protocol", 42)
             verify.fork_maximize("term", 7)
             if verify.fork_flip("resend") {
-                verify.fork_fail("commit", "duplicate", move payload)
+                verify.fork_fail("commit", "duplicate", payload)
             }
         }
         .Limits => {
@@ -498,4 +489,24 @@ test "strict replay checks choice labels, widths, indices and both ends of the t
     let no_clone = verify.try_fork_once(protocol(), freeze_key: .Some([1]))
     assert no_clone.verdict is .Unknown { reason: .InvalidSpec, .. }
     verify.fork_start(protocol()).abort()
+}
+
+priv struct Labeled { label: str }
+
+impl verify.ForkProgram for Labeled {
+    fn run(move p: Labeled) needs { verify.Fork } {
+        let first = verify.fork_choose(p.label, 3)
+        let second = verify.fork_range(p.label, 7, 8)
+        verify.fork_always(p.label, first + second != 10, "ten")
+    }
+}
+
+test "a program can reuse a borrowed label and restore the first choice at the second" {
+    let label = "a label long enough to live outside inline storage"
+    let steps: Vec<verify.ForkDecision> = [verify.ForkDecision { label: label.clone(), choice: 2, count: 3 }]
+    let capsule = verify.fork_freeze_at(Labeled { label: label.clone() }, steps.view_of(), 1, "key")?
+    let seven = verify.fork_probe_from(capsule, "key", 0, .{})?
+    seven.verdict.assert_proved()
+    let eight = verify.fork_probe_from(capsule, "key", 1, .{})?
+    assert eight.verdict is .Violated
 }
