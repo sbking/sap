@@ -8,7 +8,7 @@ test "BFS finds the first stale write and no shorter schedule can fail" {
     let run = race()
     caught(run).assert_caught()
     assert run.verdict is .Violated { witness: .Trace { steps, .. }, .. } &&
-        schedule(steps.view_of()) == "A acquire -> A GC pause -> A TTL expires -> B acquire -> B write -> A write"
+        schedule(steps.view_of()) == "A acquire -> A stall -> A TTL expires -> B acquire -> B write -> A write"
     assert run.capsule is .Some(saved) && saved.at_step == 5 && saved.prefix.len() == 5
 }
 

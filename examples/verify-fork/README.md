@@ -1,7 +1,7 @@
 # Stop one decision before the stale write
 
 ```text
-A acquire -> A GC pause -> A TTL expires -> B acquire -> B write -> A write
+A acquire -> A stall -> A TTL expires -> B acquire -> B write -> A write
 ```
 
 B has already written with token 2. A wakes up holding token 1. Should A send its

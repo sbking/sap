@@ -25,7 +25,7 @@ priv fn event_names(events: [Event]) -> str {
         let client = if e.who == 0 { "A" } else { "B" }
         let action = match e.action {
             .Acquire => "acquire"
-            .Pause => "GC pause"
+            .Pause => "stall"
             .Expire => "TTL expires"
             .Write => "write"
             .Cancel => "cancel"

@@ -69,7 +69,7 @@ function checkRun(args, verdict, branches, completed, rejected, dedup_hits, prun
 
 const race = checkRun([0], 'Violated', 49, 1, 0, 8, 0, 6)
 const actions = trace => trace.map(s => s.action)
-assert.deepEqual(actions(race.trace), ['A acquire', 'A GC pause', 'A TTL expires', 'B acquire', 'B write', 'A write'])
+assert.deepEqual(actions(race.trace), ['A acquire', 'A stall', 'A TTL expires', 'B acquire', 'B write', 'A write'])
 assert.deepEqual(race.trace.map(s => s.lease.stored), [0, 0, 0, 0, 2, 1])
 assert.deepEqual(race.trace.map(s => s.lease.active), [1, 1, 0, 2, 2, 2])
 for (const step of race.trace) {
