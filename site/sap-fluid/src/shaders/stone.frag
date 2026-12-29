@@ -48,6 +48,17 @@ void main() {
     color += (.003+ .075*polish)*(black*.35+.09)*ambient;
     // Honed edge flashes on the radius, kept off the matte flat.
     color += vec3(.95,.91,.83)*(.039+.47*(1.-black))*sky*(1.-abs(normal0.y))*sun*NdotL;
+    if (black>.0 && bronze<.5 && abs(bank)<.08) {
+        // Sample just inside the fluid, since the wall itself is a dry cell.
+        vec4 liquid = texture2D(state,at+normal0.xz*cell*1.4/domain);
+        float level = -.018+.126*(liquid.r-1.)+.018*(cut.r-.5);
+        float film = black*smoothstep(.25,.78,liquid.a)*smoothstep(.1,.64,liquid.r)
+                   * (1.-smoothstep(.014,.085,local.y-level)) * exp(-21.*abs(bank));
+        float roughness = .15;
+        vec3 wetR = reflect(-eye,normalize(mix(N,normal0,.76)));
+        float glint = sheen(wetR,vec3(-.72,.41,-.63),4./(roughness*roughness),.001);
+        color = mix(color,color*.46+vec3(.009,.0007,.001)+glint*.19,film);
+    }
     if (bronze>.5) {
         float brush = random(vec2(floor(local.x*72.),floor(local.z*680.)));
         vec3 metal = mix(vec3(.463,.204,.077),vec3(.318,.295,.253),black);

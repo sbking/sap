@@ -16,6 +16,70 @@ float foam(vec2 coords, vec2 velocity, float time) {
     vec2 p = coords - velocity*fract(time)*.22;
     return bubble(p*3.9)+.67*bubble(p*9.1);
 }
+
+// A narrow strip light seen in reflection. Filter its footprint, conserving
+// energy as a glint narrows below a pixel at the side of a stream.
+float filament(float offset, float width) {
+    float blur = .4*fwidth(offset);
+    float radius = sqrt(width*width+blur*blur);
+    return width/radius * exp(-offset*offset/(radius*radius));
+}
+
+vec3 blood(vec4 water, float dist, vec2 grad, vec2 wave, vec2 p, vec2 splash,
+           float impact, vec3 V, float sun) {
+    // Continue the surface frame around the lip using the sheet's arc,
+    // where vertical displacement alone would leave a horizontal crease.
+    float roll = cascade*smoothstep(0.,.26,st.y);
+    float strand = cascade*smoothstep(.16,.38,st.y);
+    vec2 velocity = mix(water.gb,vec2(0.,3.),roll);
+    vec2 along = velocity/max(2.,length(velocity));
+    vec2 across = vec2(along.y,-along.x);
+    float bank = max(0.,-dist);
+    float edge = exp(-15.*bank);
+    // Broad, smooth swells stretched along the current. Surface tension
+    // suppresses the fine relief visible through the translucent sap.
+    float drift = 3.2*p.y+1.1*p.x-clock*1.55;
+    float warp = sin(3.6*p.x+.97*p.y+.68*cos(drift));
+    float pleat = sin(6.7*p.x-1.8*p.y+warp+.83*sin(drift));
+    float fold = .19*cos(drift+.88*warp);
+    vec2 detail = across*(.053*pleat+.055*fold)+along*(.029*cos(drift+warp));
+    vec2 slope = grad*(.64*edge-.06*sqrt(edge))+.11*wave+detail;
+    slope += .075*splash+impact*.09*vec2(pleat,warp);
+    vec3 N = normalize(mix(vec3(-slope.x,1.,-slope.y),
+                           surface+vec3(-detail.x,detail.y,0.),roll));
+    float ndv = clamp(dot(N,V),0.,1.);
+    vec3 R = reflect(-V,N);
+    float fresnel = .028+.972*pow(1.-ndv,5.);
+
+    // The absorbing path lengthens into the trough. At the waterfall it
+    // follows the shrinking chord of the ribbon instead of the channel bed.
+    float chord = smoothstep(.14,.82,ndv);
+    float path = mix(.24+1.13*(1.-exp(-11.*bank)),.115+1.47*chord,roll);
+    float crest = min(1.,length(splash)*1.55);
+    float film = clamp(water.r,.55,1.35)*(.96+.08*pleat+.43*fold-.49*crest-.17*impact);
+    float bloodThickness = max(.32,path*film/max(.35,ndv));
+    vec3 transmission = exp(-vec3(1.15,11.5,13.)*bloodThickness);
+    float thin = mix(edge,1.-chord,roll);
+    float scatter = (.77*thin+.63*crest+.55*impact+.16*strand)*(.76+.24*sun);
+    vec3 body = vec3(.334,.068,.108)*transmission*(.76+.24*sun)
+              + vec3(.083,.001,.006)*scatter + vec3(.0033,.00055,.0013);
+
+    // Keep the illuminants low and grazing. Only the narrow side lights
+    // continue down the falling ribbon, never a white arc across its face.
+    float roughness = .03;
+    vec3 gx = dFdx(N), gy = dFdy(N);
+    float variance = min(.032,.19*(dot(gx,gx)+dot(gy,gy)));
+    float key = sheen(R,lightDir,4./(roughness*roughness),variance);
+    float bankLight = .86*sheen(R,vec3(-.593,.483,-.645),950.,variance)
+                    + .62*sheen(R,vec3(-.17,.52,-.84),770.,variance)
+                    + .53*filament(R.y+.16*R.z-.245,.019)*smoothstep(.13,.54,-R.x);
+    float sideLight = filament(R.x+.24*R.y-.57*R.z,.027)
+                    + .33*filament(R.x-.33*R.y+.78*R.z,.041);
+    float sky = .017+.19*sheen(R,vec3(-.77,.45,-.78),36.,variance);
+    float reflection = sky+21.*key*sun+13.*bankLight*(1.-roll)+1.25*sideLight*strand;
+    return body*(1.-fresnel)+vec3(1.,.977,.964)*fresnel*reflection;
+}
+
 void main() {
     vec4 map = texture2D(channels,flowUv);
     vec4 water = texture2D(state,flowUv);
@@ -49,15 +113,17 @@ void main() {
     vec2 eddy = vec2(texture2D(stone,wind*.088).r,texture2D(stone,.069*wind.yx).r)-.5;
     slope += eddy*.095;
     float impact = 0.;
+    vec2 splash = vec2(0.);
     if (!fall && tier>0. && local.z<1.4) {
         for (int i=0;i<6;i++) {
             vec2 delta = local.xz-mouth[i].xy;
             float radius = length(delta);
             float contact = exp(-radius*4.3);
-            slope += delta/(radius+.003)*contact*(.58+.83*sin(radius*31.-clock*6.5+3.*sin(delta.x*23.+clock*4.)));
+            splash += delta/(radius+.003)*contact*(.58+.83*sin(radius*31.-clock*6.5+3.*sin(delta.x*23.+clock*4.)));
             impact += contact;
         }
     }
+    slope += splash;
     vec3 N = normalize(vec3(-slope.x,1.,-slope.y));
     if (fall) {
         N = normalize(mix(N,surface+vec3(ripple.x,ripple.y,ripple.x)*.82,bend));
@@ -67,7 +133,7 @@ void main() {
     float fresnel = .036+.964*pow(1.-clamp(dot(N,V),.0,1.),5.);
     vec3 gx=dFdx(N),gy=dFdy(N);
     float variance = min(.032,.21*(dot(gx,gx)+dot(gy,gy)));
-    float roughness = mix(.05,.04,phase);
+    float roughness = .05;
     float gloss = 4./(roughness*roughness);
     // Key, overhead silk and two long narrow reflected window frames.
     float key = sheen(R,lightDir,gloss,variance);
@@ -103,12 +169,9 @@ void main() {
     float time = clock*.38;
     float beads = mix(foam(p,flow,time),foam(p,flow,time+.5),abs(2.*fract(time)-1.));
     honey += vec3(1.6,1.0,.48)*max(0.,beads)+vec3(1.,.37,.04)*min(0.,beads);
-    // Hemoglobin is opaque. None of the underlying limestone is transmitted.
-    float edge = clamp(.02+.65*rim+.16*sun+1.27*ripple.x+grit*.041+.19*impact,.0,1.);
-    vec3 crimson = mix(vec3(.112,.0001,.0015),vec3(1.,.005,.01),edge*edge);
-    crimson *= .57+.57*light;
+    honey += vec3(1.,.995,.975)*optics;
+    vec3 crimson = blood(water,dist,grad,wave,p,splash,impact,V,sun);
     vec3 color = mix(honey,crimson,phase);
-    color += vec3(1.,.995,.975)*optics;
     if (tier>0. && !fall && local.z<-.04) {
         float basin = 10.;
         for(int i=0;i<6;i++) basin=min(basin,length(local.xz-mouth[i].xy)-mouth[i].z-.15);
@@ -117,13 +180,8 @@ void main() {
     if (tier==2.) color *= 1.-.999*night;
     gl_FragColor = vec4(max(color,vec3(.0)),1.);
     #include <tonemapping_fragment>
-    vec3 rgb = gl_FragColor.rgb;
-    // Restore density after the AgX shoulder, leaving the white glints neutral.
+    // Only Sap has a finishing tint. Blood is shaded entirely before AgX.
     float white = smoothstep(.04,.8,optics);
-    vec3 density = mix(vec3(1.045,.923,.083),vec3(.92,.014,.049),phase);
-    rgb *= mix(density,vec3(1.),white);
-    rgb.g = mix(rgb.g,rgb.g*.86,phase);
-    rgb.b += .001*phase;
-    gl_FragColor.rgb = rgb;
+    gl_FragColor.rgb *= mix(vec3(1.045,.923,.083),vec3(1.),max(phase,white));
     #include <colorspace_fragment>
 }
