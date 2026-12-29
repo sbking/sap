@@ -1,61 +1,111 @@
 import './styles.css'
+import './workbench.css'
 import { TravertineScene, ease } from './TravertineScene'
+import { buttons, cue, el, tabs } from './ui'
+import { effects, workflow } from './examples'
+import { loadRuntime } from './runtime'
+import { lease } from './lease'
+import { combat, dungeon } from './drivers'
 
-const element = (id: string) => document.getElementById(id)!
+tabs()
+effects()
+workflow()
+loadRuntime().then(({ fork, bytes }) => {
+  lease(fork, bytes)
+  combat(fork)
+  dungeon(fork)
+  document.querySelectorAll<HTMLElement>('.pending').forEach(node => node.hidden = true)
+  document.querySelectorAll<HTMLElement>('.runtime').forEach(node => node.hidden = false)
+}).catch(() => {
+  document.querySelectorAll('.pending').forEach(node => {
+    node.textContent = 'Could not open sap_fork.wasm or lease.capsule. Reload to try again.'
+  })
+})
+
 const canvas = document.querySelector('canvas')!
 const gl = canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' })
 if (gl?.getExtension('EXT_color_buffer_float')) start(new TravertineScene(canvas, gl))
 
 function start(scene: TravertineScene) {
-  const sections = Array.from(document.querySelectorAll('section'))
-  const switches = Array.from(document.querySelectorAll<HTMLButtonElement>('.valves button'))
+  const track = el('sap')
+  const stage = track.querySelector<HTMLElement>('.stage')!
+  const world = stage.querySelector<HTMLElement>('.world')!
+  const sections = [el('opening'), el('lineage')]
+  const switches = buttons('valves')
   const preference = matchMedia('(prefers-reduced-motion: reduce)')
   let still = preference.matches
-  let target = 0,
-    progress = 0,
-    velocity = 0,
-    last = 0,
-    request = 0
-  let dirty = true,
-    lost = false
-  document.body.classList.add('live')
+  let target = 0, progress = 0, velocity = 0, last = 0, request = 0
+  let dirty = true, lost = false, visible = true
+  let stageHeight = 0, lift = 0, narrow = false
+  const excess = [0, 0]
+  const tools = stage.querySelector<HTMLElement>('.tools')!
+  const marker = el('blood')
+  track.prepend(marker)
+  track.classList.add('live')
 
   function wake() {
-    if (!request && !document.hidden && !lost) request = requestAnimationFrame(draw)
+    if (!request && visible && !document.hidden && !lost) request = requestAnimationFrame(draw)
   }
   function scroll() {
-    target = Math.min(
-      1,
-      Math.max(0, scrollY / Math.max(1, document.documentElement.scrollHeight - innerHeight)),
-    )
+    if (lost) return
+    const rect = track.getBoundingClientRect()
+    target = Math.min(1, Math.max(0, -rect.top / Math.max(1, rect.height - stageHeight)))
+    visible = rect.bottom > 0 && rect.top < innerHeight
+    if (!visible) {
+      if (progress !== target) {
+        progress = target
+        layout()
+      }
+      last = 0
+      velocity = 0
+      dirty = true
+    }
     wake()
+  }
+  function measure() {
+    if (lost) return
+    stageHeight = stage.clientHeight
+    narrow = innerWidth / innerHeight <= 1.12
+    sections.forEach((s, i) => {
+      excess[i] = Math.max(0, s.offsetHeight + (narrow ? stageHeight * 0.08 + 60 : 48) - stageHeight)
+    })
+    // Reserve a little more of the original portrait shot for the longer opening.
+    lift = narrow ? Math.max(0, sections[0].offsetHeight + 28 - stageHeight * 0.43) : 0
+    world.style.height = innerHeight + 'px'
+    marker.style.top = (track.offsetHeight - stageHeight) * 0.56 + 'px'
+    dirty = true
+    scroll()
   }
   function layout() {
     const p = progress
     const opacity = [
-      1 - ease(0.26, 0.326, p),
-      ease(0.326, 0.369, p) * (1 - ease(0.391, 0.439, p)),
-      ease(0.439, 0.477, p) * (1 - ease(0.648, 0.715, p)),
-      ease(0.738, 0.797, p),
+      1 - ease(0.21, 0.306, p),
+      ease(0.439, 0.477, p) * (1 - ease(0.648, 0.708, p)),
     ]
-    document.body.style.setProperty('--shade', String(ease(0.266, 0.365, p) * (1 - ease(0.683, 0.769, p))))
+    const offset = Math.min(stageHeight * 0.24, lift) * opacity[0]
+    world.style.transform = offset ? 'translateY(' + offset + 'px)' : ''
+    stage.style.setProperty('--fade', String(ease(0.83, 1, p)))
+    const showTools = Math.max(...opacity, ease(0.78, 0.84, p))
+    tools.style.opacity = String(showTools)
+    tools.inert = showTools < 0.5
     sections.forEach((s, i) => {
       s.inert = opacity[i] < 0.5
       s.style.opacity = String(opacity[i])
+      // Oversized text scrolls through the shot even in landscape or at high zoom.
+      const fraction = i ? ease(0.48, 0.64, p) : ease(0, 0.2, p)
+      s.style.transform = excess[i] ? 'translateY(' + (excess[i] * ((narrow ? 0 : 0.5) - fraction)) + 'px)' : ''
     })
     switches.forEach((button, i) => {
       const [x, y] = scene.projectGate(i)
       button.hidden =
         (i < 2 ? p > 0.29 : p < 0.45 || p > 0.658) ||
-        x < 22 ||
-        y < 22 ||
-        x > innerWidth - 22 ||
-        y > innerHeight - 22
+        x < 22 || y + offset < 22 || x > innerWidth - 22 || y + offset > stageHeight - 22
       button.style.transform = `translate(${x}px,${y}px)`
     })
   }
   function draw(now: number) {
     request = 0
+    if (!visible) return
     const dt = last ? Math.min((now - last) * 0.001, 0.07) : 1 / 60
     last = now
     const previous = progress
@@ -74,7 +124,7 @@ function start(scene: TravertineScene) {
     if (!still) wake()
   }
   function motion() {
-    const button = element('motion')
+    const button = el('motion')
     button.setAttribute('aria-label', still ? 'Play motion' : 'Pause motion')
     button.querySelector('path')!.setAttribute('d', still ? 'M7 4L19 12 7 20Z' : 'M8 5v14M16 5v14')
     dirty = true
@@ -84,46 +134,46 @@ function start(scene: TravertineScene) {
     still = preference.matches
     motion()
   })
-  element('motion').onclick = () => {
+  el('motion').onclick = () => {
     still = !still
     motion()
   }
-  element('scroll').onclick = () =>
-    window.scrollTo({
-      top: (document.documentElement.scrollHeight - innerHeight) * 0.38,
-      behavior: still ? 'instant' : 'smooth',
-    })
-  function setBranch(active: boolean) {
-    scene.sim.branch(active)
-    element('branch').setAttribute('aria-pressed', String(active))
-    switches.forEach((el, i) => el.setAttribute('aria-pressed', String(scene.sim.routes[i])))
-    wake()
-  }
-  element('branch').onclick = () => setBranch(true)
-  element('rewind').onclick = () => setBranch(false)
   switches.forEach((button, i) => {
     button.onclick = () => {
       const route = !scene.sim.routes[i]
       scene.sim.routes[i] = route
       button.setAttribute('aria-pressed', String(route))
+      cue()
       wake()
     }
   })
-  canvas.addEventListener('pointermove', (e) => {
-    if (!still) scene.ripple(e, progress)
-  })
-  canvas.addEventListener('pointerdown', (e) => {
+  function ripple(e: PointerEvent) {
+    if (still) return
+    // The original ray caster uses viewport coordinates. Map back into the sticky canvas.
+    const top = canvas.getBoundingClientRect().top
+    scene.ripple(top ? new PointerEvent(e.type, {
+      clientX: e.clientX, clientY: e.clientY - top, movementX: e.movementX,
+      movementY: e.movementY, buttons: e.buttons,
+    }) : e, progress)
+  }
+  canvas.addEventListener('pointermove', ripple)
+  canvas.addEventListener('pointerdown', e => {
     canvas.setPointerCapture(e.pointerId)
-    if (!still) scene.ripple(e, progress)
+    cue('dropletPlink')
+    ripple(e)
   })
-  canvas.addEventListener('webglcontextlost', (e) => {
+  canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault()
     lost = true
     cancelAnimationFrame(request)
-    document.body.classList.remove('live')
-    sections.forEach((s) => {
+    track.classList.remove('live')
+    tools.inert = false
+    tools.removeAttribute('style')
+    stage.insertBefore(marker, sections[1])
+    marker.removeAttribute('style')
+    sections.forEach(s => {
       s.inert = false
-      s.style.removeProperty('opacity')
+      s.removeAttribute('style')
     })
   })
   canvas.addEventListener('webglcontextrestored', () => location.reload())
@@ -133,11 +183,13 @@ function start(scene: TravertineScene) {
   })
   window.addEventListener('scroll', scroll, { passive: true })
   window.addEventListener('resize', () => {
+    if (lost) return
     scene.resize()
-    dirty = true
-    scroll()
+    measure()
   })
+  const observer = new ResizeObserver(measure)
+  for (const s of [stage, ...sections]) observer.observe(s)
   motion()
-  scroll()
+  measure()
   progress = target
 }

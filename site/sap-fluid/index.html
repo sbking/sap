@@ -3,50 +3,189 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="theme-color" content="#e8dfce">
-    <meta name="description" content="Sap, a language for trees. Write ordinary code. Watch it branch into every possible future.">
+    <meta name="theme-color" content="#efe8da">
+    <meta name="description" content="Sap, a language for trees. Try multi-shot effects in WebAssembly.">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 30V19Q16 12 6 10M16 20Q16 7 26 3' stroke='%23a95b0a' stroke-width='4' fill='none'/%3E%3C/svg%3E">
-    <title>Sap — a language for trees.</title>
+    <title>Sap · a language for trees</title>
     <script type="module" src="./src/main.ts"></script>
   </head>
   <body>
     <main>
-      <canvas aria-label="Sap flows through a tree carved into limestone and spills onto dark stone."></canvas>
-      <div class="shade"></div>
-      <section id="sap">
-        <h1>Sap</h1>
-        <p class="deck">a language for trees.</p>
-        <p class="copy">Write ordinary code. Watch it branch into every possible future.</p>
-        <div class="actions">
-          <button id="branch" aria-pressed="false">
-            <svg viewBox="0 0 24 24"><path d="M7 20v-4c0-6 10-5 10-11m-3 1 3-3 3 3M7 16V4M4 7l3-3 3 3"/></svg>Branch
-          </button>
-          <button id="rewind">
-            <svg viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1.2 7M4 4v6h6"/></svg>Rewind
-          </button>
+      <div id="sap">
+        <div class="stage">
+          <div class="world">
+            <canvas aria-label="Sap flows through a tree carved into limestone and spills onto dark stone."></canvas>
+            <div id="valves">
+              <button aria-label="Pivot the left bronze splitter" aria-pressed="false"></button>
+              <button aria-label="Pivot the right bronze splitter" aria-pressed="false"></button>
+              <button aria-label="Pivot the Blood splitter" aria-pressed="false"></button>
+            </div>
+          </div>
+          <section id="opening">
+            <h1>Sap</h1>
+            <p class="subtitle">a language for trees</p>
+            <p>Most languages assume a running program only ever takes one path. You have one call stack, you step forward, and once you take a branch the other branches are gone.</p>
+            <p>That works fine until you need a program to branch: checking every interleaving of a distributed protocol, searching moves in a game or planner, generating layouts under constraints, or pausing a workflow to try two options from the same point. The moment you hit one of those, you stop writing normal code and start building an explicit state machine, a replay log, or a custom interpreter just so you can save and rewind execution.</p>
+            <nav class="actions">
+              <a href="#lease">Try it in WebAssembly</a>
+              <a href="#blood">Read about Blood</a>
+            </nav>
+          </section>
+          <div id="blood" tabindex="-1"></div>
+          <section id="lineage">
+            <h2><svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M494.75 307.36 A20 20 0 0 1 529.25 307.36 L648.24 510 A158 158 0 1 1 375.76 510 Z"/></svg>Built on Blood.</h2>
+            <p>Sap is a port of Blood, a compiled systems language with compile-time ownership, no garbage collector, and typed effects. Sap inherits Blood's LLVM native builds, small freestanding WebAssembly output, checked errors (<code>fails</code>), and fast incremental checks, and extends it with multi-shot continuations so programs can branch like trees. If you want the base language without multi-shot branching, use Blood.</p>
+            <a href="https://blood-lang.org/">visit blood-lang.org →</a>
+          </section>
+          <div class="tools">
+            <button class="sound" aria-pressed="false">Sound: Off</button>
+            <button id="motion" aria-label="Pause motion">
+              <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
+            </button>
+          </div>
         </div>
-        <button id="scroll">Scroll to follow the flow <svg viewBox="0 0 24 24"><path d="M12 2v19m-7-7 7 7 7-7"/></svg></button>
-      </section>
-      <section id="cascade">
-        <h2>Underneath the branches, it’s Blood.</h2>
-      </section>
-      <section id="blood">
-        <h2><svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M494.75 307.36 A20 20 0 0 1 529.25 307.36 L648.24 510 A158 158 0 1 1 375.76 510 Z"/></svg>Built on <strong>BLOOD.</strong></h2>
-        <p>sap is a port of blood — a <mark>STUPIDLY FAST</mark> language with <mark>NO GARBAGE COLLECTOR</mark> and <mark>TYPED EFFECTS</mark>, extended so programs can branch like trees.</p>
-        <a href="https://blood-lang.org/">visit blood-lang.org →</a>
-      </section>
-      <section id="return">
-        <h2>And from those roots, it branches.</h2>
-        <p class="copy">Pause a moment, save it to disk, or explore every path in the browser.</p>
-      </section>
-      <div class="valves">
-        <button aria-label="Pivot the left bronze splitter" aria-pressed="false"></button>
-        <button aria-label="Pivot the right bronze splitter" aria-pressed="false"></button>
-        <button aria-label="Pivot the Blood splitter" aria-pressed="false"></button>
       </div>
-      <button id="motion" aria-label="Pause motion">
-        <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
-      </button>
+
+      <article>
+        <section id="effects">
+          <h2>How multi-shot effects work in plain code</h2>
+          <div class="prose">
+            <p>In Sap, you write ordinary imperative code with local variables, <code>while</code> loops, and heap values. When a function reaches a decision point, it raises a <code>multishot effect</code> and hands the rest of its execution to a handler as an ordinary owned value.</p>
+            <p>That handler can resume the same point once (<code>resume(move k, value)</code>), resume it several times to explore different branches (<code>resume(mut k, value)</code>), abort it cleanly (<code>abort(move k)</code>, running <code>defer</code> cleanup on anything the frame owned), or serialize the suspended frame into bytes (<code>std.effect.to_bytes</code>) and thaw it in another process or in the browser under WebAssembly (<code>std.effect.from_bytes</code>) to keep branching from that exact line without re-running the prefix.</p>
+          </div>
+          <div class="bench">
+            <div class="instrument">
+              <div class="modes" id="operations" role="group" aria-label="Frame operation">
+                <button>resume(mut k)</button><button>resume(move k)</button>
+                <button>abort(move k)</button><button>to_bytes()</button>
+              </div>
+              <div id="tree" role="status"></div>
+            </div>
+            <div id="effects-code"></div>
+          </div>
+        </section>
+
+        <section id="race">
+          <h2>Stop one decision before a distributed bug</h2>
+          <div class="prose">
+            <p>Say two clients share a lease and you forgot fencing tokens on storage. You write the protocol as one plain loop (acquire, stall, TTL expires, write, release) and let Sap's search driver explore the choices. Breadth-first search finds the 6-step stale-write race (<code>A acquire -&gt; A stall -&gt; A TTL expires -&gt; B acquire -&gt; B write -&gt; A write</code>) and freezes the live execution right before step 6 into an 846-byte <code>.capsule</code> file.</p>
+            <p>You can hand that 846-byte file from a native binary to your browser, running the exact same Sap code compiled to a 159 KB gzipped freestanding WebAssembly module with no server and no WASI. From that frozen step, trying <code>A write</code> hits <code>no_stale_write</code> in one step. Trying <code>A cancel</code> proves the rest of the run safe, without replaying steps 1 through 5. Turn fencing back on and the same loop proves all 178 complete schedules hold (folding equivalent states cuts 467 branches down to 161).</p>
+          </div>
+          <div class="bench" id="lease" tabindex="-1">
+            <div class="instrument">
+              <div class="pending" role="status">Loading sap_fork.wasm…</div>
+              <div class="runtime" hidden>
+                <div id="protocol" class="modes" role="group" aria-label="Lease protocol">
+                  <button>Unfenced (find race)</button>
+                  <button>Fenced (prove all 178 schedules)</button>
+                  <button id="fold" title="State folding can be changed in fenced mode">State folding: On</button>
+                </div>
+                <div id="search" role="status"></div>
+                <div id="proof" hidden></div>
+                <div id="unfenced">
+                  <div id="timeline" role="group" aria-label="Lease decisions"></div>
+                  <div id="tokens" role="status"></div>
+                  <div class="siblings">
+                    <div><button id="write">Try A write</button><output id="write-result"></output></div>
+                    <div><button id="cancel">Try A cancel</button><output id="cancel-result"></output></div>
+                  </div>
+                  <div id="exchange">
+                    <div class="files">
+                      <a href="./wasm/lease.capsule" download="lease.capsule">Download lease.capsule (846 B)</a>
+                      <button id="load">Load .capsule file</button>
+                      <input id="file" type="file" accept=".capsule" hidden>
+                      <button id="tamper">Flip 1 bit (tamper test)</button>
+                    </div>
+                    <div id="integrity" role="status"></div>
+                    <small>Drop a trusted lease.capsule here. The demo key is public.</small>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div id="lease-code"></div>
+          </div>
+        </section>
+
+        <section id="drivers">
+          <h2>Same loop, different drivers</h2>
+          <p>Because branching is just an effect handler, swapping the driver changes what ordinary imperative code does.</p>
+          <div role="tablist" aria-label="Examples">
+            <button role="tab" id="cards-tab" aria-controls="cards" aria-selected="true">Card combat</button>
+            <button role="tab" id="maps-tab" aria-controls="maps" aria-selected="false" tabindex="-1">Constrained dungeons</button>
+            <button role="tab" id="workflow-tab" aria-controls="workflow" aria-selected="false" tabindex="-1">Forkable durable workflows (SQLite)</button>
+          </div>
+          <div id="cards" role="tabpanel" aria-labelledby="cards-tab">
+            <p>Write combat as a plain loop. BFS finds the shortest 4-card lethal line against 47 HP. Freezing right after <code>Rally</code> lets you compare opening with <code>Parry</code> instead (5 cards). Switching to a width-6 beam search on a 110 HP fight finds a 94-damage line after 72 pruned cuts.</p>
+            <div class="bench">
+              <div class="instrument">
+                <div class="pending" role="status">Loading sap_fork.wasm…</div>
+                <div class="runtime" hidden>
+                  <div class="modes" id="combat" role="group" aria-label="Combat search">
+                    <button>Shortest lethal (BFS, 47 HP)</button>
+                    <button>Branch after Rally (Mark vs Parry)</button>
+                    <button>Boss beam search (110 HP)</button>
+                  </div>
+                  <div class="modes secondary" id="rally" role="group" aria-label="Play after Rally" hidden>
+                    <button>Mark</button><button>Parry</button>
+                  </div>
+                  <label id="beam" hidden>Beam width <input id="width" type="range" min="1" max="16" value="6"><output for="width"></output></label>
+                  <div id="turns" role="status"></div>
+                </div>
+              </div>
+              <div id="deck-code"></div>
+            </div>
+          </div>
+          <div id="maps" role="tabpanel" aria-labelledby="maps-tab" hidden>
+            <p>Write a map builder with a flood-fill reachability check. BFS proves all 32 valid layouts solvable (folding symmetric bridge orders), or a seeded sampler draws random layouts that satisfy every invariant.</p>
+            <div class="bench">
+              <div class="instrument">
+                <div class="pending" role="status">Loading sap_fork.wasm…</div>
+                <div class="runtime" hidden>
+                  <div class="modes" id="generation" role="group" aria-label="Dungeon search">
+                    <button>Prove all 32 layouts (BFS)</button><button>Sampled (24 trials)</button>
+                  </div>
+                  <div id="sampling" hidden>
+                    <label for="seed">Seed</label>
+                    <button aria-label="Previous seed">−</button>
+                    <input id="seed" inputmode="numeric" value="2" maxlength="20" autocomplete="off" aria-describedby="seed-error">
+                    <button aria-label="Next seed">+</button>
+                    <output id="seed-error"></output>
+                  </div>
+                  <div id="draws" role="status"></div>
+                  <div id="plans" role="group" aria-label="Floorplans"></div>
+                  <div id="inspect" role="status"></div>
+                </div>
+              </div>
+              <div id="dungeon-code"></div>
+            </div>
+          </div>
+          <div id="workflow" role="tabpanel" aria-labelledby="workflow-tab" hidden>
+            <p>A migration workflow logs a note, waits for approval, and closes its SQLite database. Later, a fresh process reopens the file, approves, forks into two real execution branches from that checkpoint (blocking build vs. concurrent build), compares both outcomes, promotes the winner, and rejects a second approval (<code>AlreadyConsumed</code>) or a wrong key (<code>Tampered</code>).</p>
+            <div class="bench">
+              <div class="instrument">
+                <div id="steps" role="group" aria-label="Recorded migration">
+                  <button>Start &amp; wait</button><button>Reopen &amp; approve</button><button>Fork two plans</button>
+                  <button>Promote concurrent plan</button><button>Test rejections</button>
+                </div>
+                <div id="history" role="status"></div>
+                <small>This walkthrough replays the recorded trace of <code>examples/durable-workflow/main.blood</code>, because <code>pkg/bsqlite</code> persists natively to disk rather than running inside freestanding WebAssembly.</small>
+              </div>
+              <div id="workflow-code"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="limits">
+          <h2>Current status and honest limits</h2>
+          <ul>
+            <li><strong>Pre-alpha, no stability promises.</strong> Sap is still cutting over from Blood. Source files currently use <code>.blood</code>, and there is no standalone installer yet.</li>
+            <li><strong>Not everything can freeze.</strong> Only closed handlers whose live local values are serializable can be saved to bytes. You cannot serialize an open TCP socket or live OS file descriptor, and closures that capture stack references have limits.</li>
+            <li><strong>Snapshots are coupled to the build.</strong> Frozen bytes carry a schema fingerprint for the compiled program. Recompile with changed code and old capsules will not thaw, so this is built for bug repros, interactive branch exploration, and same-build handoffs rather than multi-month workflows across deploys.</li>
+            <li><strong>Integrity, not secrecy.</strong> Capsules are authenticated with HMAC-SHA256 to catch corruption and tampering, not encrypted, and the crypto is unaudited. The browser demos ship with a public demo key so you can inspect and probe them freely.</li>
+          </ul>
+        </section>
+        <footer><a href="#sap">Sap ↑</a><button class="sound" aria-pressed="false">Sound: Off</button><a href="https://blood-lang.org/">visit blood-lang.org →</a></footer>
+      </article>
     </main>
   </body>
 </html>
