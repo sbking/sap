@@ -468,15 +468,27 @@ priv fn temp_flags_and_tracked(layout: TempLayout, csr: TempCsr, entry_def: Vec<
     (flags, tracked)
 }
 
-priv fn temp_entry_bits_csr(bi: u64, pred: TempPredCsr, flow: TempFlowBits, entry: BlockId, mut flags: Vec<TempFlags>) -> BlockTempPlan {
+/// The temp that edge `from -> to` never carries. An abort edge leaves at its
+/// block's suspending last op, before that op defines its result.
+priv fn temp_abort_unheld(g: Cfg, from: u64, to: u64) -> Option<u64> {
+    let Term.Fallible { ok, abort: .Some(target), .. } = g.blocks.rows[from].term else { return .None }
+    let n = g.blocks.rows[from].ops.len()
+    if blood.Ordinal.index(target) != to || blood.Ordinal.index(ok) == to || n == 0 { return .None }
+    let def = g.ops.rows[blood.Ordinal.index(g.blocks.rows[from].ops[n - 1])].defined_temp() ?? return .None
+    .Some(blood.Ordinal.index(def))
+}
+
+priv fn temp_entry_bits_csr(g: Cfg, bi: u64, pred: TempPredCsr, flow: TempFlowBits, mut flags: Vec<TempFlags>) -> BlockTempPlan {
     let row = BlockTempPlan {}
     let plo = pred.off[bi].to_u64(); let phi = pred.off[bi + 1].to_u64()
     if plo == phi || flow.nw == 0 { return row }
-    let is_entry = bi == blood.Ordinal.index(entry); let base = bi * flow.nw
+    let is_entry = bi == blood.Ordinal.index(g.entry); let base = bi * flow.nw
     for w in 0..flow.nw {
         let any = 0u64; let all = if is_entry { 0u64 } else { std.u64.MAX }
         for pi in plo..phi {
-            let pw = flow.exit[pred.ids[pi].to_u64() * flow.nw + w]
+            let p = pred.ids[pi].to_u64()
+            let pw = flow.exit[p * flow.nw + w]
+            if temp_abort_unheld(g, p, bi) is .Some(d) && d / 64 == w { pw = pw & (std.u64.MAX ^ (1u64 << (d % 64))) }
             any = any | pw; all = all & pw
         }
         let dead: u64 = any & (std.u64.MAX ^ flow.entry[base + w])
@@ -525,7 +537,7 @@ pub fn plan_temps(g: Cfg, move layout: TempLayout) -> TempPlan {
     let after = Vec.filled(flow.nw, 0u64)
     let blocks = Vec.with_capacity<BlockTempPlan>(nb)
     for bi in 0..nb {
-        let brow = temp_entry_bits_csr(bi, pred, flow, g.entry, mut flags)
+        let brow = temp_entry_bits_csr(g, bi, pred, flow, mut flags)
         let base = bi * flow.nw
         for w in 0..flow.nw { after[w] = flow.exit[base + w] }
         temp_add_term_bits(mut after, g.blocks.rows[bi].term, tracked)

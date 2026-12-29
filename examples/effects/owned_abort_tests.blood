@@ -1,0 +1,376 @@
+namespace effects
+
+// Each operation returns an owned value. A continuation parked at one has
+// no result yet, so aborting it drops only the owners already live.
+priv effect FetchText {
+    fn fetch_text(n: u64) -> str
+}
+
+priv effect FetchItems {
+    fn fetch_items(n: u64) -> Vec<u64>
+}
+
+priv multishot effect DrawText {
+    fn draw_text(n: u64) -> str
+}
+
+priv multishot effect DrawItems {
+    fn draw_items(n: u64) -> Vec<u64>
+}
+
+priv const HELD_TEXT: str = "a heap string held across the parked operation"
+priv const REPLY_TEXT: str = "a heap string supplied by the resuming caller"
+
+priv linear enum Fetched {
+    Text(str)
+    Count(u64)
+    Items(Vec<u64>)
+    AtText(OwnedCont<str, Fetched>)
+    AtItems(OwnedCont<Vec<u64>, Fetched>)
+}
+
+priv linear enum Drawn {
+    Text(str)
+    Count(u64)
+    Items(Vec<u64>)
+    AtText(OwnedMultiCont<str, Drawn>)
+    AtItems(OwnedMultiCont<Vec<u64>, Drawn>)
+}
+
+// The handled body's value has the operation result's layout.
+@inline(never)
+priv fn fetch_text_same() -> Fetched {
+    handle closed {
+        let held = HELD_TEXT.clone()
+        let got = FetchText.fetch_text(held.len())
+        got.push(held)
+        got
+    } with FetchText {
+        return(text) => Fetched.Text(move text)
+        fetch_text(n, k) => if n == 0 { std.effect.abort(move k); Fetched.Count(0) } else { Fetched.AtText(move k) }
+    }
+}
+
+@inline(never)
+priv fn fetch_text_count() -> Fetched {
+    handle closed {
+        let held = HELD_TEXT.clone()
+        FetchText.fetch_text(held.len()).len() + held.len()
+    } with FetchText {
+        return(n) => Fetched.Count(n)
+        fetch_text(n, k) => if n == 0 { std.effect.abort(move k); Fetched.Count(0) } else { Fetched.AtText(move k) }
+    }
+}
+
+@inline(never)
+priv fn fetch_items_same() -> Fetched {
+    handle closed {
+        let held = held_items()
+        let got = FetchItems.fetch_items(held.len())
+        got.push(held[0])
+        got
+    } with FetchItems {
+        return(items) => Fetched.Items(move items)
+        fetch_items(n, k) => if n == 0 { std.effect.abort(move k); Fetched.Count(0) } else { Fetched.AtItems(move k) }
+    }
+}
+
+@inline(never)
+priv fn fetch_items_count() -> Fetched {
+    handle closed {
+        let held = held_items()
+        FetchItems.fetch_items(held.len()).len() + held[0]
+    } with FetchItems {
+        return(n) => Fetched.Count(n)
+        fetch_items(n, k) => if n == 0 { std.effect.abort(move k); Fetched.Count(0) } else { Fetched.AtItems(move k) }
+    }
+}
+
+// The second park keeps the first result and leaves the second unset in
+// the callee's frame, below a body frame that owns its own string.
+@inline(never)
+priv fn fetch_twice(move held: str) -> str needs { FetchText } {
+    let first = FetchText.fetch_text(1)
+    let second = FetchText.fetch_text(2)
+    first.push(second)
+    first.push(held)
+    first
+}
+
+@inline(never)
+priv fn fetch_nested(move held: str) -> Fetched {
+    handle closed {
+        let tail = "a heap string owned by the handled body's own frame"
+        let joined = fetch_twice(move held)
+        joined.push(tail)
+        joined
+    } with FetchText {
+        return(text) => Fetched.Text(move text)
+        fetch_text(n, k) => if n == 0 { std.effect.abort(move k); Fetched.Count(0) } else { Fetched.AtText(move k) }
+    }
+}
+
+priv fn fetched_len(move step: Fetched) -> u64 {
+    match move step {
+        .Text(text) => text.len()
+        .Count(n) => n
+        .Items(items) => items.len() * 1000 + items[items.len() - 1]
+        .AtText(k) => { std.effect.abort(move k); 0 }
+        .AtItems(k) => { std.effect.abort(move k); 0 }
+    }
+}
+
+priv fn fetched_parked(move step: Fetched) -> bool {
+    match move step {
+        .AtText(k) => { std.effect.abort(move k); true }
+        .AtItems(k) => { std.effect.abort(move k); true }
+        done => { let _ = fetched_len(move done); false }
+    }
+}
+
+priv fn fetched_resume(move step: Fetched) -> Fetched {
+    match move step {
+        .AtText(k) => std.effect.resume(move k, REPLY_TEXT.clone())
+        .AtItems(k) => std.effect.resume(move k, [4, 5, 6])
+        done => done
+    }
+}
+
+priv fn held_items() -> Vec<u64> { [7, 8, 9, 10, 11, 12, 13, 14] }
+
+test "aborting a one-shot text fetch whose body returns text drops its live owners" {
+    assert fetched_parked(fetch_text_same())
+}
+
+test "aborting a one-shot text fetch whose body returns a count drops its live owners" {
+    assert fetched_parked(fetch_text_count())
+}
+
+test "aborting a one-shot item fetch whose body returns items drops its live owners" {
+    assert fetched_parked(fetch_items_same())
+}
+
+test "aborting a one-shot item fetch whose body returns a count drops its live owners" {
+    assert fetched_parked(fetch_items_count())
+}
+
+test "resumed one-shot fetches still deliver their owned results" {
+    assert fetched_len(fetched_resume(fetch_text_same())) == REPLY_TEXT.len() + HELD_TEXT.len()
+    assert fetched_len(fetched_resume(fetch_text_count())) == REPLY_TEXT.len() + HELD_TEXT.len()
+    assert fetched_len(fetched_resume(fetch_items_same())) == 4007
+    assert fetched_len(fetched_resume(fetch_items_count())) == 10
+}
+
+test "aborting a nested fetch at its first park unwinds both frames" {
+    assert fetched_parked(fetch_nested(HELD_TEXT.clone()))
+}
+
+test "aborting a nested fetch at its second park drops the first result" {
+    assert fetched_parked(fetched_resume(fetch_nested(HELD_TEXT.clone())))
+}
+
+test "a nested fetch resumed at both parks joins every owned string" {
+    let done = fetched_resume(fetched_resume(fetch_nested(HELD_TEXT.clone())))
+    assert fetched_len(move done) == 2 * REPLY_TEXT.len() + HELD_TEXT.len() + 51
+}
+
+@inline(never)
+priv fn draw_text_same() -> Drawn {
+    handle closed {
+        let held = HELD_TEXT.clone()
+        let got = DrawText.draw_text(held.len())
+        got.push(held)
+        got
+    } with DrawText {
+        return(text) => Drawn.Text(move text)
+        draw_text(n, k) => if n == 0 { std.effect.abort(move k); Drawn.Count(0) } else { Drawn.AtText(move k) }
+    }
+}
+
+@inline(never)
+priv fn draw_text_count() -> Drawn {
+    handle closed {
+        let held = HELD_TEXT.clone()
+        DrawText.draw_text(held.len()).len() + held.len()
+    } with DrawText {
+        return(n) => Drawn.Count(n)
+        draw_text(n, k) => if n == 0 { std.effect.abort(move k); Drawn.Count(0) } else { Drawn.AtText(move k) }
+    }
+}
+
+@inline(never)
+priv fn draw_items_same() -> Drawn {
+    handle closed {
+        let held = held_items()
+        let got = DrawItems.draw_items(held.len())
+        got.push(held[0])
+        got
+    } with DrawItems {
+        return(items) => Drawn.Items(move items)
+        draw_items(n, k) => if n == 0 { std.effect.abort(move k); Drawn.Count(0) } else { Drawn.AtItems(move k) }
+    }
+}
+
+@inline(never)
+priv fn draw_items_count() -> Drawn {
+    handle closed {
+        let held = held_items()
+        DrawItems.draw_items(held.len()).len() + held[0]
+    } with DrawItems {
+        return(n) => Drawn.Count(n)
+        draw_items(n, k) => if n == 0 { std.effect.abort(move k); Drawn.Count(0) } else { Drawn.AtItems(move k) }
+    }
+}
+
+@inline(never)
+priv fn draw_twice(move held: str) -> str needs { DrawText } {
+    let first = DrawText.draw_text(1)
+    let second = DrawText.draw_text(2)
+    first.push(second)
+    first.push(held)
+    first
+}
+
+@inline(never)
+priv fn draw_nested(move held: str) -> Drawn {
+    handle closed {
+        let tail = "a heap string owned by the handled body's own frame"
+        let joined = draw_twice(move held)
+        joined.push(tail)
+        joined
+    } with DrawText {
+        return(text) => Drawn.Text(move text)
+        draw_text(n, k) => if n == 0 { std.effect.abort(move k); Drawn.Count(0) } else { Drawn.AtText(move k) }
+    }
+}
+
+priv fn drawn_len(move step: Drawn) -> u64 {
+    match move step {
+        .Text(text) => text.len()
+        .Count(n) => n
+        .Items(items) => items.len() * 1000 + items[items.len() - 1]
+        .AtText(k) => { std.effect.abort(move k); 0 }
+        .AtItems(k) => { std.effect.abort(move k); 0 }
+    }
+}
+
+// Take one shot, then abort the snapshot it left behind. Returns the shot's
+// length, or zero when the step was not parked.
+priv fn drawn_shot_then_abort(move step: Drawn) -> u64 {
+    match move step {
+        .AtText(k) => {
+            let n = drawn_len(std.effect.resume(mut k, REPLY_TEXT.clone()))
+            std.effect.abort(move k)
+            n
+        }
+        .AtItems(k) => {
+            let n = drawn_len(std.effect.resume(mut k, [4, 5, 6]))
+            std.effect.abort(move k)
+            n
+        }
+        done => { let _ = drawn_len(move done); 0 }
+    }
+}
+
+priv fn drawn_resume(move step: Drawn) -> Drawn {
+    match move step {
+        .AtText(k) => std.effect.resume(move k, REPLY_TEXT.clone())
+        .AtItems(k) => std.effect.resume(move k, [4, 5, 6])
+        done => done
+    }
+}
+
+test "aborting a multi-shot text draw whose body returns text drops its live owners" {
+    assert drawn_len(draw_text_same()) == 0
+}
+
+test "aborting a multi-shot text draw whose body returns a count drops its live owners" {
+    assert drawn_len(draw_text_count()) == 0
+}
+
+test "aborting a multi-shot item draw whose body returns items drops its live owners" {
+    assert drawn_len(draw_items_same()) == 0
+}
+
+test "aborting a multi-shot item draw whose body returns a count drops its live owners" {
+    assert drawn_len(draw_items_count()) == 0
+}
+
+test "a multi-shot text draw aborts after a shot whose body returns text" {
+    assert drawn_shot_then_abort(draw_text_same()) == REPLY_TEXT.len() + HELD_TEXT.len()
+}
+
+test "a multi-shot text draw aborts after a shot whose body returns a count" {
+    assert drawn_shot_then_abort(draw_text_count()) == REPLY_TEXT.len() + HELD_TEXT.len()
+}
+
+test "a multi-shot item draw aborts after a shot whose body returns items" {
+    assert drawn_shot_then_abort(draw_items_same()) == 4007
+}
+
+test "a multi-shot item draw aborts after a shot whose body returns a count" {
+    assert drawn_shot_then_abort(draw_items_count()) == 10
+}
+
+test "aborting a nested multi-shot draw at its first park unwinds both frames" {
+    assert drawn_len(draw_nested(HELD_TEXT.clone())) == 0
+    assert drawn_shot_then_abort(draw_nested(HELD_TEXT.clone())) == 0
+}
+
+test "aborting a nested multi-shot draw at its second park drops the first result" {
+    assert drawn_len(drawn_resume(draw_nested(HELD_TEXT.clone()))) == 0
+    let joined = 2 * REPLY_TEXT.len() + HELD_TEXT.len() + 51
+    assert drawn_shot_then_abort(drawn_resume(draw_nested(HELD_TEXT.clone()))) == joined
+}
+
+// Freeze the parked draw, abort the original, then restore a copy and
+// either abort it or take its final shot.
+priv fn drawn_thaw(move step: Drawn, finish: bool) -> u64 fails { std.effect.ContCodecError } {
+    match move step {
+        .AtText(k) => {
+            let bytes = try { std.effect.to_bytes(k, AMBER_KEY)? } catch {
+                problem => { std.effect.abort(move k); fail problem }
+            }
+            std.effect.abort(move k)
+            let restored = std.effect.from_bytes<str, Drawn>(bytes.view_of(), AMBER_KEY)?
+            if !finish { std.effect.abort(move restored); return 0 }
+            drawn_len(std.effect.resume(move restored, REPLY_TEXT.clone()))
+        }
+        .AtItems(k) => {
+            let bytes = try { std.effect.to_bytes(k, AMBER_KEY)? } catch {
+                problem => { std.effect.abort(move k); fail problem }
+            }
+            std.effect.abort(move k)
+            let restored = std.effect.from_bytes<Vec<u64>, Drawn>(bytes.view_of(), AMBER_KEY)?
+            if !finish { std.effect.abort(move restored); return 0 }
+            drawn_len(std.effect.resume(move restored, [4, 5, 6]))
+        }
+        done => { let _ = drawn_len(move done); fail .InvalidChain }
+    }
+}
+
+test "a restored text draw whose body returns text aborts or finishes" {
+    assert drawn_thaw(draw_text_same(), false)? == 0
+    assert drawn_thaw(draw_text_same(), true)? == REPLY_TEXT.len() + HELD_TEXT.len()
+}
+
+test "a restored text draw whose body returns a count aborts or finishes" {
+    assert drawn_thaw(draw_text_count(), false)? == 0
+    assert drawn_thaw(draw_text_count(), true)? == REPLY_TEXT.len() + HELD_TEXT.len()
+}
+
+test "a restored item draw whose body returns items aborts or finishes" {
+    assert drawn_thaw(draw_items_same(), false)? == 0
+    assert drawn_thaw(draw_items_same(), true)? == 4007
+}
+
+test "a restored item draw whose body returns a count aborts or finishes" {
+    assert drawn_thaw(draw_items_count(), false)? == 0
+    assert drawn_thaw(draw_items_count(), true)? == 10
+}
+
+test "a restored nested draw parked at its second fetch aborts or finishes" {
+    assert drawn_thaw(drawn_resume(draw_nested(HELD_TEXT.clone())), false)? == 0
+    let joined = 2 * REPLY_TEXT.len() + HELD_TEXT.len() + 51
+    assert drawn_thaw(drawn_resume(draw_nested(HELD_TEXT.clone())), true)? == joined
+}
