@@ -116,9 +116,12 @@ td, th { padding: .75em .5em }
 th { font-family: 'Helvetica Neue', Arial, sans-serif; font-weight: 500; color: var(--secondary) }
 :is(th,td):first-child { text-align: left; padding-left: 0 }
 #turns td:last-child {
+  position: relative; font-weight: 600; width: 24%;
+}
+#turns td:last-child::before {
+  content: ''; position: absolute; inset: 0 calc(3ch + 1em) 0 0;
   background: linear-gradient(var(--sap),var(--sap)) left bottom / var(--damage) 2px no-repeat,
               linear-gradient(90deg,#eed2a5 var(--damage),transparent var(--damage));
-  font-weight: 600; width: 24%;
 }
 #sampling { flex-wrap: wrap; gap: 6px }
 #seed { font: 15px var(--mono); background: transparent; color: var(--ink); border: 1px solid var(--edge); border-radius: 4px; height: 44px; padding: 0 8px; width: 22ch; max-width: calc(100% - 140px) }
