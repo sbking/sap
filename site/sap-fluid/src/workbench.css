@@ -90,6 +90,8 @@ dd { font-size: 24px; line-height: 1.25; margin-top: .2em }
 .siblings button { width: 100%; font: 600 15px var(--mono) }
 .siblings output { display: block; margin-top: .75em; font: 14px/1.55 var(--mono); white-space: pre-line; overflow-wrap: anywhere }
 .siblings output:empty { display: none }
+.siblings output span { white-space: nowrap }
+.siblings output small { font: 500 14px/1.4 'Helvetica Neue', Arial, sans-serif; color: var(--ink); margin-bottom: .4em }
 #exchange { border-top: 1px solid var(--rule); padding: 1.25em 0 0 }
 #exchange.drag { outline: 2px dashed var(--brass); outline-offset: 6px; background: #f4e5cc }
 .files { display: flex; gap: 8px; flex-wrap: wrap; align-items: center }
@@ -105,6 +107,16 @@ dd { font-size: 24px; line-height: 1.25; margin-top: .2em }
 [role=tabpanel] { animation: appear .22s ease-out }
 [role=tabpanel] .bench { margin-top: 1.5em }
 #combat button { flex: 1; text-wrap: balance }
+.goal { margin: 1.1em 0 .8em; font-size: 14px }
+.hand { display: flex; flex-wrap: wrap; gap: 5px; padding: 0; list-style: none; font-size: 14px }
+.hand li { flex: 1 0 88px; padding: .55em .6em; border-radius: 4px; background: #eee4d2 }
+.hand span { float: right; font: 600 13px/1.6 var(--mono); color: var(--brass) }
+.hand small { clear: both; line-height: 1.35; text-wrap: pretty }
+#turns .verdict { margin: 1em 0 .4em }
+#turns table { margin-top: 0 }
+#turns td, #turns th { padding-block: .5em }
+#turns td:first-child { width: 39% }
+#turns td small { font-family: 'Helvetica Neue', Arial, sans-serif; line-height: 1.35 }
 #beam, #sampling, #rally { display: flex; align-items: center; gap: 12px; margin-top: 18px; font-size: 14px }
 #beam output { font: 600 16px var(--mono); min-width: 2ch; text-align: right }
 #width { flex: 1; min-width: 44px; height: 44px; accent-color: var(--brass); cursor: pointer }
@@ -138,7 +150,8 @@ th { font-family: 'Helvetica Neue', Arial, sans-serif; font-weight: 500; color: 
 #inspect { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1.2em; align-items: center; text-align: center; font: 13px/1.6 var(--mono); margin-top: 1.5em; border-top: 1px solid var(--rule); padding-top: 1.2em }
 #inspect svg { margin: 0 auto .6em; width: min(160px,100%) }
 #inspect > div:first-child { text-align: left }
-#inspect > div:last-child .room { fill: #d4e5cf; stroke: var(--moss) }
+#inspect > div:last-of-type .room { fill: #d4e5cf; stroke: var(--moss) }
+#inspect p { grid-column: 1 / -1; text-align: left; font: 14px/1.45 'Helvetica Neue', Arial, sans-serif }
 #steps { grid-template-columns: repeat(5,1fr); margin-top: 0 }
 #history { padding-block: 1.3em; border-block: 1px solid var(--rule); margin-block: 1.4em; font-size: 14px }
 #history b { display: block; font: 600 14px/1.5 var(--mono); margin-bottom: .35em }
@@ -197,6 +210,8 @@ th { font-family: 'Helvetica Neue', Arial, sans-serif; font-weight: 500; color: 
   #exchange { padding-top: 12px }
   table { font-size: clamp(11px,3.12vw,14px) }
   td, th { padding-inline: .2em }
+  .hand { font-size: 13px }
+  #turns td small, .hand small { font-size: 12px }
   #plans { grid-template-columns: repeat(4,1fr) }
   #inspect { gap: 8px; grid-template-columns: 1fr 1fr; font-size: 12px }
   #inspect > div:first-child { grid-column: 1 / -1 }

@@ -4,18 +4,49 @@ import { buttons, choices, cue, el, input } from './ui'
 import { capsule, type Fork, type Layout, type Report, type Trace } from './runtime'
 import { source } from './source'
 
+function cardEffect(card: NonNullable<Report['hand']>[number]) {
+  const effects = []
+  if (card.damage) effects.push((card.hits > 1 ? card.damage + '×' + card.hits : card.damage) + ' dmg')
+  if (card.strength) effects.push('+' + card.strength + ' str')
+  if (card.block) effects.push('+' + card.block + ' blk')
+  if (card.expose) effects.push('+50% vuln')
+  return effects.join(', ')
+}
+
+function playEffect(trace: Trace, i: number, hp: number) {
+  const turn = trace[i].turn!
+  const before = trace[i - 1]?.turn
+  const effects = []
+  for (const [key, unit] of [['damage', 'dmg'], ['strength', 'str'], ['block', 'blk']] as const) {
+    const delta = turn[key] - (before?.[key] ?? 0)
+    if (delta) effects.push('+' + delta + ' ' + unit)
+  }
+  if (turn.vulnerable && !before?.vulnerable) effects.push('vuln')
+  const outcome = turn.damage >= hp ? ' (lethal)' : i === 2 && turn.block >= 8 ? ' (survives 8 hit)' : ''
+  return effects.join(', ') + outcome
+}
+
 export function combat(fork: Fork) {
   const focus = source('deck-code', 'deck.blood', deck, 36, 52)
   const width = input('width')
   let opening: Report
 
-  function render(trace: Trace, status: string, hp: number) {
+  function render(report: Report, status: string, trace = report.trace!) {
+    const hp = report.width ? 110 : 47
+    const goal = report.width
+      ? 'maximize dmg vs 110 HP in 10 energy. Enemy hits for 8 after play 3.'
+      : 'deal 47 dmg in 5 energy. Enemy hits for 8 after play 3 (block 8+ or win first).'
     const damage = trace.at(-1)!.turn!.damage
     el('turns').innerHTML = `
+      <p class="goal"><strong>Goal:</strong> ${goal}</p>
+      <ul class="hand" aria-label="Reusable hand">${report.hand!.map(card => `
+        <li><b>${card.name}</b> <span>${card.cost}E</span><small>${cardEffect(card)}</small></li>`).join('')}
+      </ul>
       <div class="verdict ${damage >= hp ? 'ok' : ''}">${damage} damage · ${trace.length} cards<span>${status}</span></div>
       <table><thead><tr><th>Play</th><th>Energy</th><th>Block</th><th>Strength</th><th>Damage</th></tr></thead>
         <tbody>${trace.map(({ action, turn }, i) => `
-          <tr><td>${i + 1}. ${action}</td><td>${turn!.energy}</td><td>${turn!.block}</td><td>${turn!.strength}</td>
+          <tr><td><b>${i + 1}. ${action}</b><small>${playEffect(trace, i, hp)}</small></td>
+            <td>${turn!.energy}</td><td>${turn!.block}</td><td>${turn!.strength}</td>
             <td style="--damage:${100 * turn!.damage / hp}%">${turn!.damage}</td></tr>`).join('')}
         </tbody>
       </table>`
@@ -23,7 +54,7 @@ export function combat(fork: Fork) {
   function beam() {
     const report = fork.runScenario(1, 1, 0, width.valueAsNumber)
     el('beam').querySelector('output')!.textContent = String(report.width)
-    render(report.trace!, `${report.verdict} · ${report.stats.pruned} pruned cuts`, 110)
+    render(report, `${report.verdict} · ${report.stats.pruned} pruned cuts`)
     focus(48, 49)
   }
   width.oninput = beam
@@ -32,7 +63,7 @@ export function combat(fork: Fork) {
     el('rally').hidden = mode !== 1
     if (mode === 0) {
       opening = fork.runScenario(1)
-      render(opening.trace!, `BFS · ${opening.stats.branches} branches`, 47)
+      render(opening, `BFS · ${opening.stats.branches} branches`)
       focus(50, 52)
     } else if (mode === 1) {
       const bytes = capsule(opening)
@@ -43,7 +74,7 @@ export function combat(fork: Fork) {
           return
         }
         const line = probe.siblings[0]
-        render(line.trace, `After ${probe.prefix_trace[0].action} · ${line.stats.branches} branches`, 47)
+        render(opening, `After ${probe.prefix_trace[0].action} · ${line.stats.branches} branches`, line.trace)
         focus(36)
         cue()
       })
@@ -105,7 +136,8 @@ function layouts(report: Report) {
       <div><div>Layout ${layout.id}</div><div>Key in room ${layout.key}</div>
         ${sampled ? '<div>Draws: ' + layout.hits + '</div>' : ''}</div>
       <div>${locked.svg}Locked · ${locked.count}/${rooms.length}</div>
-      <div>${open.svg}Unlocked · ${open.count}/${rooms.length}</div>`
+      <div>${open.svg}Unlocked · ${open.count}/${rooms.length}</div>
+      <p><b>S</b> Start · <b>K</b> Key · <b>D</b> Locked door · <b>E</b> Exit. Must reach K while D is locked, then reach all ${rooms.length} rooms.</p>`
     if (el('plans').contains(document.activeElement)) cue('dropletPlink')
   }, Math.max(initial, 0))
 }

@@ -33,7 +33,7 @@
           <div id="blood" tabindex="-1"></div>
           <section id="lineage">
             <h2><svg viewBox="354 297.48 316 450.54" aria-hidden="true"><path d="M494.75 307.36 A20 20 0 0 1 529.25 307.36 L648.24 510 A158 158 0 1 1 375.76 510 Z"/></svg>Built on <strong>BLOOD.</strong></h2>
-            <p>Sap is a port of Blood, inheriting LLVM native builds, small freestanding WebAssembly, <mark>compile-time ownership</mark> with <mark>no garbage collector</mark>, <mark>typed effects</mark>, and fast incremental checks. If you don't need multi-shot branching, use Blood.</p>
+            <p>Sap is a fork of Blood, inheriting LLVM native builds, small freestanding WebAssembly, <mark>compile-time ownership</mark> with <mark>no garbage collector</mark>, <mark>typed effects</mark>, and fast incremental checks. Sap extends that foundation with multi-shot continuations so programs can branch like trees.</p>
             <a href="https://blood-lang.org/">visit blood-lang.org →</a>
           </section>
           <div class="tools">
@@ -42,13 +42,15 @@
               <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
             </button>
           </div>
+          <section id="return-copy">
+            <h2 id="effects-heading">How multi-shot effects work in plain code</h2>
+            <p>Write normal loops with local variables and heap values. When a function hits a decision point, its handler receives the rest of the execution as an owned value: resume it once, resume it many times, abort it with <code>defer</code> cleanup, or freeze it to bytes.</p>
+          </section>
         </div>
       </div>
 
       <article>
-        <section id="effects">
-          <h2>How multi-shot effects work in plain code</h2>
-          <p>Write normal loops with local variables and heap values. When a function hits a decision point, its handler receives the rest of the execution as an owned value: resume it once, resume it many times, abort it with <code>defer</code> cleanup, or freeze it to bytes.</p>
+        <section id="effects" aria-labelledby="effects-heading">
           <div class="bench">
             <div class="instrument">
               <div class="modes" id="operations" role="group" aria-label="Frame operation">

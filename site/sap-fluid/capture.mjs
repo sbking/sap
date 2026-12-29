@@ -50,6 +50,20 @@ try {
       window.scrollBy({ top: node.getBoundingClientRect().top - pad, behavior: 'instant' })
     }, [selector, pad])
   }
+  async function prelude(progress) {
+    await page.evaluate(p => {
+      const distance = document.querySelector('#sap').offsetHeight - document.querySelector('.stage').offsetHeight
+      window.scrollTo({ top: distance * p, behavior: 'instant' })
+    }, progress)
+  }
+  async function returnShot(name) {
+    await prelude(0.88)
+    await page.waitForFunction(() => document.querySelector('#return-copy').style.opacity === '1')
+    assert.equal(await page.locator('.stage section:not([inert])').getAttribute('id'), 'return-copy')
+    assert.equal(await page.locator('#effects').getAttribute('aria-labelledby'), 'effects-heading')
+    // Let the animated flow reach the tips of the lower branches.
+    await snap(name, await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches) ? 300 : 6700)
+  }
   async function check(state) {
     const sample = await page.evaluate(() => {
       const rects = [...document.querySelectorAll('button,a,input')].filter(node => {
@@ -147,7 +161,8 @@ try {
   await snap('01_blood_homage', 6700)
   await choose('valves', 2)
   await choose('valves', 2)
-  await goto('#effects h2', 26)
+  await returnShot('01b_return_travertine')
+  await goto('#effects', 0)
   await snap('02_multishot_explainer', 600)
   for (const [i, word] of ['clone', 'consumed', 'cleanup', 'HMAC-SHA256'].entries()) {
     await choose('operations', i)
@@ -212,6 +227,8 @@ try {
   }
   assert.match(await text('#write-result'), /Violated: no_stale_write/)
   assert.match(await text('#cancel-result'), /Proved/)
+  assert.match(await text('#write-result'), /Stale token 1 overwrote newer token 2\./)
+  assert.match(await text('#cancel-result'), /A cancelled; newer token 2 stayed safe\./)
   await click('#tamper')
   assert.ok((await text('#integrity')).includes(rejection.error))
   await snap('04_lease_tamper_and_sibling')
@@ -221,13 +238,25 @@ try {
   await goto('[role=tablist]')
   async function turns(report) {
     const rows = await page.locator('#turns tbody tr').evaluateAll(rows =>
-      rows.map(row => [...row.cells].map(c => c.innerText)))
+      rows.map(row => [...row.cells].map((c, i) => i ? c.innerText : c.querySelector('b').innerText)))
     assert.deepEqual(rows, report.trace.map(({ action, turn }, i) =>
       [i + 1 + '. ' + action, turn.energy, turn.block, turn.strength, turn.damage].map(String)))
+    const hand = report.hand ?? deck.hand
+    assert.deepEqual(await page.locator('.hand b').allTextContents(), hand.map(card => card.name))
+    assert.deepEqual(await page.locator('.hand span').allTextContents(), hand.map(card => card.cost + 'E'))
+    assert.match(await text('.goal'), report.width ? /110 HP in 10 energy/ : /47 dmg in 5 energy/)
+    const effects = await page.locator('#turns td small').allTextContents()
+    for (const [i, step] of report.trace.entries()) {
+      const dealt = step.turn.damage - (report.trace[i - 1]?.turn.damage ?? 0)
+      if (dealt) assert.ok(effects[i].includes('+' + dealt + ' dmg'))
+    }
   }
   const deck = fork.runScenario(1)
   await choose('combat', 0)
   await turns(deck)
+  assert.deepEqual(await page.locator('#turns td small').allTextContents(),
+    ['+4 str', '+8 dmg, vuln', '+12 dmg, +8 blk (survives 8 hit)', '+27 dmg (lethal)'])
+  await snap('05_tab_deck_bfs')
   await choose('combat', 1)
   for (const i of [0, 1]) {
     await choose('rally', i)
@@ -248,7 +277,7 @@ try {
   await slider.press('Home')
   for (let i = 0; i < 5; i++) await slider.press('ArrowRight')
   await slider.blur()
-  await goto('[role=tablist]')
+  await goto('#cards .bench', 24)
   await snap('05_tab_deck_beam')
   await page.locator('#cards-tab').press('ArrowRight')
   assert.equal(await page.locator('#maps-tab').getAttribute('aria-selected'), 'true')
@@ -270,6 +299,7 @@ try {
     assert.ok(display.includes('Locked · 6/7') && display.includes('Unlocked · 7/7'))
   }
   await choose('plans', 11)
+  assert.ok((await text('#inspect')).includes('Must reach K while D is locked, then reach all 7 rooms.'))
   await goto('[role=tablist]', 24)
   await snap('06_tab_dungeon_grid')
   await choose('generation', 1)
@@ -306,12 +336,18 @@ try {
   for (const tab of ['cards','maps','workflow']) {
     await click('#' + tab + '-tab')
     await check('mobile-' + tab)
+    if (tab === 'cards') {
+      await choose('combat', 0)
+      await goto('#cards .bench', 16)
+      await snap('mobile_cards')
+    }
   }
   await goto('#blood', 0)
   await page.waitForFunction(() => document.querySelector('#lineage').style.opacity === '1')
-  await check('mobile-blood')
-  await page.evaluate(() => window.scrollTo(0, (document.querySelector('#sap').offsetHeight - innerHeight) * 0.38))
-  await page.waitForFunction(() => document.querySelectorAll('.stage section[inert]').length === 2)
+  await snap('mobile_blood')
+  await returnShot('mobile_return')
+  await prelude(0.38)
+  await page.waitForFunction(() => !document.querySelector('.stage section:not([inert])'))
   assert.equal(await page.locator('.tools').evaluate(node => node.inert), true)
   await check('cascade')
   await writeFile(out + '/timing.json', JSON.stringify({ ...metrics, evidence, errors }, null, 2))

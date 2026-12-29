@@ -78,12 +78,19 @@ export function lease(fork: Fork, original: Uint8Array) {
     const output = el(choice ? 'cancel-result' : 'write-result')
     const violated = sibling.verdict === 'Violated'
     const n = sibling.stats.decisions
+    const frozen = probe.prefix_trace.at(-1)!.lease!
     const final = sibling.trace.at(-1)!.lease!
     output.className = violated ? 'bad' : 'ok'
-    output.textContent = `${sibling.verdict}${violated ? ': ' + invariant : ''}\n${n} decision${n === 1 ? '' : 's'} · stored ${final.stored}`
+    const meaning = document.createElement('small')
+    meaning.textContent = choice
+      ? `A cancelled; newer token ${final.stored} stayed safe.`
+      : `Stale token ${final.stored} overwrote newer token ${frozen.stored}.`
+    const stored = document.createElement('span')
+    stored.textContent = `stored ${final.stored}`
+    output.replaceChildren(meaning, `${sibling.verdict}${violated ? ': ' + invariant : ''}\n${n} decision${n === 1 ? '' : 's'} · `, stored)
     focus(choice ? 90 : 96)
     select(buttons('timeline'), probe.prefix_trace.length)
-    tokens(probe.prefix_trace.at(-1)!.lease!)
+    tokens(frozen)
     cue()
   }
 

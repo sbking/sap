@@ -30,14 +30,14 @@ function start(scene: TravertineScene) {
   const track = el('sap')
   const stage = track.querySelector<HTMLElement>('.stage')!
   const world = stage.querySelector<HTMLElement>('.world')!
-  const sections = [el('opening'), el('lineage')]
+  const sections = [el('opening'), el('lineage'), el('return-copy')]
   const switches = buttons('valves')
   const preference = matchMedia('(prefers-reduced-motion: reduce)')
   let still = preference.matches
   let target = 0, progress = 0, velocity = 0, last = 0, request = 0
   let dirty = true, lost = false, visible = true
   let stageHeight = 0, lift = 0, narrow = false
-  const excess = [0, 0]
+  const excess = sections.map(() => 0)
   const tools = stage.querySelector<HTMLElement>('.tools')!
   const marker = el('blood')
   track.prepend(marker)
@@ -81,19 +81,20 @@ function start(scene: TravertineScene) {
     const opacity = [
       1 - ease(0.21, 0.306, p),
       ease(0.439, 0.477, p) * (1 - ease(0.648, 0.708, p)),
+      ease(0.73, 0.79, p),
     ]
     const offset = Math.min(stageHeight * 0.24, lift) * opacity[0]
     world.style.transform = offset ? 'translateY(' + offset + 'px)' : ''
-    stage.style.setProperty('--fade', String(ease(0.83, 1, p)))
-    const showTools = Math.max(...opacity, ease(0.78, 0.84, p))
+    stage.style.setProperty('--fade', String(ease(0.92, 1, p)))
+    const showTools = Math.max(...opacity)
     tools.style.opacity = String(showTools)
     tools.inert = showTools < 0.5
+    // Oversized text scrolls through each shot even in landscape or at high zoom.
+    const fractions = [ease(0, 0.2, p), ease(0.48, 0.64, p), ease(0.79, 1, p)]
     sections.forEach((s, i) => {
       s.inert = opacity[i] < 0.5
       s.style.opacity = String(opacity[i])
-      // Oversized text scrolls through the shot even in landscape or at high zoom.
-      const fraction = i ? ease(0.48, 0.64, p) : ease(0, 0.2, p)
-      s.style.transform = excess[i] ? 'translateY(' + (excess[i] * ((narrow ? 0 : 0.5) - fraction)) + 'px)' : ''
+      s.style.transform = excess[i] ? 'translateY(' + (excess[i] * ((narrow ? 0 : 0.5) - fractions[i])) + 'px)' : ''
     })
     switches.forEach((button, i) => {
       const [x, y] = scene.projectGate(i)
