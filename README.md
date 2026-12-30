@@ -1,242 +1,137 @@
-<div align="center">
+# Sap
 
-<img src="docs/assets/blood.svg" alt="Blood" width="320">
+**A language for trees.**
 
-**A stupidly fast language for building anything.**
-
-[Website](https://blood-lang.org) · [Get started](#get-started) · [Guide](docs/guide/README.md) · [Examples](examples/README.md)
-
-</div>
-
-<p align="center">
-  <a href="README.md">English</a> |
-  <a href="README.zh.md">简体中文</a> |
-  <a href="README.zht.md">繁體中文</a>
-</p>
-
-https://github.com/user-attachments/assets/57507bdd-90f0-4909-9957-9301376fa681
+[Website (saplang.com)](https://saplang.com) · [Examples](#examples) · [Build from source](#build-from-source) · [Specs](docs/features/algebraic-effects-spec.md)
 
 > [!WARNING]
-> **Blood is early pre-alpha and will change a lot, with no backward compatibility before 1.0.**
-> The ownership checker has [known gaps](.github/SECURITY.md#what-blood-does-and-doesnt-protect). The cryptography and TLS are unaudited. **Do not use them in production.**
+> **Sap is early pre-alpha with no backward-compatibility promises before 1.0.**
+> Sap is a fork of [Blood](https://blood-lang.org) currently in Phase A cutover: source files still use `.blood` and the compiler CLI is still named `blood`. Cryptography and TLS are unaudited, and frozen continuation bytes match one compiled build. **Do not use Sap in production.**
 
-Blood is a general-purpose programming language. It compiles to native code and WebAssembly.
+Most languages give you one call stack and one path forward. Sap adds **multi-shot algebraic effects** and **authenticated, portable continuations** to [Blood](https://blood-lang.org), so ordinary imperative loops can branch, backtrack, unwind cleanly, or freeze to bytes without hand-rolled state machines or a garbage collector.
 
-- **Incremental checks.** `blood check` reuses earlier results, and `blood test` skips tests whose results can't have changed. In Blood's own 3.6 million lines, checking a one-line change to a compiler function took about 0.2 seconds.
-- **Easy to test.** Functions list the services they use, such as the file system or the clock, so tests can replace them. The compiler resolves service calls at compile time.
-  - **Property-based testing** runs a test with generated input and shrinks failures to small examples.
-  - **Model checking** tests a condition in every reachable state of a finite model, using the [`verify`](pkg/verify/) library.
-- **Memory safety.** Blood checks ownership at compile time, with no garbage collector and no lifetime parameters.
-- **Structured concurrency.** Tasks can race, run in parallel or have a time limit. A scope waits for all of its tasks before it returns.
-- **Compile-time code generation.** `@derive` generates JSON, command-line and HTTP code.
-- **Batteries included.** The repository includes libraries for [native UI, SQL, HTTP and more](#batteries-included).
-- **Small WebAssembly.** Our benchmark module is [25% to 27% smaller than the Rust version](bench/wasm/README.md#size) after gzip compression.
+From Blood, Sap inherits LLVM native builds, small freestanding WebAssembly, compile-time ownership with no GC and no lifetime parameters, typed `needs` services, structured concurrency, and fast incremental checks.
 
-## Get started
+## What Sap adds
 
-Run these commands in a terminal:
-
-```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh &&
-  sh install.sh
-export PATH="$HOME/.blood/bin:$PATH"
-
-blood new hello && cd hello
-blood test
-blood run
-```
-
-Or paste this prompt into your coding agent:
-
-```text
-Set up Blood from https://github.com/anomalyco/blood and read its skill.
-```
-
-| Platform | Needs |
-|---|---|
-| macOS 15+ on Apple Silicon | Xcode Command Line Tools |
-| Linux x86-64 | glibc 2.27+, Clang 16+, an Intel Haswell or AMD Zen CPU or newer |
-| Linux arm64 | glibc 2.27+, Clang 16+, an AWS Graviton2 or Raspberry Pi 5 CPU or newer |
-| Windows 10/11 x86-64 | Experimental, see the [Windows guide](docs/windows-bootstrap.md) |
-
-To build for older CPUs, set `BLOOD_CPU=generic`. WebAssembly builds need `wasm-ld`. See [`docs/targets.md`](docs/targets.md) for all `--target` values.
-
-On macOS and Linux, `blood update` installs the latest release, and Blood downloads the compiler version a project pins if you don't have it. On Windows, run the installer again. Blood sends no usage data and never checks for updates by itself.
-
-Starting in v0.0.23, Blood keeps its cache outside your projects, in `~/.cache/blood` (`%LOCALAPPDATA%\blood\cache` on Windows). See [how to move, limit or clear it](docs/compiler-workflow.md#the-cache).
+- **Multi-shot delimited continuations (`multishot effect`).** A handler arm receives the paused rest of the computation as a linear continuation `k`. `resume(mut k, val)` clones the paused stack and its owned locals; `resume(move k, val)` consumes the original for the final branch; `abort(move k)` unwinds it in LIFO order, running `errdefer` and `defer` with zero leaks.
+- **Portable, authenticated continuations (`handle closed`).** Return an `OwnedMultiCont<T, R>` in a `linear enum`, store it in a queue, or seal a snapshot with `std.effect.to_bytes(k, key)` (HMAC-SHA256) and restore it with `std.effect.from_bytes` in the same process, on another machine running the same build, or in freestanding WebAssembly (`wasm32`).
+- **Exhaustive schedule & branch search ([`pkg/verify`](pkg/verify/fork.blood)).** Run ordinary imperative models under `verify.fork` (BFS, state folding, bounded beam search, seeded sampling), freeze a failing branch to a capsule, and probe alternate futures without re-running the prefix.
+- **Forkable durable workflows ([`pkg/durable`](pkg/durable/)).** Park a workflow at an external wait in SQLite ([`pkg/bsqlite`](pkg/bsqlite/)), reopen the database across restarts, fork sibling branches from one checkpoint, and promote one winner with monotonic fencing epochs.
 
 ## Examples
 
-Paste an example at the end of `main.blood` in the `hello` project and run `blood test`.
+### Branch an ordinary function
 
-### Replace a service in a test
-
-`provide` gives `page_size` an in-memory file system for this test.
+From [`examples/effects/paths.blood`](examples/effects/paths.blood):
 
 ```rust
-fn page_size() -> u64 needs { std.sys.Fs } {
-    let text = std.sys.Fs.read_text("page_size.txt") ?? ""
-    std.num.parse_u64(text.trim()) ?? 25
+pub multishot effect Choice {
+    fn flip() -> bool
 }
 
-test "read the page size from a file" {
-    provide { std.sys.MemFs } {
-        std.sys.write_text("page_size.txt", "50\n")?
-        assert page_size() == 50
-    }
+priv fn build_path() -> str needs { Choice } {
+    let path = "root"
+    if Choice.flip() { path.push("/left") } else { path.push("/right") }
+    if Choice.flip() { path.push("/a") } else { path.push("/b") }
+    path
 }
-```
 
-### Find a pagination error
-
-This property test fails because `page_count` rounds down when the last page is partly full.
-
-```rust
-fn page_count(rows: u64) -> u64 { rows / 25 }
-
-test "all rows fit on the pages" (seed: u64, mut random: std.Tape) {
-    let rows = random.pick(1000)
-    assert page_count(rows) * 25 >= rows
-}
-```
-
-With seed 0, `blood test` shrinks the input from 535 rows to 1 row. Running the printed `--replay` command shows `assertion_failed: 0 < 1`.
-
-### Race two requests
-
-`race` takes the first result, cancels the other simulated request and waits for it to stop.
-
-```rust
-test "the faster replica responds first" {
-    provide { std.tasks.Tasks.Deterministic } {
-        let source = race {
-            { std.tasks.sleep(std.time.millis(40))?; "primary" },
-            { std.tasks.sleep(std.time.millis(10))?; "replica" },
+pub fn all_paths() -> Vec<str> {
+    handle {
+        build_path()
+    } with Choice {
+        return(path) => [path]
+        flip(k) => {
+            let out = resume(mut k, true)
+            for p in resume(move k, false) { out.push(p.clone()) }
+            out
         }
-        assert source == "replica"
     }
 }
 ```
 
-## Batteries included
+### Freeze and restore a suspended branch
 
-Blood has its own libraries for native UI, databases, networking, data formats, compression and more. They live in the same repository as the compiler.
-
-### Native apps
-
-The `ui` library draws native windows on the GPU and includes controls, layout, text and animation.
-
-<img src="docs/assets/ui.png" alt="A release checklist app with four switches, a progress bar and a Publish button" width="400">
-
-This code draws the switches and the button, and handles their clicks. The [whole app](pkg/ui/examples/checklist.blood) is 64 lines.
+Use `handle closed` to return `k` as an `OwnedMultiCont<bool, Step>` inside a `linear enum`, seal it to authenticated bytes, and resume independent branches from the restored continuation:
 
 ```rust
-v.col("card", ui.Box { style: card }) { mut v =>
-    for i in 0..4u64 {
-        if i > 0 { ui.kit.divider_h(mut v, "d${i}", .Dark) }
-        ui.kit.switch(mut v, ITEMS[i], ITEMS[i], s.done[i], .Toggle(i), .Dark)
+priv linear enum Step {
+    Done(str)
+    Flip(OwnedMultiCont<bool, Step>)
+}
+
+priv fn start_path() -> Step {
+    handle closed {
+        build_path()
+    } with Choice {
+        return(path) => Step.Done(path)
+        flip(k) => Step.Flip(move k)
     }
 }
-ui.kit.button(mut v, "publish", label, btn, .Dark, .Publish)
-```
 
-```rust
-fn on(mut s: State, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
-    match msg {
-        .Toggle(i) => { s.done[i] = !s.done[i]; s.published = false }
-        .Publish => s.published = true
+priv fn freeze_and_fork(key: [u8]) -> (Step, Step)
+    fails { std.effect.ContCodecError } {
+    match start_path() {
+        .Done(path) => (.Done(path.clone()), .Done(path))
+        .Flip(k) => {
+            defer std.effect.abort(move k)
+            let bytes = std.effect.to_bytes(k, key)?
+            let restored = std.effect.from_bytes<bool, Step>(bytes.view_of(), key)?
+            let left = std.effect.resume(mut restored, true)
+            let right = std.effect.resume(move restored, false)
+            (move left, move right)
+        }
     }
-    move cmds
 }
 ```
 
-To run the app:
+More runnable examples:
+
+| Example | What it shows |
+|---|---|
+| [`examples/effects/`](examples/effects/) | Multi-shot branching, `abort` unwinding (`defer`/`errdefer`), typed effects, `handle closed`, and `to_bytes`/`from_bytes` |
+| [`examples/verify-fork/`](examples/verify-fork/README.md) | Stale lease race search with fencing tokens, native-to-WASI capsule thawing, card combat solver, and dungeon generator |
+| [`examples/durable-workflow/`](examples/durable-workflow/README.md) | Pause a migration in SQLite, reopen, fork two candidate plans from one checkpoint, and promote the winner |
+
+## Honest limits today
+
+- **Not everything can freeze.** Calling `to_bytes` requires a `handle closed` continuation (checked at compile time), and ownership checking rejects live OS handles across a multi-shot split at compile time. Closed handlers holding non-serializable state (borrows, closures, `Box`) can still run in memory, but fail with `ContCodecError.NonPortable` if frozen.
+- **Snapshots match one build.** Frozen bytes carry a compiled schema fingerprint, so they are for bug repros and same-build handoffs rather than cross-deploy workflows.
+- **Integrity, not secrecy.** HMAC-SHA256 detects corruption and tampering using unaudited crypto; it does not encrypt continuation state, and copied bytes are replayable unless fenced (as in `pkg/durable`).
+
+## Build from source
+
+There is no standalone Sap installer yet. Today, bootstrap Sap using [Blood `v0.0.23`](https://github.com/anomalyco/blood/releases/tag/v0.0.23) (pinned in [`.github/release/seed.json`](.github/release/seed.json)):
 
 ```sh
-git clone https://github.com/anomalyco/blood && cd blood
-blood run ui.checklist.main
+git clone https://github.com/sbking/sap && cd sap
+export BLOOD_STD_STORE=0
+blood load --stage-only .
+blood build --dev blood.drive.main -o /tmp/sap-blood
 ```
 
-On macOS, `ui` needs Xcode Command Line Tools 16.3 or newer. On Linux, it needs Clang 19 or newer, a Vulkan driver, `wgpu-native` v29 in `/usr/local`, and the development packages for Wayland, XCB, xkbcommon, FreeType, HarfBuzz and Fontconfig. Browser apps use the separate [`ui.web`](pkg/ui/web/) package.
+Then run the multi-shot `verify.fork` and `pkg/durable` tests with the compiler you just built:
 
-### SQL
-
-`sql` maps query results to structs. This example uses `bsqlite`, a SQLite implementation written in Blood. There is also a PostgreSQL client. To use it in a project, [add the packages](docs/guide/packages.md) `sql` and `sql.sqlite`.
-
-```rust
-@derive(sql.Row)
-struct Order { customer: str, total: i64 }
-
-test "find orders over 100" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
-        sql.exec_script("CREATE TABLE orders(customer TEXT, total INTEGER)")?
-        let _ = sql.exec(
-            "INSERT INTO orders(customer, total) VALUES(?, ?), (?, ?)",
-            [sql.text("Acme"), sql.int(45), sql.text("Beacon"), sql.int(180)],
-        )?
-        let query = "SELECT customer, total FROM orders WHERE total > ?"
-        let rows = sql.query_as<Order>(query, [sql.int(100)])?
-        assert rows.len() == 1 && rows[0].customer == "Beacon"
-    }
-}
+```sh
+/tmp/sap-blood test pkg/verify/fork_tests.blood pkg/durable/
 ```
 
-### HTTP and JSON
+See [`examples/verify-fork/README.md`](examples/verify-fork/README.md) and [`examples/durable-workflow/README.md`](examples/durable-workflow/README.md) for running the standalone showcases (including native-to-WASI capsule thawing).
 
-`@derive(http.Api)` generates a router and a client from one definition. The test calls the API without opening a socket. This example needs the `http` package.
+## Repository layout
 
-```rust
-@derive(std.Json, Eq, Show)
-struct User { id: i64, name: str }
-
-@derive(http.Api)
-service Users {
-    @http.get(path: "/users/{id}")
-    fn get(id: i64) -> User
-}
-
-layer Users.Live: Users {
-    fn get(id: i64) -> User { User { id, name: "Ada" } }
-}
-
-test "get a user" {
-    provide { Users.Live, Users.Http.App, http.Call.Loopback } {
-        assert Users.Http.Client { base: "http://local" }.get(42)?.name == "Ada"
-    }
-}
-```
-
-### More libraries
-
-| Area | Packages |
+| Path | Contents |
 |---|---|
-| Apps and terminals | [`ui`](pkg/ui/), [`tui`](pkg/tui/), [`terminal`](pkg/terminal/), [`vt`](pkg/vt/), [`motion`](pkg/motion/) |
-| Databases | [`sql`](pkg/sql/), [`bsqlite`](pkg/bsqlite/), [`pg`](pkg/pg/), [`redis`](pkg/redis/), [`kv`](pkg/kv/) |
-| Networking and monitoring | [`http`](pkg/http/), [`grpc`](pkg/grpc/), [`jsonrpc`](pkg/jsonrpc/), [`otel`](pkg/otel/), [`metrics`](pkg/metrics/) |
-| Data formats | [`toml`](pkg/toml/), [`yaml`](pkg/yaml/), [`csv`](pkg/csv/), [`cbor`](pkg/cbor/), [`msgpack`](pkg/msgpack/), [`proto`](pkg/proto/), [`md`](pkg/md/) |
-| Compression and archives | [`std.compress`](std/compress/) (deflate, gzip, zstd), [`lz4`](pkg/lz4/), [`xz`](pkg/xz/), [`snappy`](pkg/snappy/), [`zip`](pkg/zip/), [`tar`](pkg/tar/) |
-| Text | [`regex`](pkg/regex/), [`diff`](pkg/diff/), [`fuzzy`](pkg/fuzzy/), [`syntax`](pkg/syntax/) |
-| Images, audio and math | [`image`](pkg/image/), [`audio`](pkg/audio/), [`color`](pkg/color/), [`math`](pkg/math/) |
+| [`compiler/`](compiler/) | Self-hosting compiler (extended with one-shot & multi-shot control effects, prefix sharing, and continuation codecs) |
+| [`std/`](std/) | Standard library, including `std.effect` (`OwnedMultiCont`, `to_bytes`, `from_bytes`) |
+| [`pkg/verify/`](pkg/verify/) | Model checking and `verify.fork` multi-shot search engine |
+| [`pkg/durable/`](pkg/durable/) | Forkable durable workflows persisted to SQLite (`pkg/bsqlite`) |
+| [`examples/`](examples/README.md) | Effects, `verify.fork`, durable workflow, and general examples |
+| [`site/sap-fluid/`](site/sap-fluid/) | Source for [saplang.com](https://saplang.com) (WebGL fluid simulation, syntax walkthrough, live `wasm32` kernel) |
+| [`docs/features/algebraic-effects-spec.md`](docs/features/algebraic-effects-spec.md) | Phase 1 & Phase 2 algebraic effects design and soundness specification |
+| [`docs/features/algebraic-effects-phase3-spec.md`](docs/features/algebraic-effects-phase3-spec.md) | Phase 3A & Phase 3B ergonomics, prefix sharing, and portable continuation specification |
 
-### Tools
+## Attribution and license
 
-The `blood` command builds, checks, lints, tests, benchmarks and profiles code. It also manages packages and includes a language server. [Editor support](editors/README.md) covers VS Code, Zed, Neovim and Sublime Text.
-
-## Repository
-
-| Directory | Contents |
-|---|---|
-| [`examples/`](examples/README.md) | Small programs |
-| [`apps/`](apps/) | Applications including [`bgrep`](apps/bgrep/), [`bfd`](apps/bfd/) and [`bjq`](apps/bjq/) |
-| [`std/`](std/) | Standard library |
-| [`pkg/`](pkg/) | First-party packages |
-| [`editors/`](editors/README.md) | Editor setup for VS Code, Zed, Neovim and Sublime Text |
-| [`compiler/`](compiler/) | Self-hosting compiler |
-| [`bench/wasm/`](bench/wasm/README.md) | WebAssembly benchmarks |
-| [`skills/blood/`](skills/blood/SKILL.md) | Instructions for coding agents |
-
-## Issues and license
-
-Bug reports and ideas are welcome in [issues](https://github.com/anomalyco/blood/issues). We're not taking outside pull requests. Report security problems [privately](.github/SECURITY.md).
-
-Blood is [MIT licensed](LICENSE).
+Sap is a fork of [Blood](https://blood-lang.org) (`anomalyco/blood`), retaining its compiler, standard library, and first-party packages under the [MIT license](LICENSE).

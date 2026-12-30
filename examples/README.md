@@ -1,6 +1,6 @@
 # Examples
 
-Start with [Get started](../README.md#get-started) in the root README. `blood new hello` makes a
+Start with [Build from source](../README.md#build-from-source) in the root README. `blood new hello` makes a
 project that checks, tests and builds. Then read these examples, smallest first.
 
 ## Starter programs
