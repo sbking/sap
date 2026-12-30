@@ -352,7 +352,7 @@ try {
       const report = fork.runScenario(1, 1, 0, w)
       await combo(report)
       assert.equal(Number(await text('.ca-width')), report.width)
-      assert.equal(await text('.ca-metric'), report.stats.pruned + ' pruned cuts')
+      assert.equal(await text('.ca-metric'), report.stats.pruned + ' branches pruned')
       await check(prefix + '-beam-' + w)
     }
     await slider.press('Home')
@@ -365,8 +365,10 @@ try {
     await checkSources('#dungeon-code')
     async function layouts(report) {
       const labels = await page.locator('.dv-plans button').evaluateAll(nodes => nodes.map(n => n.ariaLabel))
-      assert.deepEqual(labels, report.layouts.map(map =>
-        'Layout ' + map.id + ', key in room ' + map.key + (report.seed !== undefined ? ', draws ' + map.hits : '')))
+      const sampled = report.seed !== undefined
+      assert.deepEqual(labels, report.layouts.map((map, i) =>
+        `${sampled ? 'Sample' : 'Layout'} ${i + 1} / ${report.layouts.length}, id ${map.id}, key in room ${map.key} (K)` +
+        (sampled ? ', draws ' + map.hits : '')))
       assert.ok((await text('.dv-summary')).includes(report.verdict + ' · ' + report.accepted))
       await check(prefix + '-layouts-' + (report.seed ?? 'all'))
     }
@@ -376,7 +378,8 @@ try {
     assert.equal(all.layouts.length, 32)
     for (const [i, layout] of all.layouts.entries()) {
       await choose('.dv-plans', i)
-      assert.equal(await text('.dv-id strong'), 'Layout ' + layout.id)
+      assert.equal(await text('.dv-id strong'), `Layout ${i + 1} / ${all.layouts.length}`)
+      assert.equal(await text('.dv-id small'), 'id ' + layout.id)
     }
     await choose('.dv-plans', 11)
     await page.mouse.move(1, 1)

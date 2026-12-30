@@ -130,7 +130,8 @@
 .dv-stage canvas { display: block; width: 100%; height: auto; aspect-ratio: 800/384; position: static }
 .dv-id, .dv-state { position: absolute; top: 6%; font: 13px/1.5 var(--vault-mono); color: var(--vault-soft) }
 .dv-id { left: var(--pad) }
-.dv-id strong { display: block; font: 500 clamp(20px, 3.6cqi, 30px)/1.18 var(--vault-serif); color: var(--vault-ink); margin-bottom: 4px }
+.dv-id strong { display: inline-block; font: 500 clamp(20px, 3.6cqi, 30px)/1.18 var(--vault-serif); color: var(--vault-ink); margin: 0 .45em 4px 0 }
+.dv-id small { font: 12px var(--vault-mono) }
 .dv-state { right: var(--pad); display: flex; align-items: center; gap: 8px; color: var(--vault-gold) }
 .dv-state svg, .dv-gate svg { width: 19px; height: 21px }
 .dv-actions { padding-block: 12px 6px }
@@ -345,8 +346,7 @@
   .wv-hmac svg { width: 22px }
   .wv-steps button span:first-of-type { display: none }
   .wv-steps button span:last-child { display: inline; font-size: 12px }
-  .wv-story strong span:first-child { display: inline }
-  .wv-story strong span:last-child { display: none }
+  .wv-story strong span:first-child { display: block; font: 12px/1.5 var(--vault-mono); color: var(--vault-gold); margin-bottom: 4px }
   .wv-vault .wv-steps button { justify-content: center; min-height: 48px; padding: 7px 2px; gap: 3px }
   .wv-story, .wv-vault .wv-disclosure { font-size: 13px; padding-block: 12px }
   .wv-lens { width: 72px }

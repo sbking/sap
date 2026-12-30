@@ -75,7 +75,7 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initia
   host.innerHTML = `
     <div class="ef-plate">
       <div class="ef-head">
-        <div class="ef-state"></div>
+        <div class="ef-status"><span class="ef-state"></span><small>continuation</small></div>
         <div class="ef-count"></div>
         <button type="button" class="ef-reset">${icon('M4 4v6h6M4.5 10a8 8 0 1 1 .5 6')}Reset</button>
       </div>
@@ -90,6 +90,7 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initia
         <span>${icon(path)}${name}</span><code>${call}</code></button>`).join('')}
     </div>
     <div class="ef-message" role="status" aria-atomic="true"></div>
+    <div class="ef-empty" hidden>Not frozen yet. Click <b>Freeze</b> to seal k into <span></span> bytes.</div>
     <div class="ef-amber" hidden>
       <div class="ef-specimen">
         <div class="ef-seal">${icon('M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3')}HMAC-SHA256 <span></span></div>
@@ -140,6 +141,7 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initia
       lever.classList.toggle('ef-active', active === i || (lever === freeze && (action === 'restore' || action === 'runCopy')))
     })
     gem.disabled = clone.disabled
+    get('empty').hidden = !k || !!frozen
     get('amber').hidden = !frozen
     thaw.textContent = copy ? 'Run k′' : 'from_bytes()'
     message.textContent = caption
@@ -153,6 +155,7 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initia
 
   function start(bytes: Uint8Array) {
     k = restore(fork, bytes.slice())
+    get('empty').querySelector('span')!.textContent = String(bytes.length)
     frozen = copy = undefined
     clones = 0
     socket = 'suspended'
@@ -166,6 +169,7 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initia
     reset.disabled = false
     gem.disabled = true
     for (const lever of levers) lever.disabled = true
+    get('empty').hidden = true
     get('amber').hidden = true
   }
 

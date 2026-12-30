@@ -527,9 +527,9 @@ export function mountCombatArena(host: HTMLElement, codeHost: HTMLElement, fork:
     const report = beams[slider.valueAsNumber - 1]
     get('.ca-width').textContent = String(report.width)
     get('.ca-beam').style.setProperty('--ca-width', `${100 * (report.width! - 1) / (widths - 1)}%`)
-    slider.setAttribute('aria-valuetext', `${report.width}, ${report.max_damage} damage, ${report.stats.pruned} pruned cuts`)
+    const metric = `${report.stats.pruned} branches pruned`
+    slider.setAttribute('aria-valuetext', `${report.width}, ${report.max_damage} damage, ${metric}`)
     get('.ca-verdict').textContent = `${report.verdict} · `
-    const metric = `${report.stats.pruned} pruned cuts`
     const line = report.trace!
     // Adjacent widths often produce the same witness. Keep the board still
     // across a plateau while the cursor and actual number of cuts change.

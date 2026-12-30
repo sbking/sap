@@ -111,8 +111,8 @@ function route(inlay: SVGSVGElement, width: number) {
 }
 
 const probes = [
-  { label: 'Replay approval #1', error: 'AlreadyConsumed', lines: [55, 61], rejection: 59 },
-  { label: 'Open with wrong key', error: 'Tampered', lines: [71, 77], rejection: 75 },
+  { label: 'Replay approval #1', error: 'AlreadyConsumed', rejection: 59 },
+  { label: 'Open with wrong key', error: 'Tampered', rejection: 75 },
 ]
 
 // The outcomes are asserted in examples/durable-workflow/main_tests.blood.
@@ -154,14 +154,12 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
   }).observe(diagram)
   codeHost.replaceChildren()
   const highlight = source(codeHost, 'main.blood · Migration.run', migration, 6, 19)
+  let highlightRejection: ReturnType<typeof source>
 
-  function clearDetail() {
-    for (const figure of codeHost.querySelectorAll('figure + figure')) figure.remove()
-  }
   function replay(i: number) {
     const { label, lines, detail } = steps[i]
     select(buttons, i)
-    clearDetail()
+    codeHost.querySelector('figure + figure')?.remove()
     highlight(lines[0], lines[1])
     header.toggleAttribute('data-open', i > 0)
     header.removeAttribute('data-rejected')
@@ -177,6 +175,8 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
       if (i === 1) compare(36, 38)
       if (i === 2) compare(42, 43)
       if (i === 3) compare(44)
+    } else {
+      highlightRejection = source(codeHost, 'main.blood · AlreadyConsumed & Tampered', migration, 55, 78)
     }
     for (const output of faults.querySelectorAll('output')) output.textContent = ''
   }
@@ -192,9 +192,7 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
       cue('tamperCrack')
       button.nextElementSibling!.textContent = probe.error
       if (i === 1) header.setAttribute('data-rejected', '')
-      clearDetail()
-      const focus = source(codeHost, 'main.blood · ' + probe.error, migration, probe.lines[0], probe.lines[1])
-      focus(probe.rejection)
+      highlightRejection(probe.rejection)
       if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
         const target = i === 0 ? get('.wv-checkpoint .wv-lens') : get('.wv-hmac')
         target.animate({ translate: ['0', '-6px', '5px', '-2px', '0'] }, { duration: 330 })

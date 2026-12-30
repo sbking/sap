@@ -54,9 +54,14 @@ export function source(host: HTMLElement, file: string, raw: string, start: numb
   pre.append(code)
   figure.append(caption, pre)
   host.append(figure)
+  function updateFade() {
+    pre.classList.toggle('continues', pre.scrollWidth - pre.clientWidth - pre.scrollLeft > 1)
+  }
+  pre.addEventListener('scroll', updateFade)
   const overflow = new ResizeObserver(() => {
     if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0
     else pre.removeAttribute('tabindex')
+    updateFade()
   })
   overflow.observe(pre)
   overflow.observe(code)

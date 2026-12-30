@@ -59,7 +59,7 @@ article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px 
   border-radius: 1px;
   background: linear-gradient(#e5b368 1px, transparent 1px) center / 6px 4px repeat-y;
 }
-.source figcaption span { margin-left: auto; font: 400 12px var(--mono); color: #c7b9a4 }
+.source figcaption span { margin-left: auto; font: 400 12px var(--mono); color: #c7b9a4; white-space: nowrap }
 .source figcaption:has(+ pre[tabindex]) span::before { content: "↔"; margin-right: .75em; color: var(--gold) }
 .source pre {
   margin-block: 1.3em;
@@ -100,8 +100,8 @@ article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px 
   background: linear-gradient(90deg, #f9a2392e, #e28a140e);
   box-shadow: inset 3px 0 var(--gold), inset 14px 0 15px -14px #ffac30;
 }
-/* Display two spaces per level. Copying preserves every original space. */
-.source .indent { font-size: .5em }
+/* Compress only leading whitespace. Copying preserves every original space. */
+.source .indent { font-size: .68em }
 .source .highlight::before, .source .keyword { color: var(--gold) }
 .source .type { color: #e6cd99 }
 .source .variant { color: #72d6a6 }
@@ -148,7 +148,9 @@ article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px 
 
 @media (min-width: 1081px) {
   #cards .bench { grid-template-columns: minmax(0, 1.12fr) minmax(0, .96fr) }
-  #lease { grid-template-columns: minmax(0, 1fr) minmax(0, 1.28fr) }
+  #lease { grid-template-columns: minmax(0, 1fr) minmax(0, 1.34fr) }
+  #workflow .bench { grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr) }
+  #workflow .bench:has(.wv-probes:not([hidden])) .source { line-height: 1.45 }
 }
 @media (min-width: 1081px) and (min-height: 820px) {
   .source figure:only-child { position: sticky; top: 0 }
@@ -156,6 +158,7 @@ article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px 
 @media (max-width: 1080px) {
   .bench { grid-template-columns: 100% }
   .source { border-left: 0; border-top: var(--seam) }
+  .source pre.continues { mask-image: linear-gradient(to left, transparent, #000 2.5em) }
 }
 @media (max-width: 760px) {
   #limits ul { grid-template-columns: 1fr; margin-top: 1.8em }
@@ -163,7 +166,7 @@ article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px 
   #drivers [role=tab]:last-child { grid-column: 1 / -1; border: 0; border-top: 1px solid #b79664a6 }
   .bench { margin: 1.5rem -8px 0 }
   .source { --gutter: 2.65em }
-  .source figcaption { font-size: 13px; padding: 1em }
+  .source figcaption { font-size: 13px; padding: 1em; text-wrap: balance }
 }
 @media (forced-colors: active) {
   .source .highlight { outline: 2px solid Highlight; outline-offset: -2px }

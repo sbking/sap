@@ -501,9 +501,10 @@ export function mountDungeonVault(host: HTMLElement, codeHost: HTMLElement, fork
     let pinned = sampled ? Math.max(0, all.findIndex(map => map.id === report.last_layout)) : 0
     let current = -1
     pinnedOpen = false
+    const title = (i: number) => `${sampled ? 'Sample' : 'Layout'} ${i + 1} / ${all.length}`
     const tiles = all.map((map, i) => {
       const button = document.createElement('button')
-      button.setAttribute('aria-label', `Layout ${map.id}, key in room ${map.key}${sampled ? ', draws ' + map.hits : ''}`)
+      button.setAttribute('aria-label', `${title(i)}, id ${map.id}, key in room ${map.key} (K)${sampled ? ', draws ' + map.hits : ''}`)
       button.innerHTML = blueprint(map, door) + (sampled && map.hits > 1 ? `<span>×${map.hits}</span>` : '')
       button.onpointerenter = e => { if (e.pointerType === 'mouse') preview(i) }
       button.onfocus = () => { if (button.matches(':focus-visible')) preview(i) }
@@ -534,7 +535,7 @@ export function mountDungeonVault(host: HTMLElement, codeHost: HTMLElement, fork
         tile.toggleAttribute('data-preview', i === j)
       })
       const draws = map.hits === 1 ? '1 draw' : map.hits + ' draws'
-      get('.dv-id').innerHTML = `<strong>Layout ${map.id}</strong>Key in room ${map.key}${sampled ? ' · ' + draws : ''}`
+      get('.dv-id').innerHTML = `<strong>${title(i)}</strong><small>id ${map.id}</small><br>Key in room ${map.key} (K)${sampled ? ' · ' + draws : ''}`
       setDoor(i === pinned && pinnedOpen)
       floor.carve(map, door, sampled, open)
     }

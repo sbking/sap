@@ -72,14 +72,17 @@
   padding: 10px clamp(14px, 3.3cqi, 27px);
   border-bottom: 1px solid var(--ef-metal);
 }
-.ef-state {
+.ef-status {
   display: flex;
-  gap: .54em;
-  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px .45em;
+  align-items: baseline;
   flex: 1 1 auto;
   font: 470 clamp(19px, 4.2cqi, 29px)/1.18 var(--ef-serif);
-  text-wrap: balance;
 }
+.ef-status small { font: 12px/1.35 var(--ef-mono); color: var(--ef-paper) }
+.ef-plate:not([data-socket=suspended]) .ef-status small { display: none }
+.ef-state { display: flex; align-items: center; gap: .54em }
 .ef-state::before {
   content: '';
   flex: none;
@@ -228,6 +231,18 @@
   font: 400 13px/1.55 var(--ef-sans);
 }
 .ef-note code { font: 400 .97em var(--ef-mono) }
+.ef-empty {
+  margin: 0 clamp(18px, 4cqi, 30px) 17px;
+  padding: 15px 18px;
+  background: var(--ef-well);
+  border: 1px solid var(--ef-metal);
+  border-radius: 4px;
+  box-shadow: inset 0 2px 5px #0006;
+  color: var(--ef-paper);
+  font: 14px/1.5 var(--ef-sans);
+  text-wrap: balance;
+}
+.ef-empty b { color: var(--ef-gold); font-weight: 500 }
 .ef-amber {
   margin: 0 14px 17px;
   display: flex;
@@ -269,6 +284,8 @@
   .ef-lever code { font-size: 12px }
   .ef-lever span { font-size: 15px }
   .ef-head { gap: 8px; flex-wrap: wrap; padding: 7px 12px }
+  .ef-status { flex-basis: 7em }
+  .ef-status small { margin-left: 21px; font-size: 11px }
   .ef-head .ef-reset { padding-inline: 9px; font-size: 13px; gap: 5px }
   .ef-count { font-size: 11px }
 }
@@ -282,7 +299,7 @@
 }
 @container (max-width: 355px) {
   .ef-head { column-gap: 6px }
-  .ef-state { font-size: 17px }
+  .ef-status { font-size: 17px }
   .ef-count { font-size: 10px }
   .ef-locals span { padding-inline: 1.6cqi }
 }

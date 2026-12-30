@@ -195,7 +195,6 @@ function scope(stage: HTMLElement, prefix: Trace, id: string) {
 function proof(report: Report, frozen: Lease) {
   const { completed, dedup_hits } = report.stats
   const rows = report.reach!
-  const max = Math.max(...rows.map(r => r.hits))
   // The ABI provides aggregate counts, not a state graph. One strand per
   // completion, with separate returning strands for equivalent-state hits.
   const fan = (n: number, folded: boolean) => Array.from({ length: n }, (_, i) => {
@@ -229,7 +228,7 @@ function proof(report: Report, frozen: Lease) {
       <div><span>Observation</span><span>True</span><span>False</span></div>
       ${rows.map(row => `<div>
         <span>${row.name}</span><b>${row.true_hits}</b><span>${row.false_hits}</span>
-        <i aria-hidden="true"><i style="width:${100 * row.true_hits / max}%"></i><i style="width:${100 * row.false_hits / max}%"></i></i></div>`).join('')}
+        <i aria-hidden="true"><i style="flex:${row.true_hits}"></i><i style="flex:${row.false_hits}"></i></i></div>`).join('')}
     </div>`
 }
 
@@ -503,7 +502,7 @@ export function mountLeaseLab(host: HTMLElement, codeHost: HTMLElement, fork: Fo
       <div class="ls-summary" role="status"></div>
       <div class="ls-fork">
         ${initial.choice_label.split('|').slice(0,2).map((action, i) =>
-          `<div><button type="button" class="ls-lever">${icon(i ? 'cancel' : 'write')}Try ${action}<i></i></button>
+          `<div><button type="button" class="ls-lever">${icon(i ? 'cancel' : 'write')}Try ${action}</button>
             <div class="ls-result" role="status"></div></div>`).join('')}
       </div>
       <div class="ls-plate" role="group" aria-label="Capsule inspector"></div>
@@ -698,7 +697,7 @@ export function mountLeaseLab(host: HTMLElement, codeHost: HTMLElement, fork: Fo
     const report = fork.runScenario(0, Number(isFenced), Number(!folding))
     const elapsed = performance.now() - start
     const { branches, completed, dedup_hits, decisions } = report.stats
-    const stats = { branches, completed, dedup_hits, decisions }
+    const stats = { branches, completed, folded: dedup_hits, decisions }
     get('stats').innerHTML = Object.entries(stats).map(([name, n]) => `<span>${name} <b>${n}</b></span>`).join('') +
       `<span class="ls-time" title="WebAssembly execution time">Wasm <b>${elapsed.toFixed(2)} ms</b></span>`
     if (isFenced) {
