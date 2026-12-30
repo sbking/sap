@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="icon" href="data:,">
+    <title>Sap | Lease race</title>
+    <style>
+      body { margin: 0; background: var(--mc-travertine, #ede5d6) }
+      .tb-shell { max-width: 1360px; margin: auto; padding: clamp(8px, 2.8vw, 48px) }
+      .tb-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 12px; align-items: start }
+      #code { position: sticky; top: 18px }
+      @media (max-width: 980px) {
+        .tb-grid { grid-template-columns: minmax(0, 1fr) }
+        #code { position: static }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="tb-shell">
+      <div class="tb-grid">
+        <div id="host"></div>
+        <div id="code"></div>
+      </div>
+    </main>
+    <script type="module">
+      import './src/styles.css'
+      import './src/workbench.css'
+      import { loadRuntime } from './src/runtime'
+      import { mountLeaseLab } from './src/leaseLab'
+      const { fork, bytes } = await loadRuntime()
+      mountLeaseLab(document.getElementById('host'), document.getElementById('code'), fork, bytes)
+    </script>
+  </body>
+</html>
