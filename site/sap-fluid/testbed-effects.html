@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Amber Continuation Engine | Sap</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./src/styles.css">
+    <link rel="stylesheet" href="./src/workbench.css">
+    <style>
+      body {
+        background: radial-gradient(ellipse at 72% 3%, #fff9ef8a, transparent 65%), var(--mc-travertine, #ede5d6);
+        display: grid;
+        align-items: start;
+        min-height: 100svh;
+      }
+      .ef-shell { width: min(1240px, 100% - 2 * var(--page)); margin: clamp(20px, 50svh - 405px, 110px) auto }
+      .ef-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.24fr) minmax(0, 1fr);
+        background: var(--mc-basalt-0, #0f0e0d);
+        border-radius: 8px;
+        overflow: clip;
+        border: 2px solid #30261b;
+        box-shadow: 0 0 0 1px #9e7d55, 0 2px 4px #3d240d59, 0 22px 40px -20px #2515088c;
+      }
+      @media (max-width: 980px) { .ef-grid { grid-template-columns: 100% } }
+      @media (max-width: 550px) { .ef-shell { width: calc(100% - 24px); margin: 14px auto } }
+    </style>
+  </head>
+  <body>
+    <main class="ef-shell" id="effects" aria-label="Amber Continuation Engine">
+      <div class="ef-grid"><div id="host"></div><div id="code"></div></div>
+    </main>
+    <script type="module">
+      import { mountEffectsLab } from './src/effectsLab'
+      mountEffectsLab(document.getElementById('host'), document.getElementById('code'))
+    </script>
+  </body>
+</html>
