@@ -140,7 +140,7 @@ try {
       canonical: document.querySelector('link[rel="canonical"]')?.href,
       ...Object.fromEntries([...document.querySelectorAll('meta[property^="og:"],meta[name^="twitter:"]')]
         .map(m => [m.getAttribute('property') ?? m.name, m.content])),
-      github: ['.actions', 'footer'].map(s => document.querySelector(s + ' a[href^="https://github.com/"]')?.href),
+      github: ['#github-corner', '.actions', 'footer'].map(s => document.querySelector(s + ' a[href^="https://github.com/"], a' + s)?.href),
     }))
     const origin = 'https://saplang.com/'
     const title = await card.title()
@@ -151,11 +151,11 @@ try {
       'og:image:width': '1200', 'og:image:height': '630', 'og:image:alt': metadata['og:image:alt'],
       'twitter:card': 'summary_large_image', 'twitter:title': title,
       'twitter:description': metadata['og:description'], 'twitter:image': origin + 'og.png',
-      github: Array(2).fill('https://github.com/sbking/sap'),
+      github: Array(3).fill('https://github.com/sbking/sap'),
     })
     // Leave only the live wordmark, subtitle and sculpture at sharing size.
     await card.addStyleTag({ content: `
-      .tools, .actions, #opening p:not(.subtitle) { display: none }
+      .tools, .actions, #github-corner, #opening p:not(.subtitle) { display: none }
       #opening h1 { font-size: 164px }
       #opening .subtitle { font-size: 44px; margin: .55em 0 0 }
     ` })

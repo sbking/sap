@@ -75,6 +75,23 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 #valves button:focus-visible { box-shadow: 0 0 0 4px white }
 #valves button:hover { background: radial-gradient(#fff8cf33,transparent 66%) }
 .tools { display: flex; gap: 6px; padding: 1rem }
+.github-corner {
+  position: fixed; top: 0; right: 0; z-index: 4; width: var(--corner-size, 74px); height: var(--corner-size, 74px);
+  display: block; clip-path: polygon(0 0, 100% 0, 100% 100%); color: var(--paper);
+}
+.github-corner svg { display: block; width: 100%; height: 100% }
+.github-corner .corner-fold { fill: var(--ink); transition: fill 160ms ease }
+.github-corner:is(:hover, :focus-visible) .corner-fold { fill: var(--brass) }
+.github-corner:focus-visible { outline: 3px solid var(--brass); outline-offset: -3px }
+@keyframes octo-wave {
+  22%, 62% { transform: rotate(-19deg) }
+  42%, 80% { transform: rotate(10deg) }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .github-corner:is(:hover, :focus-visible) .octo-arm {
+    transform-origin: 130px 106px; animation: octo-wave 650ms ease-in-out;
+  }
+}
 .live .tools { position: absolute; right: 0; bottom: 0; z-index: 1 }
 .sound { font: 500 13px/1.2 var(--mono); padding: 0 12px }
 .tools button, #sap.live:has(.tools[inert]) + article footer .sound[aria-pressed=true] {
@@ -109,8 +126,9 @@ footer span { min-width: 104px; min-height: 44px }
   .live :is(#opening,#lineage)::before { inset: -25svh calc(-1 * var(--page)) -14svh; background: linear-gradient(#efe5d5 55%,#efe5d5f5 78%,transparent 100%) }
   .live #lineage::before { background: linear-gradient(#0b0b0c 60%,#0b0b0cf7 75%,transparent) }
   .actions { margin-top: .86em; column-gap: .9em; font-size: clamp(13px,3.61vw,16px) }
+  .github-corner { --corner-size: 56px }
   .tools { padding: 10px }
-  .live #opening:not([inert]) ~ .tools { top: 3svh; bottom: auto }
+  .live #opening:not([inert]) ~ .tools { top: 3svh; right: 56px; bottom: auto }
 }
 @container (width < 420px) {
   .actions { display: grid; grid-template-columns: max-content max-content; justify-content: start; column-gap: 1.4em }
