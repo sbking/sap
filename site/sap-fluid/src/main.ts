@@ -25,6 +25,7 @@ if (gl?.getExtension('EXT_color_buffer_float')) start(new TravertineScene(canvas
 
 function start(scene: TravertineScene) {
   const track = el('sap')
+  const article = document.querySelector('article')!
   const stage = track.querySelector<HTMLElement>('.stage')!
   const world = stage.querySelector<HTMLElement>('.world')!
   const sections = [el('opening'), el('lineage')]
@@ -48,7 +49,7 @@ function start(scene: TravertineScene) {
     if (lost) return
     const rect = track.getBoundingClientRect()
     target = Math.min(1, Math.max(0, -rect.top / Math.max(1, rect.height - stageHeight)))
-    visible = rect.bottom > 0 && rect.top < innerHeight
+    visible = article.getBoundingClientRect().top > 0 && rect.top < innerHeight
     if (!visible) {
       if (progress !== target) {
         progress = target
@@ -82,7 +83,6 @@ function start(scene: TravertineScene) {
     ]
     const offset = Math.min(stageHeight * 0.24, lift) * opacity[0]
     world.style.transform = offset ? 'translateY(' + offset + 'px)' : ''
-    stage.style.setProperty('--fade', String(ease(0.85, 1, p)))
     const showTools = Math.max(...opacity)
     tools.style.opacity = String(showTools)
     tools.inert = showTools < 0.5
@@ -149,10 +149,10 @@ function start(scene: TravertineScene) {
     }
   })
   function ripple(e: PointerEvent) {
-    if (still) return
+    if (still || lost) return false
     // The original ray caster uses viewport coordinates. Map back into the sticky canvas.
     const top = canvas.getBoundingClientRect().top
-    scene.ripple(top ? new PointerEvent(e.type, {
+    return scene.ripple(top ? new PointerEvent(e.type, {
       clientX: e.clientX, clientY: e.clientY - top, movementX: e.movementX,
       movementY: e.movementY, buttons: e.buttons,
     }) : e, progress)
@@ -160,8 +160,7 @@ function start(scene: TravertineScene) {
   canvas.addEventListener('pointermove', ripple)
   canvas.addEventListener('pointerdown', e => {
     canvas.setPointerCapture(e.pointerId)
-    cue('dropletPlink')
-    ripple(e)
+    if (ripple(e)) cue('dropletPlink')
   })
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault()

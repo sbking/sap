@@ -33,7 +33,7 @@ async function verifyCamera() {
       assert.ok(value >= Math.min(a, b) - 1e-12 && value <= Math.max(a, b) + 1e-12)
     })
   }
-  const curve = { exactPoses: shots.length, interiorSamples: 9999, interiorStops, minSpeed, maxVelocityJump }
+  const curve = { exactPoses: shots.length, interiorSamples: 9999, interiorStops, minSpeed, maxVelocityJump, overshoots: 0 }
   console.log('Camera', curve)
   assert.equal(interiorStops, 0)
   assert.ok(maxVelocityJump < 0.0001)
@@ -130,6 +130,46 @@ try {
     sources.set(path.split('/')[1] + '.blood', lines)
   }
   const host = 'http://127.0.0.1:' + server.httpServer.address().port
+  async function socialCard() {
+    const card = await browser.newPage({ viewport: { width: 1200, height: 630 } })
+    card.on('console', onConsole)
+    card.on('pageerror', err => errors.push(String(err)))
+    await card.goto(host)
+    await card.waitForSelector('#sap.live canvas')
+    const metadata = await card.evaluate(() => ({
+      canonical: document.querySelector('link[rel="canonical"]')?.href,
+      ...Object.fromEntries([...document.querySelectorAll('meta[property^="og:"],meta[name^="twitter:"]')]
+        .map(m => [m.getAttribute('property') ?? m.name, m.content])),
+      github: ['.actions', 'footer'].map(s => document.querySelector(s + ' a[href^="https://github.com/"]')?.href),
+    }))
+    const origin = 'https://saplang.com/'
+    const title = await card.title()
+    assert.ok(metadata['og:description'] && metadata['og:image:alt'])
+    assert.deepEqual(metadata, {
+      canonical: origin, 'og:type': 'website', 'og:site_name': 'Sap', 'og:url': origin,
+      'og:title': title, 'og:description': metadata['og:description'], 'og:image': origin + 'og.png',
+      'og:image:width': '1200', 'og:image:height': '630', 'og:image:alt': metadata['og:image:alt'],
+      'twitter:card': 'summary_large_image', 'twitter:title': title,
+      'twitter:description': metadata['og:description'], 'twitter:image': origin + 'og.png',
+      github: Array(2).fill('https://github.com/sbking/sap'),
+    })
+    // Leave only the live wordmark, subtitle and sculpture at sharing size.
+    await card.addStyleTag({ content: `
+      .tools, .actions, #opening p:not(.subtitle) { display: none }
+      #opening h1 { font-size: 164px }
+      #opening .subtitle { font-size: 44px; margin: .55em 0 0 }
+    ` })
+    await card.evaluate(() => document.fonts.ready)
+    await card.waitForTimeout(1600)
+    const png = await card.screenshot({ path: out + '/og.png' })
+    assert.equal(png.readUInt32BE(16), 1200)
+    assert.equal(png.readUInt32BE(20), 630)
+    assert.equal(await card.evaluate(() => document.querySelector('canvas').getContext('webgl2').getError()), 0)
+    await card.close()
+    assert.deepEqual(errors, [])
+    return metadata
+  }
+  const metadata = await socialCard()
   const metrics = {}
   const arrivals = {}
   const scroll = {}
@@ -230,7 +270,13 @@ try {
       await page.screenshot({ path: out + '/' + state + '.png', fullPage: true, clip })
     }
     async function arrival(id) {
-      await snap('arrival-' + id, '#' + id, '#' + id, 0)
+      await page.evaluate(id => {
+        document.documentElement.style.scrollBehavior = 'auto'
+        location.hash = id
+      }, id)
+      await page.waitForFunction(id => document.querySelector('#' + id).getBoundingClientRect().top < innerHeight, id)
+      await page.evaluate(() => document.documentElement.style.removeProperty('scroll-behavior'))
+      await snap('arrival-' + id)
       const bounds = await page.locator('#' + id).evaluate(section => {
         const heading = section.querySelector('h2,h3').getBoundingClientRect()
         const intro = section.querySelector('.walkthrough,p,ul')
@@ -263,8 +309,32 @@ try {
     await choose('#valves', 0)
     assert.equal(await page.locator('#valves button').first().getAttribute('aria-pressed'), 'true')
     await choose('#valves', 0)
+    // Observe real Web Audio starts. Compare against the opt-in droplet, with
+    // more than one cue cooldown between clicks so silence cannot be debounce.
+    await page.evaluate(() => {
+      window.starts = []
+      const start = AudioBufferSourceNode.prototype.start
+      AudioBufferSourceNode.prototype.start = function (...args) {
+        window.starts.push(this.buffer.duration)
+        return start.apply(this, args)
+      }
+    })
     await click('.tools .sound')
     assert.equal(await text('.tools .sound'), 'Sound: On')
+    await page.waitForFunction(() => window.starts.length === 1)
+    const plink = await page.evaluate(() => window.starts.pop())
+    assert.equal(Math.round(plink * 1000), 130)
+    const soundAt = async (x, y) => {
+      await page.waitForTimeout(120)
+      assert.equal(await page.evaluate(([x, y]) => document.elementFromPoint(x, y).tagName, [x, y]), 'CANVAS')
+      if (mobile) await page.touchscreen.tap(x, y)
+      else await page.mouse.click(x, y)
+      return page.evaluate(() => window.starts.splice(0))
+    }
+    const dry = mobile ? await soundAt(65, 530) : await soundAt(620, 325)
+    const liquid = mobile ? await soundAt(112, 477) : await soundAt(790, 266)
+    assert.deepEqual(dry, [])
+    assert.deepEqual(liquid, [plink])
     await click('[href="#blood"]')
     await shot('01-blood', '#lineage')
     await choose('#valves', 2)
@@ -272,7 +342,7 @@ try {
     await click('#motion')
     assert.equal(await page.locator('#motion').getAttribute('aria-label'), 'Play motion')
     await click('#motion')
-    scroll[device] = await page.evaluate(async () => {
+    const motion = await page.evaluate(async () => {
       const stage = document.querySelector('.stage')
       const canvas = stage.querySelector('canvas')
       const distance = document.querySelector('#sap').offsetHeight - stage.offsetHeight
@@ -282,17 +352,57 @@ try {
       window.dispatchEvent(new Event('resize'))
       const bufferWrites = observer.takeRecords().length
       observer.disconnect()
-      // The return gradient follows progress directly. Only the desktop spring
+      // The lineage opacity follows progress directly. Only the desktop spring
       // should still be catching up on the first frame after a jump.
-      window.scrollTo({ top: distance, behavior: 'instant' })
+      window.scrollTo({ top: distance * 0.75, behavior: 'instant' })
       await new Promise(requestAnimationFrame)
-      return { bufferWrites, firstFrameFade: Number(stage.style.getPropertyValue('--fade')) }
+      return { bufferWrites, firstFrameOpacity: Number(document.querySelector('#lineage').style.opacity), distance }
     })
-    assert.equal(scroll[device].bufferWrites, 0)
-    assert.equal(scroll[device].firstFrameFade, mobile ? 1 : 0)
+    assert.equal(motion.bufferWrites, 0)
+    assert.equal(motion.firstFrameOpacity, mobile ? 0 : 1)
+    const overlap = []
+    for (const p of [0.75, 0.85, 0.95, 1]) {
+      await page.evaluate(top => scrollTo({ top, behavior: 'instant' }), motion.distance * p)
+      await page.waitForTimeout(650)
+      const top = await page.locator('article').evaluate(node => node.getBoundingClientRect().top / innerHeight)
+      assert.ok(top > 0 && top < (overlap.at(-1)?.top ?? 1))
+      overlap.push({ p, top })
+      if (p < 1) await snap('overlap-' + p * 100)
+    }
     await shot('02-return')
     assert.ok(await page.locator('.tools').evaluate(node => node.inert && node.style.opacity === '0'))
     await arrival('branch')
+    const visiblePills = () => page.locator('.sound').evaluateAll(nodes => nodes.filter(b => {
+      const r = b.getBoundingClientRect()
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === b
+    }).map(b => [b.innerText, getComputedStyle(b).position]))
+    const on = await visiblePills()
+    assert.deepEqual(on, [['Sound: On', 'fixed']])
+    await click('footer .sound')
+    const off = await visiblePills()
+    assert.deepEqual(off, [])
+    await snap('branch-muted')
+    const drawing = await page.evaluate(async () => {
+      const gl = document.querySelector('canvas').getContext('webgl2')
+      const draw = gl.drawElements
+      let draws = 0
+      gl.drawElements = function (...args) {
+        draws++
+        return draw.apply(this, args)
+      }
+      const article = document.querySelector('article')
+      const top = article.getBoundingClientRect().top
+      for (let i = 0; i < 5; i++) await new Promise(requestAnimationFrame)
+      const covered = draws
+      scrollBy({ top: -100, behavior: 'instant' })
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      gl.drawElements = draw
+      return { top, covered, uncovered: draws - covered }
+    })
+    assert.ok(drawing.top <= 0 && drawing.covered === 0 && drawing.uncovered > 0, JSON.stringify(drawing))
+    scroll[device] = { ...motion, overlap, drawing, dry, liquid, on, off }
+    await goto('#branch', 16)
     await verifyCode()
     for (const step of await page.locator('.walkthrough > li').all()) {
       const stacked = await step.evaluate(row => {
@@ -449,11 +559,13 @@ try {
     }
     assert.match(await text('#guards'), /AlreadyConsumed[\s\S]*Tampered/)
     assert.equal(await page.locator('#limits li').count(), 4)
-    await click('footer .sound')
     assert.equal(await text('.tools .sound'), 'Sound: Off')
     await arrival('limits')
     await spread('limits', '#limits h2', '#limits ul')
-    if (mobile) await snap('18-footer', 'footer')
+    await snap('18-footer', 'footer')
+    await click('footer .sound')
+    assert.equal(await text('.tools .sound'), 'Sound: On')
+    await click('footer .sound')
     await click('footer a:first-child')
     await page.waitForFunction(() => scrollY < 5)
     await page.close()
@@ -461,7 +573,7 @@ try {
   }
   await exercise(false)
   await exercise(true)
-  await writeFile(out + '/timing.json', JSON.stringify({ curve, scroll, metrics, arrivals, evidence, rails, errors }, null, 2))
+  await writeFile(out + '/timing.json', JSON.stringify({ curve, scroll, metrics, arrivals, evidence, rails, errors, metadata }, null, 2))
   console.log('Passed', evidence.length, 'browser checks and', rails.length, 'excerpt checks')
 } finally {
   await browser.close()

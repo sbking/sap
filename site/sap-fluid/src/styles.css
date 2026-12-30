@@ -43,7 +43,8 @@ code { font: .88em/1.48 var(--mono); overflow-wrap: anywhere }
 #sap section p { max-width: 62ch }
 h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; margin-left: -.035em }
 .subtitle { margin: .24em 0 .62em; font-size: min(3.05vw,5svh); letter-spacing: -.028em }
-.actions { display: flex; gap: 1.4em; margin-top: 1.3em; flex-wrap: wrap; font-size: clamp(15px, 1.08vw, 20px); font-weight: 550 }
+.actions { display: flex; gap: .15em 1.2em; margin-top: 1.3em; flex-wrap: wrap; font-size: clamp(15px, 1.08vw, 20px); font-weight: 550 }
+.actions a { white-space: nowrap }
 .actions a:first-child { padding: 0 1.08em; background: var(--ink); color: var(--paper); border-radius: 5px; text-decoration: none; box-shadow: 0 2px 4px #3f270c30 }
 .actions a:first-child:hover { background: var(--brass) }
 #sap #lineage { --red: #e02438; background: #0b0b0c; color: #fff; font: 400 clamp(16px,min(1.85vw,3.15svh),34px)/1.48 OpenMono, monospace }
@@ -56,18 +57,17 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 #lineage a:hover { text-decoration: underline }
 #lineage a:focus-visible { outline-color: white }
 .world, #motion { display: none }
-#sap.live { position: relative; height: 340svh }
-.live .stage { position: sticky; top: 0; height: 100svh; overflow: clip; isolation: isolate; display: grid; align-items: center; background: var(--sand) }
+#sap.live { position: relative; z-index: 0; height: 340svh }
+.live .stage { position: sticky; z-index: 0; top: 0; height: 100svh; overflow: clip; display: grid; align-items: center; background: var(--sand) }
 .live #blood { position: absolute; left: 0; width: 1px; height: 1px; outline: none }
-.live .world, .world canvas, .live .stage::after { display: block; width: 100%; height: 100%; position: absolute; inset: 0 }
+.live .world, .world canvas { display: block; width: 100%; height: 100%; position: absolute; inset: 0 }
 .world canvas { touch-action: pan-y pinch-zoom }
-.live .stage::after { content: ''; pointer-events: none; background: linear-gradient(transparent 56%,var(--ground) 99%); opacity: var(--fade,0) }
 #sap.live section {
   position: absolute; left: var(--page); width: 30.5vw; padding: 0; background: none; opacity: 0;
   pointer-events: none; isolation: isolate;
 }
 #sap.live section:not([inert]) a { pointer-events: auto }
-#sap.live #opening { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47 }
+#sap.live #opening { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47; container-type: inline-size }
 #sap.live #lineage { width: min(39vw,19.6em); background: none }
 .live section::before { content: ''; position: absolute; z-index: -1; inset: -120vh -16vw -120vh calc(-1 * var(--page)); background: linear-gradient(90deg,#f0e6d666 0%,#f0e6d666 45%,#f0e6d6a6 65%,#f0e6d692 70%,transparent 98%) }
 .live #lineage::before { background: linear-gradient(90deg,#0b0b0c 0%,#0b0b0cf5 40%,#0b0b0cba 67%,transparent 98%) }
@@ -77,7 +77,13 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 .tools { display: flex; gap: 6px; padding: 1rem }
 .live .tools { position: absolute; right: 0; bottom: 0; z-index: 1 }
 .sound { font: 500 13px/1.2 var(--mono); padding: 0 12px }
-.tools button { background: #f8f4eceb; border-radius: 24px; box-shadow: 0 1px 6px #26190422 }
+.tools button, #sap.live:has(.tools[inert]) + article footer .sound[aria-pressed=true] {
+  background: #f8f4eceb; border-radius: 24px; box-shadow: 0 1px 6px #26190422;
+}
+#sap.live:has(.tools[inert]) + article footer .sound[aria-pressed=true] {
+  position: fixed; right: max(1rem, env(safe-area-inset-right)); bottom: max(1rem, env(safe-area-inset-bottom));
+  z-index: 3; padding-inline: 12px;
+}
 .live #motion { display: inline-flex }
 #motion svg { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; width: 20px }
 article > section > h2 { margin-bottom: .48em }
@@ -85,10 +91,11 @@ article > section > p, #practice section > p { max-width: 62ch }
 article > section > p code, #practice section > p code, #limits code { color: var(--brass) }
 footer { display: flex; gap: 1em; align-items: center; justify-content: space-between; padding-block: 32px; font-size: 15px }
 footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
+footer span { min-width: 104px; min-height: 44px }
 @media (max-width: 1250px), (max-height: 700px) {
   #sap.live #opening { width: 36vw; font-size: 16px; line-height: 1.4 }
   .live #opening::before { background: linear-gradient(90deg,#efe5d586 20%,#efe5d5ef 65%,#efe5d5d9 72%,transparent 97%) }
-  .actions { gap: .8em; font-size: 14px }
+  .actions { column-gap: .8em; font-size: 14px }
 }
 @media (max-width: 1080px), (max-height: 640px) {
   #sap #lineage { --red: #ed3348 }
@@ -101,14 +108,23 @@ footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
   .subtitle { font-size: min(7vw,3.6svh); margin: .24em 0 .5em }
   .live :is(#opening,#lineage)::before { inset: -25svh calc(-1 * var(--page)) -14svh; background: linear-gradient(#efe5d5 55%,#efe5d5f5 78%,transparent 100%) }
   .live #lineage::before { background: linear-gradient(#0b0b0c 60%,#0b0b0cf7 75%,transparent) }
-  .actions { margin-top: .86em; gap: .9em; font-size: clamp(13px,3.61vw,16px) }
+  .actions { margin-top: .86em; column-gap: .9em; font-size: clamp(13px,3.61vw,16px) }
   .tools { padding: 10px }
   .live #opening:not([inert]) ~ .tools { top: 3svh; bottom: auto }
 }
+@container (width < 420px) {
+  .actions { display: grid; grid-template-columns: max-content max-content; justify-content: start; column-gap: 1.4em }
+  .actions a:first-child { grid-column: 1 / -1 }
+}
 @media (max-width: 800px) {
-  footer { flex-wrap: wrap; gap: 4px; font-size: 13px }
+  footer { gap: 4px; font-size: 13px }
   footer a:first-child { font-size: 24px }
   footer .sound { padding-inline: 2px }
+}
+@media (max-width: 510px) {
+  footer { display: grid; grid-template-columns: auto auto; justify-items: start; padding-bottom: 72px }
+  footer > :nth-child(even) { justify-self: end }
+  footer span { min-width: 0 }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto }

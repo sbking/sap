@@ -21,7 +21,7 @@ import {
   WebGLRenderer,
   WebGLRenderTarget,
 } from 'three'
-import { DROP, levels, outlets, gates } from './Channels'
+import { DROP, SPAN, levels, outlets, gates } from './Channels'
 import { FluidSim } from './FluidSim'
 import { terrace, splitter } from './Stone'
 import domain from './shaders/domain.glsl?raw'
@@ -291,7 +291,7 @@ export class TravertineScene {
     return [(q.x + 1) * 0.5 * this.width, (1 - q.y) * 0.5 * this.height]
   }
 
-  ripple(e: PointerEvent, p: number) {
+  ripple(e: PointerEvent, p: number): boolean {
     this.ray.setFromCamera(
       new Vector2((e.clientX / this.width) * 2 - 1, 1 - (e.clientY / this.height) * 2),
       this.camera,
@@ -299,11 +299,14 @@ export class TravertineScene {
     const { origin, direction } = this.ray.ray
     const tier = p < 0.38 ? 0 : p < 0.718 ? 1 : 2
     const hit = origin.clone().addScaledVector(direction, (-DROP * tier - origin.y) / direction.y)
-    const z = hit.z - levels[tier].z
-    if (z > levels[tier].end || z < (tier === 0 ? -8.5 : -0.4)) return
+    const level = levels[tier]
+    const z = hit.z - level.z
+    if (hit.x < level.left || hit.x > level.right || z > level.end || z < (tier === 0 ? level.end - SPAN : -0.4)) return false
+    if (this.sim.cut.distance(tier, hit.x, z) > 0.04) return false
     const strength = e.buttons ? 0.48 : 0.17
     const impulse = new Vector3(e.movementX, -e.movementY, 0).applyQuaternion(this.camera.quaternion)
     impulse.multiplyScalar(strength).clampLength(0, e.buttons ? 10 : 4)
     this.sim.nudge(tier, hit.x, z, impulse.x, impulse.z)
+    return true
   }
 }

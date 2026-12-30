@@ -7,11 +7,28 @@
 
 article {
   --page: clamp(20px, 4.5vw, 110px);
-  width: min(1370px, 100% - 2 * var(--page));
-  margin-inline: auto;
+  position: relative;
+  z-index: 1;
+  padding-inline: max(var(--page), (100% - 1370px) / 2);
+  padding-top: 1.5em;
+  background: var(--ground);
 }
+/* The final 28% of the sticky camera's 240svh travel runs behind the lesson. */
+#sap.live + article { margin-top: -67svh }
+#sap.live + article::before {
+  content: '';
+  position: absolute;
+  inset: auto 0 calc(100% - 1px);
+  height: 13svh;
+  background: linear-gradient(transparent, #ede5d628 25%, #ede5d6d7 75%, var(--ground));
+  pointer-events: none;
+}
+@media (max-aspect-ratio: 112/100) {
+  #sap.live + article::before { height: 10svh }
+}
+:is(#branch, #freeze, #lease, #workflow, #limits) { scroll-margin-top: 1rem }
 article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px solid var(--rule) }
-#branch { padding-top: 1.5em }
+#branch { padding-top: 0 }
 #practice section { padding-top: clamp(38px, 4.5vw, 76px) }
 h3 { font: 560 clamp(28px, 2.6vw, 44px)/1.18 var(--serif); margin: 0 0 .55em; text-wrap: balance }
 #practice h3 code { font: 500 .57em 'OpenMono Cond', monospace; color: var(--brass); white-space: nowrap; margin-left: .5em }

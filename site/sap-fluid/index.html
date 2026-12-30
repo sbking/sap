@@ -5,6 +5,20 @@
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="theme-color" content="#ede5d6">
     <meta name="description" content="Sap, a language for trees. Try multi-shot effects in WebAssembly.">
+    <link rel="canonical" href="https://saplang.com/">
+    <meta property="og:type" content="website">
+    <meta property="og:site_name" content="Sap">
+    <meta property="og:url" content="https://saplang.com/">
+    <meta property="og:title" content="Sap · a language for trees">
+    <meta property="og:description" content="Branch an ordinary function, freeze a suspended branch to bytes, and try multi-shot effects in WebAssembly.">
+    <meta property="og:image" content="https://saplang.com/og.png">
+    <meta property="og:image:width" content="1200">
+    <meta property="og:image:height" content="630">
+    <meta property="og:image:alt" content="Sap · a language for trees. Golden sap flows through branching channels carved into sunlit limestone.">
+    <meta name="twitter:card" content="summary_large_image">
+    <meta name="twitter:title" content="Sap · a language for trees">
+    <meta name="twitter:description" content="Branch an ordinary function, freeze a suspended branch to bytes, and try multi-shot effects in WebAssembly.">
+    <meta name="twitter:image" content="https://saplang.com/og.png">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 30V19Q16 12 6 10M16 20Q16 7 26 3' stroke='%23a95b0a' stroke-width='4' fill='none'/%3E%3C/svg%3E">
     <title>Sap · a language for trees</title>
     <script type="module" src="./src/main.ts"></script>
@@ -28,6 +42,7 @@
             <nav class="actions">
               <a href="#lease">Try it in WebAssembly</a>
               <a href="#blood">Read about Blood</a>
+              <a href="https://github.com/sbking/sap">GitHub</a>
             </nav>
           </section>
           <div id="blood" tabindex="-1"></div>
@@ -91,22 +106,22 @@
 
         <section id="freeze">
           <h2>Freeze a suspended branch to bytes</h2>
-          <p>In an ordinary <code>handle</code>, <code>k</code> stays scoped to the <code>with</code> block. Write <code>handle closed</code> instead, and <code>k</code> becomes an <code>OwnedMultiCont&lt;T, R&gt;</code> you can return in a <code>linear enum</code>, store in a queue, or serialize with <code>std.effect.to_bytes</code>.</p>
+          <p>In an ordinary <code>handle</code>, <code>k</code> stays inside the <code>with</code> arm. With <code>handle closed</code>, you can return the continuation, queue it, or save it as bytes.</p>
           <div class="freeze-primer">
             <div>
               <h3><code>handle closed</code> and <code>linear enum Step</code></h3>
-              <p>In a normal <code>handle</code>, <code>k</code> cannot leave the <code>with</code> arm. <code>handle closed</code> turns <code>k</code> into an <code>OwnedMultiCont&lt;bool, Step&gt;</code> (taking a <code>bool</code> to resume and returning the next <code>Step</code>). Wrapping it in a <code>linear enum</code> preserves the same compiler rule outside the handler: every caller must resume or abort it.</p>
+              <p><code>Step.Flip</code> holds an <code>OwnedMultiCont&lt;bool, Step&gt;</code>. Resume it with a <code>bool</code> to get the next <code>Step</code>. Because the enum is linear, the compiler checks that the caller eventually resumes or aborts the continuation.</p>
             </div>
             <div>
               <h3><code>to_bytes</code>, <code>from_bytes</code>, and <code>fails</code></h3>
-              <p><code>std.effect.to_bytes(k, key)</code> seals a copy of the paused frames and locals with HMAC-SHA256 without consuming <code>k</code> (so <code>defer std.effect.abort(move k)</code> still cleans up the original). <code>from_bytes&lt;bool, Step&gt;(bytes.view_of(), key)</code> verifies the seal and restores an independent continuation; <code>fails { std.effect.ContCodecError }</code> and <code>?</code> propagate decode or tamper errors.</p>
+              <p><code>to_bytes(k, key)</code> seals a copy of the stack and locals with HMAC-SHA256, leaving <code>defer</code> to abort the original. <code>from_bytes</code> checks the seal and schema fingerprint before restoring the copy. Both calls use <code>?</code> to propagate <code>ContCodecError</code>.</p>
             </div>
           </div>
           <div class="bench pair">
             <div id="freeze-code"></div>
             <div class="panel" id="pipeline"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
           </div>
-          <p class="note"><code>to_bytes</code> snapshots the suspended stack frames and live owned locals into an HMAC-SHA256-authenticated byte vector without consuming <code>k</code>. <code>from_bytes</code> checks the seal and schema fingerprint, then restores an independent continuation you can resume again in the same process, on another machine running the same build, or in WebAssembly.</p>
+          <p class="note">A snapshot can travel to another machine running the same build. Here, WebAssembly checks the seal on a real <code>lease.capsule</code>.</p>
         </section>
 
         <section id="practice">
@@ -149,7 +164,12 @@
             <li><strong>Integrity, not secrecy.</strong> HMAC-SHA256 detects corruption and tampering using unaudited crypto and a public demo key in the browser; it does not encrypt data.</li>
           </ul>
         </section>
-        <footer><a href="#sap">Sap ↑</a><button class="sound" aria-pressed="false">Sound: Off</button><a href="https://blood-lang.org/">visit blood-lang.org →</a></footer>
+        <footer>
+          <a href="#sap">Sap ↑</a>
+          <span><button class="sound" aria-pressed="false">Sound: Off</button></span>
+          <a href="https://github.com/sbking/sap">GitHub</a>
+          <a href="https://blood-lang.org/">visit blood-lang.org →</a>
+        </footer>
       </article>
     </main>
   </body>
