@@ -27,9 +27,10 @@ function start(scene: TravertineScene) {
   const track = el('sap')
   const stage = track.querySelector<HTMLElement>('.stage')!
   const world = stage.querySelector<HTMLElement>('.world')!
-  const sections = [el('opening'), el('lineage'), el('return-copy')]
+  const sections = [el('opening'), el('lineage')]
   const switches = buttons('valves')
   const preference = matchMedia('(prefers-reduced-motion: reduce)')
+  const coarse = matchMedia('(pointer: coarse)')
   let still = preference.matches
   let target = 0, progress = 0, velocity = 0, last = 0, request = 0
   let dirty = true, lost = false, visible = true
@@ -62,13 +63,13 @@ function start(scene: TravertineScene) {
   function measure() {
     if (lost) return
     stageHeight = stage.clientHeight
-    narrow = innerWidth / innerHeight <= 1.12
+    narrow = stage.clientWidth / stageHeight <= 1.12
     sections.forEach((s, i) => {
       excess[i] = Math.max(0, s.offsetHeight + (narrow ? stageHeight * 0.08 + 60 : 48) - stageHeight)
     })
     // Reserve a little more of the original portrait shot for the longer opening.
     lift = narrow ? Math.max(0, sections[0].offsetHeight + 28 - stageHeight * 0.43) : 0
-    world.style.height = innerHeight + 'px'
+    scene.resize()
     marker.style.top = (track.offsetHeight - stageHeight) * 0.56 + 'px'
     dirty = true
     scroll()
@@ -78,16 +79,15 @@ function start(scene: TravertineScene) {
     const opacity = [
       1 - ease(0.21, 0.306, p),
       ease(0.439, 0.477, p) * (1 - ease(0.648, 0.708, p)),
-      ease(0.73, 0.79, p),
     ]
     const offset = Math.min(stageHeight * 0.24, lift) * opacity[0]
     world.style.transform = offset ? 'translateY(' + offset + 'px)' : ''
-    stage.style.setProperty('--fade', String(ease(0.92, 1, p)))
+    stage.style.setProperty('--fade', String(ease(0.85, 1, p)))
     const showTools = Math.max(...opacity)
     tools.style.opacity = String(showTools)
     tools.inert = showTools < 0.5
     // Oversized text scrolls through each shot even in landscape or at high zoom.
-    const fractions = [ease(0, 0.2, p), ease(0.48, 0.64, p), ease(0.79, 1, p)]
+    const fractions = [ease(0, 0.2, p), ease(0.48, 0.64, p)]
     sections.forEach((s, i) => {
       s.inert = opacity[i] < 0.5
       s.style.opacity = String(opacity[i])
@@ -108,13 +108,16 @@ function start(scene: TravertineScene) {
     last = now
     const previous = progress
     const delta = progress - target
-    const decay = Math.exp(-11 * dt)
-    const b = velocity + 11 * delta
-    progress = target + (delta + b * dt) * decay
-    velocity = (velocity - 11 * b * dt) * decay
-    if (still || (Math.abs(delta) < 0.00005 && Math.abs(velocity) < 0.0001)) {
+    // Touch already carries OS inertia. Smooth only discrete desktop input.
+    if (still || coarse.matches || (Math.abs(delta) < 0.00005 && Math.abs(velocity) < 0.0001)) {
       progress = target
       velocity = 0
+    } else {
+      const frequency = 22
+      const decay = Math.exp(-frequency * dt)
+      const b = velocity + frequency * delta
+      progress = target + (delta + b * dt) * decay
+      velocity = (velocity - frequency * b * dt) * decay
     }
     scene.draw(dt, progress, still)
     if (progress !== previous || dirty) layout()
@@ -180,11 +183,7 @@ function start(scene: TravertineScene) {
     wake()
   })
   window.addEventListener('scroll', scroll, { passive: true })
-  window.addEventListener('resize', () => {
-    if (lost) return
-    scene.resize()
-    measure()
-  })
+  window.addEventListener('resize', measure)
   const observer = new ResizeObserver(measure)
   for (const s of [stage, ...sections]) observer.observe(s)
   motion()

@@ -42,15 +42,18 @@
               <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>
             </button>
           </div>
-          <section id="return-copy">
-            <h2 id="effects-heading">Branch an ordinary function</h2>
-            <p>Declare a <code>multishot effect</code> for any decision point. Functions that call it list <code>needs { Choice }</code> and keep writing normal imperative code with owned heap values and <code>defer</code> cleanups.</p>
-          </section>
         </div>
       </div>
 
       <article>
         <section id="branch" aria-labelledby="effects-heading">
+          <h2 id="effects-heading">Branch an ordinary function</h2>
+          <p>Declare a <code>multishot effect</code> for any decision point. Functions that call it list <code>needs { Choice }</code> and keep writing normal imperative code with owned heap values and <code>defer</code> cleanups.</p>
+          <ul class="operations">
+            <li><code>resume(mut k, …)</code>Run a copy of the suspended computation. The original stays ready for another choice.</li>
+            <li><code>resume(move k, …)</code>Run the original one last time. Moving <code>k</code> consumes it.</li>
+            <li><code>abort(move k)</code>Unwind without resuming. The compiler checks that every arm consumes its linear <code>k</code>.</li>
+          </ul>
           <div class="bench">
             <div role="tablist" aria-label="Branch examples">
               <button role="tab" id="paths-tab" aria-controls="paths" aria-selected="true">Explore all paths</button>
@@ -59,11 +62,6 @@
             <div role="tabpanel" id="paths" aria-labelledby="paths-tab" class="pair"></div>
             <div role="tabpanel" id="prune" aria-labelledby="prune-tab" class="pair" hidden></div>
           </div>
-          <ul class="operations">
-            <li><code>resume(mut k, …)</code>Run a copy of the suspended computation. The original stays ready for another choice.</li>
-            <li><code>resume(move k, …)</code>Run the original one last time. Moving <code>k</code> consumes it.</li>
-            <li><code>abort(move k)</code>Unwind without resuming. The compiler checks that every arm consumes its linear <code>k</code>.</li>
-          </ul>
           <p class="note">Effects can take type parameters, as in <code>pub multishot effect Choice&lt;T: std.Copy&gt;</code>, and a shorthand arm like <code>ask() =&gt; 41</code> resumes once with its value.</p>
         </section>
 

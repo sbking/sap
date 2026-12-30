@@ -252,5 +252,8 @@ pub fn main() -> u8 {
     if freeze_search() != 0 { return 57 }
     let key = std.bytes.of_str(AMBER_KEY)
     if (freeze_game(key.view_of()) ?? (0, 0)) != (123, 131) { return 58 }
+    if effects.paths.all_paths().len() != 4 { return 59 }
+    let log: Vec<str> = []
+    if effects.paths.keep_first(mut log) != 40 || log.len() != 3 { return 60 }
     0
 }

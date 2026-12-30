@@ -56,7 +56,7 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 #lineage a:hover { text-decoration: underline }
 #lineage a:focus-visible { outline-color: white }
 .world, #motion { display: none }
-#sap.live { position: relative; height: 380svh }
+#sap.live { position: relative; height: 340svh }
 .live .stage { position: sticky; top: 0; height: 100svh; overflow: clip; isolation: isolate; display: grid; align-items: center; background: var(--sand) }
 .live #blood { position: absolute; left: 0; width: 1px; height: 1px; outline: none }
 .live .world, .world canvas, .live .stage::after { display: block; width: 100%; height: 100%; position: absolute; inset: 0 }
@@ -67,9 +67,7 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
   pointer-events: none; isolation: isolate;
 }
 #sap.live section:not([inert]) a { pointer-events: auto }
-#sap.live :is(#opening,#return-copy) { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47 }
-#sap.live #return-copy { z-index: 1 }
-#return-copy code { white-space: nowrap }
+#sap.live #opening { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47 }
 #sap.live #lineage { width: min(39vw,19.6em); background: none }
 .live section::before { content: ''; position: absolute; z-index: -1; inset: -120vh -16vw -120vh calc(-1 * var(--page)); background: linear-gradient(90deg,#f0e6d666 0%,#f0e6d666 45%,#f0e6d6a6 65%,#f0e6d692 70%,transparent 98%) }
 .live #lineage::before { background: linear-gradient(90deg,#0b0b0c 0%,#0b0b0cf5 40%,#0b0b0cba 67%,transparent 98%) }
@@ -82,16 +80,14 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 .tools button { background: #f8f4eceb; border-radius: 24px; box-shadow: 0 1px 6px #26190422 }
 .live #motion { display: inline-flex }
 #motion svg { fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; width: 20px }
-#sap:not(.live) #return-copy { margin-inline: auto; width: min(1240px, 100% - 2 * var(--page)) }
-#sap:not(.live) #return-copy { background: none; padding: 0 }
-article > section > h2, #effects-heading { margin-bottom: .48em }
+article > section > h2 { margin-bottom: .48em }
 article > section > p, #practice section > p { max-width: 62ch }
-article > section > p code, #practice section > p code, #limits code, #return-copy code { color: var(--brass) }
+article > section > p code, #practice section > p code, #limits code { color: var(--brass) }
 footer { display: flex; gap: 1em; align-items: center; justify-content: space-between; padding-block: 32px; font-size: 15px }
 footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
 @media (max-width: 1250px), (max-height: 700px) {
-  #sap.live :is(#opening,#return-copy) { width: 36vw; font-size: 16px; line-height: 1.4 }
-  .live :is(#opening,#return-copy)::before { background: linear-gradient(90deg,#efe5d586 20%,#efe5d5ef 65%,#efe5d5d9 72%,transparent 97%) }
+  #sap.live #opening { width: 36vw; font-size: 16px; line-height: 1.4 }
+  .live #opening::before { background: linear-gradient(90deg,#efe5d586 20%,#efe5d5ef 65%,#efe5d5d9 72%,transparent 97%) }
   .actions { gap: .8em; font-size: 14px }
 }
 @media (max-width: 1080px), (max-height: 640px) {
@@ -99,11 +95,11 @@ footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
 }
 @media (max-aspect-ratio: 112/100) {
   #sap.live section { width: auto !important; right: var(--page); align-self: start; top: 4svh }
-  #sap.live :is(#opening,#return-copy) { font-size: clamp(15px,1.86svh,19px); line-height: 1.43 }
+  #sap.live #opening { font-size: clamp(15px,1.86svh,19px); line-height: 1.43 }
   #sap #lineage { --red: #ed3348; font-size: clamp(14px,3.94vw,23px) }
   h1 { font-size: min(20vw,9svh) }
   .subtitle { font-size: min(7vw,3.6svh); margin: .24em 0 .5em }
-  .live :is(#opening,#lineage,#return-copy)::before { inset: -25svh calc(-1 * var(--page)) -14svh; background: linear-gradient(#efe5d5 55%,#efe5d5f5 78%,transparent 100%) }
+  .live :is(#opening,#lineage)::before { inset: -25svh calc(-1 * var(--page)) -14svh; background: linear-gradient(#efe5d5 55%,#efe5d5f5 78%,transparent 100%) }
   .live #lineage::before { background: linear-gradient(#0b0b0c 60%,#0b0b0cf7 75%,transparent) }
   .actions { margin-top: .86em; gap: .9em; font-size: clamp(13px,3.61vw,16px) }
   .tools { padding: 10px }

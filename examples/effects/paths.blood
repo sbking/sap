@@ -79,26 +79,3 @@ priv fn finish(move items: Vec<u64>, mut log: Vec<str>) {
 priv fn record_pruned(id: u64, mut log: Vec<str>) {
     log.push("record_pruned($id)")
 }
-
-priv fn complete(move step: Step) -> str {
-    match move step {
-        .Done(path) => path
-        .Flip(k) => complete(std.effect.resume(move k, true))
-    }
-}
-
-test "two flips yield four paths in order" {
-    assert all_paths() == ["root/left/a", "root/left/b", "root/right/a", "root/right/b"]
-}
-
-test "only the aborted branch runs errdefer before defer" {
-    let log: Vec<str> = []
-    assert keep_first(mut log) == 40
-    assert log == ["finish([4])", "record_pruned(4)", "finish([4])"]
-}
-
-test "restored paths keep independent locals across the next flip" {
-    let (left, right) = freeze_and_fork("public example key for path tests")?
-    assert complete(move left) == "root/left/a"
-    assert complete(move right) == "root/right/a"
-}

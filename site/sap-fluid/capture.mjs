@@ -1,10 +1,46 @@
 import assert from 'node:assert/strict'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { chromium } from 'playwright'
-import { preview } from 'vite'
+import { preview, runnerImport } from 'vite'
 import { loadFork } from '../../examples/verify-fork-web/loader.mjs'
 
 const out = process.argv[2] || 'captures'
+
+async function verifyCamera() {
+  const { module: { cameraPose, shots } } = await runnerImport('./src/TravertineScene.ts')
+  let maxVelocityJump = 0, minSpeed = Infinity, interiorStops = 0
+  const h = 1e-5
+  // One-sided derivatives in channel units per unit of progress. Extrapolate
+  // to the knot so curvature on either side doesn't count as a velocity jump.
+  function velocity(p, step) {
+    const at = cameraPose(p), near = cameraPose(p + step), far = cameraPose(p + 2 * step)
+    return at.map((x, j) => (4 * near[j] - far[j] - 3 * x) / (2 * step))
+  }
+  for (const [i, [p, ...pose]] of shots.entries()) {
+    assert.deepEqual(cameraPose(p), pose)
+    if (i === 0 || i === shots.length - 1) continue
+    const left = velocity(p, -h), right = velocity(p, h)
+    maxVelocityJump = Math.max(maxVelocityJump, ...left.map((v, j) => Math.abs(v - right[j])))
+  }
+  for (let i = 1; i < 10000; i++) {
+    const p = i / 10000
+    const speed = Math.hypot(...velocity(p, h))
+    minSpeed = Math.min(minSpeed, speed)
+    if (speed < 1e-5) interiorStops++
+    const k = shots.findIndex(s => s[0] > p)
+    cameraPose(p).forEach((value, j) => {
+      const a = shots[k - 1][j + 1], b = shots[k][j + 1]
+      assert.ok(value >= Math.min(a, b) - 1e-12 && value <= Math.max(a, b) + 1e-12)
+    })
+  }
+  const curve = { exactPoses: shots.length, interiorSamples: 9999, interiorStops, minSpeed, maxVelocityJump }
+  console.log('Camera', curve)
+  assert.equal(interiorStops, 0)
+  assert.ok(maxVelocityJump < 0.0001)
+  return curve
+}
+
+const curve = await verifyCamera()
 for (const file of ['index.html', ...(await readdir('src', { recursive: true, withFileTypes: true }))
   .filter(entry => entry.isFile()).map(entry => entry.parentPath + '/' + entry.name)]) {
   assert.ok(!(await readFile(file, 'utf8')).includes('\u2014'), file)
@@ -22,18 +58,13 @@ const browser = await chromium.launch({
 })
 const errors = []
 try {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 })
-  page.on('console', (msg) => {
+  let page
+  function onConsole(msg) {
     if (msg.type() === 'error' || msg.type() === 'warning') {
       console.error(msg.text())
       errors.push(msg.text())
     }
-  })
-  page.on('pageerror', (err) => {
-    console.error(err)
-    errors.push(String(err))
-  })
-  page.setDefaultTimeout(6500)
+  }
   const bytes = await readFile('public/wasm/lease.capsule')
   const wasm = await readFile('public/wasm/sap_fork.wasm')
   assert.equal(bytes.length, 846)
@@ -94,12 +125,14 @@ try {
   })
 
   const sources = new Map()
-  for (const path of ['effects/site_snippets_tests', 'verify-fork/lease', 'durable-workflow/main']) {
+  for (const path of ['effects/paths', 'verify-fork/lease', 'durable-workflow/main']) {
     const lines = (await readFile('../../examples/' + path + '.blood', 'utf8')).split('\n')
     sources.set(path.split('/')[1] + '.blood', lines)
   }
   const host = 'http://127.0.0.1:' + server.httpServer.address().port
   const metrics = {}
+  const arrivals = {}
+  const scroll = {}
   const rails = []
   const click = selector => page.locator(selector).click()
   const choose = (selector, i) => page.locator(selector + ' button').nth(i).click()
@@ -162,11 +195,18 @@ try {
   }
   async function exercise(mobile) {
     const device = mobile ? 'mobile' : 'desktop'
-    await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 })
+    page = await browser.newPage({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 },
+      deviceScaleFactor: 1, isMobile: mobile, hasTouch: mobile,
+    })
+    page.on('console', onConsole)
+    page.on('pageerror', err => errors.push(String(err)))
+    page.setDefaultTimeout(6500)
     await page.goto(host + '/?size=' + device)
     await page.waitForSelector('#sap.live canvas')
     await page.waitForSelector('#probes button')
     await page.evaluate(() => document.fonts.ready)
+    assert.equal(await page.evaluate(() => matchMedia('(pointer: coarse)').matches), mobile)
     async function snap(name, desktop, portrait = desktop, pad = 24) {
       const state = device + '-' + name
       if (desktop) await goto(mobile ? portrait : desktop, pad)
@@ -175,8 +215,24 @@ try {
       await page.screenshot({ path: out + '/' + state + '.png' })
       console.log(state)
     }
+    async function arrival(id) {
+      await snap('arrival-' + id, '#' + id, '#' + id, 0)
+      const bounds = await page.locator('#' + id).evaluate(section => {
+        const heading = section.querySelector('h2,h3').getBoundingClientRect()
+        const intro = section.querySelector('.operations,p,ul')
+        const last = section.querySelector('.operations') ?? intro
+        return {
+          top: heading.top, headingEnd: heading.bottom, introTop: intro.getBoundingClientRect().top,
+          introEnd: last.getBoundingClientRect().bottom,
+          bench: section.querySelector('.bench')?.getBoundingClientRect().top, height: innerHeight,
+        }
+      })
+      arrivals[device + '-' + id] = bounds
+      assert.ok(bounds.top >= 0 && bounds.headingEnd <= bounds.introTop && bounds.introTop < bounds.height, id)
+      if (bounds.bench) assert.ok(bounds.introEnd <= bounds.bench && bounds.bench < bounds.height, id)
+    }
     async function shot(name, selector) {
-      await page.waitForFunction(s => document.querySelector(s).style.opacity === '1', selector)
+      if (selector) await page.waitForFunction(s => document.querySelector(s).style.opacity === '1', selector)
       await page.waitForTimeout(name === '00-hero' ? 1500 : 4400)
       const timing = await measureHero()
       console.log(name, timing.fps)
@@ -196,16 +252,34 @@ try {
     await shot('01-blood', '#lineage')
     await choose('#valves', 2)
     await choose('#valves', 2)
-    await page.evaluate(() => {
-      const distance = document.querySelector('#sap').offsetHeight - document.querySelector('.stage').offsetHeight
-      window.scrollTo({ top: distance * .88, behavior: 'instant' })
-    })
-    await shot('02-return', '#return-copy')
     await click('#motion')
     assert.equal(await page.locator('#motion').getAttribute('aria-label'), 'Play motion')
     await click('#motion')
-    await goto('#branch .bench')
+    scroll[device] = await page.evaluate(async () => {
+      const stage = document.querySelector('.stage')
+      const canvas = stage.querySelector('canvas')
+      const distance = document.querySelector('#sap').offsetHeight - stage.offsetHeight
+      // A resize notification with a stable stage must not reset the backbuffer.
+      const observer = new MutationObserver(() => {})
+      observer.observe(canvas, { attributeFilter: ['width', 'height'] })
+      window.dispatchEvent(new Event('resize'))
+      const bufferWrites = observer.takeRecords().length
+      observer.disconnect()
+      // The return gradient follows progress directly. Only the desktop spring
+      // should still be catching up on the first frame after a jump.
+      window.scrollTo({ top: distance, behavior: 'instant' })
+      await new Promise(requestAnimationFrame)
+      return { bufferWrites, firstFrameFade: Number(stage.style.getPropertyValue('--fade')) }
+    })
+    assert.equal(scroll[device].bufferWrites, 0)
+    assert.equal(scroll[device].firstFrameFade, mobile ? 1 : 0)
+    await shot('02-return')
+    assert.ok(await page.locator('.tools').evaluate(node => node.inert && node.style.opacity === '0'))
+    await arrival('branch')
     await verifyCode()
+    assert.equal(await text('#paths .controls span'), '4 / 4')
+    assert.equal(await page.locator('#paths .tree button:enabled').count(), 7)
+    assert.match(await text('#paths .result'), /Vec<str>.*\s*\["root\/left\/a", "root\/left\/b", "root\/right\/a", "root\/right\/b"\]/)
     if (mobile) {
       const pre = page.locator('#paths pre')
       await pre.evaluate(node => node.scrollLeft = node.scrollWidth)
@@ -215,7 +289,7 @@ try {
     }
     await snap('03-start', '#branch .bench')
     for (let i = 1; i <= 4; i++) {
-      await choose('#paths .controls', 0)
+      await choose('#paths .controls', 1)
       assert.equal(await text('#paths .controls span'), i + ' / 4')
       assert.deepEqual(await highlighted('#paths'), [[8], [9,19,20,21], [10,19,20,21], [18,22]][i - 1])
       assert.equal(await page.locator('#paths .tree button:enabled').count(), [0, 1, 3, 7, 7][i])
@@ -230,25 +304,31 @@ try {
       assert.deepEqual(await highlighted('#paths'), path === 'root' ? [8] : [7 + path.split('/').length, shot])
     }
     await snap('05-focus', '#branch .bench', '#paths .execution')
+    await choose('#paths .controls', 0)
+    assert.equal(await text('#paths .controls span'), '1 / 4')
     await choose('#paths .controls', 2)
-    await choose('#paths .controls', 1)
     assert.equal(await text('#paths .controls span'), '4 / 4')
     await click('#prune-tab')
+    assert.equal(await text('#prune .controls span'), '3 / 3')
+    assert.match(await text('#prune .log.good'), /Returned 40/)
+    assert.match(await text('#prune .log.bad'), /Unwound[\s\S]*record_pruned\(4\)[\s\S]*finish\(\[4\]\)[\s\S]*Frame freed/)
     await verifyCode()
     if (mobile) await snap('06-prune-code', '#branch .bench')
     for (let i = 1; i <= 3; i++) {
-      await choose('#prune .controls', 0)
+      await choose('#prune .controls', 1)
       assert.deepEqual(await highlighted('#prune'), [[28,29,30], [29,31,39], [29,30,40,41]][i - 1])
       await snap('06-prune-' + i, '#branch .bench', '#prune .execution')
     }
     assert.match(await text('#prune .log.bad'), /record_pruned\(4\)[\s\S]*finish\(\[4\]\)[\s\S]*Frame freed/)
     assert.match(await text('#prune .result'), /40/)
     for (const node of await page.locator('#prune .tree button').all()) await node.click()
+    await choose('#prune .controls', 0)
+    assert.equal(await text('#prune .controls span'), '1 / 3')
     await choose('#prune .controls', 2)
-    await choose('#prune .controls', 1)
+    assert.equal(await text('#prune .controls span'), '3 / 3')
     await page.locator('#prune-tab').press('ArrowLeft')
     assert.ok(await page.locator('#paths').isVisible())
-    if (mobile) await snap('07-freeze-code', '#freeze')
+    await arrival('freeze')
     for (const [i, stage] of ['suspended', 'sealed', 'tamper', 'restored'].entries()) {
       if (i === 3) {
         await choose('#pipeline', 2)
@@ -262,7 +342,8 @@ try {
       }
       await snap('07-' + i + '-' + stage, '#freeze .bench', '#pipeline')
     }
-    await snap('08-practice', '#practice')
+    await arrival('practice')
+    await arrival('lease')
     assert.match(await text('#stats'), /^49 branches · 8 folded/)
     if (mobile) await snap('08-lease-code', '#lease .bench')
     assert.equal(await page.locator('#inspector').getAttribute('open'), null)
@@ -316,6 +397,7 @@ try {
     }
     await click('#fold')
     await choose('#modes', 0)
+    await arrival('workflow')
     for (let i = 0; i < 6; i++) {
       await choose('#timeline', i)
       assert.deepEqual(await highlighted('#workflow'), [
@@ -329,14 +411,16 @@ try {
     assert.equal(await page.locator('#limits li').count(), 4)
     await click('footer .sound')
     assert.equal(await text('.tools .sound'), 'Sound: Off')
-    await snap('17-limits', '#limits', '#limits', 0)
+    await arrival('limits')
     if (mobile) await snap('18-footer', 'footer')
     await click('footer a:first-child')
     await page.waitForFunction(() => scrollY < 5)
+    await page.close()
+    assert.deepEqual(errors, [])
   }
   await exercise(false)
   await exercise(true)
-  await writeFile(out + '/timing.json', JSON.stringify({ metrics, evidence, rails, errors }, null, 2))
+  await writeFile(out + '/timing.json', JSON.stringify({ curve, scroll, metrics, arrivals, evidence, rails, errors }, null, 2))
   console.log('Passed', evidence.length, 'browser checks and', rails.length, 'excerpt checks')
 } finally {
   await browser.close()

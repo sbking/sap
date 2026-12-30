@@ -38,7 +38,7 @@ export function ease(a: number, b: number, value: number) {
 }
 
 // progress, aim (x,y,z), distance, yaw, elevation, optical centre
-const shots = [
+export const shots = [
   [0, 0, 0, 0.19, 18.55, -24, 36, 0.635, 0.411],
   [0.21, 0, 0, 0.92, 16.15, -26, 36, 0.666, 0.432],
   [0.299, -0.42, -0.19, 2.81, 12, -9, 35, 0.644, 0.422],
@@ -50,6 +50,45 @@ const shots = [
   [0.84, 0.08, -8.49, 16.51, 18.78, -16, 37, 0.736, 0.461],
   [1, -0.28, -8.51, 17.66, 17.95, -18, 38, 0.714, 0.47],
 ]
+
+// Fritsch-Carlson slopes are per unit of scroll, not per shot. Each knot
+// shares one tangent between its incoming and outgoing segments.
+function tangents(channel: number) {
+  const slopes = shots.slice(1).map((b, i) => {
+    const a = shots[i]
+    return (b[channel] - a[channel]) / (b[0] - a[0])
+  })
+  const m = shots.map((_, i) => {
+    if (i === 0) return slopes[0]
+    if (i === slopes.length) return slopes[i - 1]
+    const left = slopes[i - 1], right = slopes[i]
+    return left * right > 0 ? (left + right) / 2 : 0
+  })
+  // Limit the normalized tangent pair to the monotonicity circle.
+  slopes.forEach((slope, i) => {
+    if (!slope) return // Both ends of a plateau already have zero slope.
+    const radius = Math.hypot(m[i], m[i + 1]) / Math.abs(slope)
+    if (radius > 3) {
+      m[i] *= 3 / radius
+      m[i + 1] *= 3 / radius
+    }
+  })
+  return m
+}
+
+const derivatives = shots[0].slice(1).map((_, i) => tangents(i + 1))
+
+export function cameraPose(p: number) {
+  const next = shots.findIndex(s => s[0] > p)
+  const i = next < 0 ? shots.length - 2 : Math.max(0, next - 1)
+  const a = shots[i], b = shots[i + 1]
+  const h = b[0] - a[0]
+  const t = Math.max(0, Math.min(1, (p - a[0]) / h))
+  const blend = t * t * (3 - 2 * t)
+  const left = h * t * (1 - t) ** 2, right = h * t * t * (t - 1)
+  return derivatives.map((m, j) =>
+    (1 - blend) * a[j + 1] + blend * b[j + 1] + left * m[i] + right * m[i + 1])
+}
 
 function bake(renderer: WebGLRenderer) {
   const target = new WebGLRenderTarget(2048, 2048, {
@@ -187,20 +226,17 @@ export class TravertineScene {
   }
 
   resize() {
-    this.width = innerWidth
-    this.height = innerHeight
-    this.renderer.setPixelRatio(
-      Math.min(2, devicePixelRatio, Math.sqrt(2600000 / (this.width * this.height))),
-    )
-    this.renderer.setSize(this.width, this.height, false)
+    const { clientWidth: width, clientHeight: height } = this.renderer.domElement.parentElement!
+    if (!width || !height) return
+    const ratio = Math.min(2, devicePixelRatio, Math.sqrt(2600000 / (width * height)))
+    if (width === this.width && height === this.height && ratio === this.renderer.getPixelRatio()) return
+    this.width = width
+    this.height = height
+    this.renderer.setDrawingBufferSize(width, height, ratio)
   }
 
   private frame(p: number) {
-    const i = shots.findIndex((s) => s[0] > p)
-    const a = shots[i < 0 ? shots.length - 2 : Math.max(0, i - 1)]
-    const b = shots[i < 0 ? shots.length - 1 : i]
-    const t = ease(a[0], b[0], p)
-    const [, x, y, z, dist, yaw, elevation, u, v] = a.map((n, j) => n + (b[j] - n) * t)
+    const [x, y, z, dist, yaw, elevation, u, v] = cameraPose(p)
     const ratio = this.width / this.height
     const narrow = ratio <= 1.12
     const size = dist * (narrow ? Math.max(1.22, 1.21 / ratio) : Math.max(1.48 / ratio, 1))

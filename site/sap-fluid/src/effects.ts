@@ -1,10 +1,10 @@
-import snippets from '../../../examples/effects/site_snippets_tests.blood?raw'
+import snippets from '../../../examples/effects/paths.blood?raw'
 import type { Fork } from './runtime'
 import { source } from './source'
 import { buttons, cue, el } from './ui'
 import { regions } from './capsule'
 
-const file = 'site_snippets_tests.blood'
+const file = 'paths.blood'
 const paths = ['root/left', 'root/right']
 const leaves = paths.flatMap(path => [path + '/a', path + '/b'])
 
@@ -44,58 +44,55 @@ export function mountBranch() {
     const root = el(prune ? 'prune' : 'paths')
     const total = prune ? 3 : 4
     root.innerHTML = `<div></div><div class="panel execution">
-      <div class="controls"><button class="primary">Step</button><button>Run all</button>
-        <button>Reset</button><span></span></div>
+      <div class="controls"><button>Replay</button><button>Step</button>
+        <button>Show all</button><span></span></div>
       <div class="readout" role="status"></div>
       ${prune ? cleanup() : tree()}
       <div class="result"></div>
     </div>`
     const focus = source(root.querySelector('div')!, file, snippets, prune ? 27 : 3, prune ? 44 : 25)
-    const [step, run, reset] = root.querySelectorAll<HTMLButtonElement>('.controls button')
+    const [replay, step, all] = root.querySelectorAll<HTMLButtonElement>('.controls button')
     const count = root.querySelector('.controls span')!
     const status = root.querySelector('.readout')!
     const result = root.querySelector('.result')!
     const nodes = [...root.querySelectorAll<HTMLButtonElement>('.tree button')]
     const messages = prune ? [
-      'Keep one result and discard the suspended original.',
       'Register both cleanups before Choice.flip().',
       'The copy returns 40. Only defer runs.',
-      'Abort the original. Both cleanups run in reverse order.',
+      'Replay how the original unwinds.',
     ] : [
-      'Two calls to Choice.flip() give four possible paths.',
       'Set path to "root" before the first flip.',
       'The handler runs a copy with true, then the original with false.',
       'Each branch flips again. The four strings are independent.',
-      'Each return arm wraps one path. The handler joins all four.',
+      'Replay two flips to see four paths.',
     ]
-    let current = 0
+    let current = total
     function show(n: number) {
       current = n
       count.textContent = `${n} / ${total}`
-      step.disabled = run.disabled = n === total
-      reset.disabled = n === 0
-      status.textContent = messages[n]
+      replay.classList.toggle('primary', n === total)
+      step.classList.toggle('primary', n < total)
+      status.textContent = messages[n - 1]
       nodes.forEach((node, i) => {
         const depth = node.dataset.path?.split('/').length ?? i + 1
-        node.disabled = depth > 1 && n < depth
-        node.classList.toggle('current', depth === Math.max(n, 1))
+        node.disabled = n < depth
+        node.classList.toggle('current', depth === n && n < total)
         node.setAttribute('aria-pressed', 'false')
       })
       if (prune) {
-        const lines = [[36], [28, 29, 30], [31, 39, 29], [40, 30, 29, 41]]
-        focus(...lines[n])
+        const lines = [[28, 29, 30], [31, 39, 29], [40, 30, 29, 41]]
+        focus(...lines[n - 1])
         result.innerHTML = n === 3 ? '<strong class="good">keep_first → 40</strong>Both copies of items released.' :
           n === 2 ? '<code>first = 40</code>Original suspended in k.' :
           '<code>defer</code>Always runs.<code>errdefer</code>Only on failure or abort.'
       } else {
-        focus(...[[16], [8], [9, 19, 20, 21], [10, 19, 20, 21], [18, 22]][n])
+        focus(...[[8], [9, 19, 20, 21], [10, 19, 20, 21], [18, 22]][n - 1])
         result.innerHTML = n === 4 ? `<strong class="good">Vec&lt;str&gt;:</strong><code>${JSON.stringify(leaves).replaceAll(',', ', ')}</code>` :
           `<code>${n < 2 ? 'path = "root"' : n === 2 ? '2 branches' : '4 leaves'}</code>Select a node to inspect its local value.`
       }
     }
     nodes.forEach(node => {
       node.onclick = () => {
-        reset.disabled = false
         nodes.forEach(other => {
           other.classList.remove('current')
           other.setAttribute('aria-pressed', String(other === node))
@@ -113,10 +110,10 @@ export function mountBranch() {
         cue()
       }
     })
-    step.onclick = () => { show(current + 1); cue() }
-    run.onclick = () => { show(total); cue('slideThunk') }
-    reset.onclick = () => { show(0); cue() }
-    show(0)
+    replay.onclick = () => { show(1); cue() }
+    step.onclick = () => { show(current % total + 1); cue() }
+    all.onclick = () => { show(total); cue('slideThunk') }
+    show(total)
   }
 }
 
