@@ -181,7 +181,10 @@ try {
         width: innerWidth, numbered: rows.every((row, i) => +row.dataset.n === +rows[0].dataset.n + i),
       }
     }))
-    assert.equal(excerpts.length, 5)
+    assert.equal(excerpts.length, 8)
+    assert.deepEqual(excerpts.slice(0, 3).map(r => [r.file, r.first, r.last]), [
+      ['paths.blood', 3, 5], ['paths.blood', 7, 12], ['paths.blood', 14, 25],
+    ])
     for (const { raw, ...r } of excerpts) {
       assert.equal(raw, sources.get(r.file).slice(r.first - 1, r.last).join('\n'))
       assert.ok(r.numbered)
@@ -215,21 +218,35 @@ try {
       await page.screenshot({ path: out + '/' + state + '.png' })
       console.log(state)
     }
+    // Keep the test viewport unchanged while capturing the whole lesson.
+    async function spread(name, first, last) {
+      const state = device + '-' + name
+      const clip = await page.evaluate(([start, end]) => {
+        const y = Math.floor(document.querySelector(start).getBoundingClientRect().top + scrollY) - 20
+        const bottom = Math.ceil(document.querySelector(end).getBoundingClientRect().bottom + scrollY)
+        return { x: 0, y, width: innerWidth, height: bottom - y + 20 }
+      }, [first, last])
+      await check(state)
+      await page.screenshot({ path: out + '/' + state + '.png', fullPage: true, clip })
+    }
     async function arrival(id) {
       await snap('arrival-' + id, '#' + id, '#' + id, 0)
       const bounds = await page.locator('#' + id).evaluate(section => {
         const heading = section.querySelector('h2,h3').getBoundingClientRect()
-        const intro = section.querySelector('.operations,p,ul')
-        const last = section.querySelector('.operations') ?? intro
+        const intro = section.querySelector('.walkthrough,p,ul')
+        const primer = section.querySelector('.walkthrough,.freeze-primer')
         return {
           top: heading.top, headingEnd: heading.bottom, introTop: intro.getBoundingClientRect().top,
-          introEnd: last.getBoundingClientRect().bottom,
+          introEnd: (primer ?? intro).getBoundingClientRect().bottom, hasPrimer: !!primer,
           bench: section.querySelector('.bench')?.getBoundingClientRect().top, height: innerHeight,
         }
       })
       arrivals[device + '-' + id] = bounds
       assert.ok(bounds.top >= 0 && bounds.headingEnd <= bounds.introTop && bounds.introTop < bounds.height, id)
-      if (bounds.bench) assert.ok(bounds.introEnd <= bounds.bench && bounds.bench < bounds.height, id)
+      if (bounds.bench) {
+        assert.ok(bounds.introEnd <= bounds.bench, id)
+        if (!bounds.hasPrimer) assert.ok(bounds.bench < bounds.height, id)
+      }
     }
     async function shot(name, selector) {
       if (selector) await page.waitForFunction(s => document.querySelector(s).style.opacity === '1', selector)
@@ -277,15 +294,37 @@ try {
     assert.ok(await page.locator('.tools').evaluate(node => node.inert && node.style.opacity === '0'))
     await arrival('branch')
     await verifyCode()
+    for (const step of await page.locator('.walkthrough > li').all()) {
+      const stacked = await step.evaluate(row => {
+        const copy = row.firstElementChild.getBoundingClientRect()
+        const code = row.lastElementChild.getBoundingClientRect()
+        return code.top >= copy.bottom
+      })
+      assert.equal(stacked, mobile)
+    }
+    await spread('branch-primer', '#effects-heading', '.walkthrough')
+    await spread('branch-bench', '#branch > h3', '#branch .note')
     assert.equal(await text('#paths .controls span'), '4 / 4')
     assert.equal(await page.locator('#paths .tree button:enabled').count(), 7)
     assert.match(await text('#paths .result'), /Vec<str>.*\s*\["root\/left\/a", "root\/left\/b", "root\/right\/a", "root\/right\/b"\]/)
     if (mobile) {
-      const pre = page.locator('#paths pre')
-      await pre.evaluate(node => node.scrollLeft = node.scrollWidth)
-      await page.waitForFunction(() => !document.querySelector('#paths pre').classList.contains('continues'))
-      await pre.evaluate(node => node.scrollLeft = 0)
-      await page.waitForFunction(() => document.querySelector('#paths pre').classList.contains('continues'))
+      for (const pre of await page.locator('#branch pre:visible').all()) {
+        await pre.evaluate(async node => {
+          const overflow = node.scrollWidth > node.clientWidth
+          const first = node.querySelector('[data-n]').dataset.n
+          // Only the three-line effect declaration fits the narrow viewport.
+          if (overflow !== (node.querySelectorAll('[data-n]').length > 3)) {
+            throw Error('Unexpected mobile code width on line ' + first)
+          }
+          for (const x of [0, node.scrollWidth, 0]) {
+            node.scrollLeft = x
+            await new Promise(requestAnimationFrame)
+            if ((getComputedStyle(node).maskImage !== 'none') !== (overflow && x === 0)) {
+              throw Error('Wrong scroll fade on line ' + first)
+            }
+          }
+        })
+      }
     }
     await snap('03-start', '#branch .bench')
     for (let i = 1; i <= 4; i++) {
@@ -329,6 +368,7 @@ try {
     await page.locator('#prune-tab').press('ArrowLeft')
     assert.ok(await page.locator('#paths').isVisible())
     await arrival('freeze')
+    await spread('freeze', '#freeze h2', '#freeze .note')
     for (const [i, stage] of ['suspended', 'sealed', 'tamper', 'restored'].entries()) {
       if (i === 3) {
         await choose('#pipeline', 2)
@@ -412,6 +452,7 @@ try {
     await click('footer .sound')
     assert.equal(await text('.tools .sound'), 'Sound: Off')
     await arrival('limits')
+    await spread('limits', '#limits h2', '#limits ul')
     if (mobile) await snap('18-footer', 'footer')
     await click('footer a:first-child')
     await page.waitForFunction(() => scrollY < 5)

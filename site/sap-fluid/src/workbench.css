@@ -12,24 +12,60 @@ article {
 }
 article > section { padding-block: clamp(48px, 5.7vw, 96px); border-bottom: 1px solid var(--rule) }
 #branch { padding-top: 1.5em }
-#branch > p:first-of-type code { display: inline-block }
 #practice section { padding-top: clamp(38px, 4.5vw, 76px) }
 h3 { font: 560 clamp(28px, 2.6vw, 44px)/1.18 var(--serif); margin: 0 0 .55em; text-wrap: balance }
-h3 code { font: 500 .57em 'OpenMono Cond', monospace; color: var(--brass); white-space: nowrap; margin-left: .5em }
+#practice h3 code { font: 500 .57em 'OpenMono Cond', monospace; color: var(--brass); white-space: nowrap; margin-left: .5em }
 article .note { margin-top: 1.65em; max-width: 90ch; color: var(--secondary); font-size: .96em }
 #practice section > .note { max-width: none; font-size: max(15px, .88em) }
-.operations { padding: 0; list-style: none; margin-top: 1.5em; display: grid; grid-template-columns: repeat(3,1fr); gap: 2.6em }
-.operations li { border-top: 1px solid #a27c50; padding-top: 1em }
-.operations code:first-child { display: block; color: var(--brass); margin-bottom: .4em; font-weight: 600 }
+.walkthrough, .freeze-primer {
+  font-size: clamp(16px, 1.16vw, 18px);
+  line-height: 1.5;
+  color: #483c2f;
+}
+.walkthrough { margin: 0; padding: 0; list-style: none; counter-reset: step }
+.walkthrough > li, .freeze-primer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1em clamp(32px, 4vw, 72px);
+}
+.walkthrough > li {
+  counter-increment: step;
+  align-items: center;
+  border-top: 1px solid var(--rule);
+  padding-block: 1.4em;
+}
+#branch h3, .freeze-primer h3 { color: var(--ink); font-size: clamp(24px, 1.95vw, 32px); margin-bottom: .4em }
+.walkthrough h3::before {
+  content: counter(step, decimal-leading-zero);
+  font: 500 .68em 'OpenMono Cond', monospace;
+  color: var(--brass);
+  margin-right: .7em;
+  vertical-align: .1em;
+}
+.walkthrough :is(p, li) > code, .freeze-primer code { font: 500 1em 'OpenMono Cond', monospace; color: var(--brass) }
+.walkthrough p + p, .walkthrough ul { margin-top: .75em }
+.walkthrough ul { padding-left: 1.2em; list-style: disc }
+.walkthrough ul li::marker { color: var(--brass) }
+.walkthrough ul li + li { margin-top: .4em }
+.walkthrough .source { border: 1px solid #715636; border-radius: 7px; overflow: clip }
+.walkthrough .source figcaption { padding: .65em 1em; font-size: 13px }
+.walkthrough .source pre { margin-block: .85em }
+#branch > h3 { border-top: 1px solid #a27c50; padding-top: 1em }
+#branch .bench { margin-top: 1.2em }
+.freeze-primer { margin-top: 1.8em }
+.freeze-primer > div { border-top: 1px solid #a27c50; padding-top: 1em }
+.freeze-primer h3 code { font-size: .8em; white-space: nowrap }
 
-.bench {
+.bench, .source {
   --gold: #f6be68;
   --amber: #e69b38;
+  --seam: 1px solid rgba(214, 166, 92, .24);
+  --mono: 'OpenMono Cond', monospace;
+}
+.bench {
   --green: #52ca8e;
   --red: #ea5a5a;
   --soft: #bfb3a2;
-  --seam: 1px solid rgba(214, 166, 92, .24);
-  --mono: 'OpenMono Cond', monospace;
   --gap: clamp(20px, 2.15vw, 36px);
   color-scheme: dark;
   color: #f4ede1;
@@ -81,7 +117,7 @@ article .note { margin-top: 1.65em; max-width: 90ch; color: var(--secondary); fo
   background: #121110;
   color: #e8dfd1;
   color-scheme: dark;
-  font: 500 14px/1.49 'OpenMono Cond', var(--mono);
+  font: 500 14px/1.49 var(--mono);
   font-variant-numeric: tabular-nums;
 }
 .source figure + figure { border-top: var(--seam) }
@@ -113,6 +149,7 @@ article .note { margin-top: 1.65em; max-width: 90ch; color: var(--secondary); fo
   scrollbar-width: thin;
 }
 .source pre:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px }
+.source pre.continues { mask-image: linear-gradient(to left, transparent, #000 2.5em) }
 .source code {
   display: block;
   min-width: 100%;
@@ -337,15 +374,14 @@ summary { color: var(--gold); padding: 1.2em var(--gap); min-height: 44px; curso
 @media (max-width: 1080px) {
   .pair { grid-template-columns: 100% }
   .panel { border-left: 0; border-top: var(--seam) }
-  .source pre.continues { mask-image: linear-gradient(to left, transparent, #000 2.5em) }
-  .operations { grid-template-columns: 1fr; gap: .75em }
-  .operations li { padding-top: .65em }
-  .operations code:first-child { margin-bottom: .1em }
+}
+@media (width < 900px) {
+  .walkthrough > li, .freeze-primer { grid-template-columns: 100% }
 }
 @media (max-width: 760px) {
   .bench { margin: 1.5rem -8px 0; --gap: 16px }
   #limits ul { grid-template-columns: 1fr; margin-top: 1.8em }
-  h3 code { display: block; margin: .5em 0 0 }
+  #practice h3 code { display: block; margin: .5em 0 0 }
   .source { --gutter: 2.65em }
   .source figcaption { font-size: 13px; padding: 1em; text-wrap: balance }
   .source pre { margin-block: 1em }

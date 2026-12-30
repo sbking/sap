@@ -40,6 +40,10 @@ function cleanup() {
 }
 
 export function mountBranch() {
+  source(el('choice-code'), file, snippets, 3, 5)
+  source(el('build-code'), file, snippets, 7, 12)
+  source(el('handle-code'), file, snippets, 14, 25)
+
   for (const prune of [false, true]) {
     const root = el(prune ? 'prune' : 'paths')
     const total = prune ? 3 : 4

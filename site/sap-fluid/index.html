@@ -48,12 +48,36 @@
       <article>
         <section id="branch" aria-labelledby="effects-heading">
           <h2 id="effects-heading">Branch an ordinary function</h2>
-          <p>Declare a <code>multishot effect</code> for any decision point. Functions that call it list <code>needs { Choice }</code> and keep writing normal imperative code with owned heap values and <code>defer</code> cleanups.</p>
-          <ul class="operations">
-            <li><code>resume(mut k, …)</code>Run a copy of the suspended computation. The original stays ready for another choice.</li>
-            <li><code>resume(move k, …)</code>Run the original one last time. Moving <code>k</code> consumes it.</li>
-            <li><code>abort(move k)</code>Unwind without resuming. The compiler checks that every arm consumes its linear <code>k</code>.</li>
-          </ul>
+          <ol class="walkthrough">
+            <li>
+              <div>
+                <h3>Declare a decision</h3>
+                <p>A <code>multishot effect</code> declares an operation whose handler can answer more than once.</p>
+              </div>
+              <div id="choice-code"></div>
+            </li>
+            <li>
+              <div>
+                <h3>Call it in normal code</h3>
+                <p>Any function that calls <code>Choice.flip()</code> lists <code>needs { Choice }</code> in its signature. Inside, <code>build_path()</code> is ordinary imperative code: it owns a heap <code>str</code>, mutates it, and does not know how many times <code>flip()</code> will return.</p>
+              </div>
+              <div id="build-code"></div>
+            </li>
+            <li>
+              <div>
+                <h3>Handle the paused stack</h3>
+                <p><code>handle { ... } with Choice { ... }</code> runs <code>build_path()</code> and catches each <code>Choice.flip()</code>. Even though <code>flip()</code> takes no arguments, the <code>flip(k)</code> arm always receives <code>k</code> as its last parameter: the paused rest of <code>build_path()</code>, including its local <code>path</code>.</p>
+                <p><code>return(path) =&gt; [path]</code> runs when a branch finishes normally, wrapping its <code>str</code> in a 1-item <code>Vec&lt;str&gt;</code>. That is why <code>resume(mut k, true)</code> returns a <code>Vec&lt;str&gt;</code> you can append the <code>false</code> branch onto.</p>
+                <ul>
+                  <li><code>resume(mut k, ...)</code> clones the paused stack and its owned locals (<code>path</code>), leaving <code>k</code> ready for another branch.</li>
+                  <li><code>resume(move k, ...)</code> consumes the original <code>k</code> for the last branch with no extra copy.</li>
+                  <li><code>abort(move k)</code> unwinds the paused stack without resuming, running <code>errdefer</code> then <code>defer</code>. Because <code>k</code> is linear, the compiler refuses to let any arm drop it unused.</li>
+                </ul>
+              </div>
+              <div id="handle-code"></div>
+            </li>
+          </ol>
+          <h3>Watch all three pieces run</h3>
           <div class="bench">
             <div role="tablist" aria-label="Branch examples">
               <button role="tab" id="paths-tab" aria-controls="paths" aria-selected="true">Explore all paths</button>
@@ -68,6 +92,16 @@
         <section id="freeze">
           <h2>Freeze a suspended branch to bytes</h2>
           <p>In an ordinary <code>handle</code>, <code>k</code> stays scoped to the <code>with</code> block. Write <code>handle closed</code> instead, and <code>k</code> becomes an <code>OwnedMultiCont&lt;T, R&gt;</code> you can return in a <code>linear enum</code>, store in a queue, or serialize with <code>std.effect.to_bytes</code>.</p>
+          <div class="freeze-primer">
+            <div>
+              <h3><code>handle closed</code> and <code>linear enum Step</code></h3>
+              <p>In a normal <code>handle</code>, <code>k</code> cannot leave the <code>with</code> arm. <code>handle closed</code> turns <code>k</code> into an <code>OwnedMultiCont&lt;bool, Step&gt;</code> (taking a <code>bool</code> to resume and returning the next <code>Step</code>). Wrapping it in a <code>linear enum</code> preserves the same compiler rule outside the handler: every caller must resume or abort it.</p>
+            </div>
+            <div>
+              <h3><code>to_bytes</code>, <code>from_bytes</code>, and <code>fails</code></h3>
+              <p><code>std.effect.to_bytes(k, key)</code> seals a copy of the paused frames and locals with HMAC-SHA256 without consuming <code>k</code> (so <code>defer std.effect.abort(move k)</code> still cleans up the original). <code>from_bytes&lt;bool, Step&gt;(bytes.view_of(), key)</code> verifies the seal and restores an independent continuation; <code>fails { std.effect.ContCodecError }</code> and <code>?</code> propagate decode or tamper errors.</p>
+            </div>
+          </div>
           <div class="bench pair">
             <div id="freeze-code"></div>
             <div class="panel" id="pipeline"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
@@ -110,7 +144,7 @@
           <h2>Current status and honest limits</h2>
           <ul>
             <li><strong>Pre-alpha, no stability promises.</strong> Sap is still cutting over from Blood, source files still use <code>.blood</code>, and there is no standalone installer yet.</li>
-            <li><strong>Not everything can freeze.</strong> Only closed handlers with serializable local state can save to bytes; open sockets, OS file descriptors, and stack-capturing closures cannot.</li>
+            <li><strong>Not everything can freeze.</strong> <code>to_bytes</code> requires a <code>handle closed</code> continuation (checked at compile time), and ownership checking rejects live OS handles across a multi-shot split at compile time. Closed handlers holding non-serializable state such as borrows, closures, or <code>Box</code> can still run in memory, but fail with <code>ContCodecError.NonPortable</code> if frozen.</li>
             <li><strong>Snapshots match one build.</strong> Frozen bytes carry a compiled schema fingerprint, so they are for bug repros and same-build handoffs rather than cross-deploy workflows.</li>
             <li><strong>Integrity, not secrecy.</strong> HMAC-SHA256 detects corruption and tampering using unaudited crypto and a public demo key in the browser; it does not encrypt data.</li>
           </ul>
