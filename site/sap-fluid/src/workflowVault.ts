@@ -153,17 +153,15 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
     route(diagram.querySelector('svg')!, width)
   }).observe(diagram)
   codeHost.replaceChildren()
-  codeHost.classList.add('wv-source')
-  codeHost.id ||= 'wv-code'
-  const highlight = source(codeHost.id, 'main.blood · Migration.run', migration, 6, 19)
+  const highlight = source(codeHost, 'main.blood · Migration.run', migration, 6, 19)
 
-  function clearProbeSource() {
+  function clearDetail() {
     for (const figure of codeHost.querySelectorAll('figure + figure')) figure.remove()
   }
   function replay(i: number) {
     const { label, lines, detail } = steps[i]
     select(buttons, i)
-    clearProbeSource()
+    clearDetail()
     highlight(lines[0], lines[1])
     header.toggleAttribute('data-open', i > 0)
     header.removeAttribute('data-rejected')
@@ -172,6 +170,14 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
     diagram.innerHTML = graph(i)
     route(diagram.querySelector('svg')!, width)
     faults.hidden = i !== 4
+    if (i === 0) {
+      source(codeHost, 'main.blood · request_approval', migration, 24, 32)(26, 29)
+    } else if (i < 4) {
+      const compare = source(codeHost, 'main.blood · compare', migration, 34, 45)
+      if (i === 1) compare(36, 38)
+      if (i === 2) compare(42, 43)
+      if (i === 3) compare(44)
+    }
     for (const output of faults.querySelectorAll('output')) output.textContent = ''
   }
   buttons.forEach((button, i) => {
@@ -186,8 +192,8 @@ export function mountWorkflowVault(host: HTMLElement, codeHost: HTMLElement): vo
       cue('tamperCrack')
       button.nextElementSibling!.textContent = probe.error
       if (i === 1) header.setAttribute('data-rejected', '')
-      clearProbeSource()
-      const focus = source(codeHost.id, 'main.blood · ' + probe.error, migration, probe.lines[0], probe.lines[1])
+      clearDetail()
+      const focus = source(codeHost, 'main.blood · ' + probe.error, migration, probe.lines[0], probe.lines[1])
       focus(probe.rejection)
       if (matchMedia('(prefers-reduced-motion: no-preference)').matches) {
         const target = i === 0 ? get('.wv-checkpoint .wv-lens') : get('.wv-hmac')

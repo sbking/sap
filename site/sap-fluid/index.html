@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
-    <meta name="theme-color" content="#efe8da">
+    <meta name="theme-color" content="#ede5d6">
     <meta name="description" content="Sap, a language for trees. Try multi-shot effects in WebAssembly.">
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 30V19Q16 12 6 10M16 20Q16 7 26 3' stroke='%23a95b0a' stroke-width='4' fill='none'/%3E%3C/svg%3E">
     <title>Sap · a language for trees</title>
@@ -52,13 +52,7 @@
       <article>
         <section id="effects" aria-labelledby="effects-heading">
           <div class="bench">
-            <div class="instrument">
-              <div class="modes" id="operations" role="group" aria-label="Frame operation">
-                <button>resume(mut k)</button><button>resume(move k)</button>
-                <button>abort(move k)</button><button>to_bytes()</button>
-              </div>
-              <div id="tree" role="status"></div>
-            </div>
+            <div id="effects-lab"></div>
             <div id="effects-code"></div>
           </div>
         </section>
@@ -67,36 +61,7 @@
           <h2>Stop one decision before a distributed bug</h2>
           <p>Write a two-client lease protocol as one plain loop without fencing tokens. BFS finds the 6-step stale-write race and freezes step 6 into an 846-byte capsule. Open it in this 159 KB freestanding WebAssembly runtime to test both branches without replaying steps 1 through 5.</p>
           <div class="bench" id="lease" tabindex="-1">
-            <div class="instrument">
-              <div class="pending" role="status">Loading sap_fork.wasm…</div>
-              <div class="runtime" hidden>
-                <div id="protocol" class="modes" role="group" aria-label="Lease protocol">
-                  <button>Unfenced (find race)</button>
-                  <button>Fenced (prove all 178 schedules)</button>
-                  <button id="fold" title="State folding can be changed in fenced mode">State folding: On</button>
-                </div>
-                <div id="search" role="status"></div>
-                <div id="proof" hidden></div>
-                <div id="unfenced">
-                  <div id="timeline" role="group" aria-label="Lease decisions"></div>
-                  <div id="tokens" role="status"></div>
-                  <div class="siblings">
-                    <div><button id="write">Try A write</button><output id="write-result"></output></div>
-                    <div><button id="cancel">Try A cancel</button><output id="cancel-result"></output></div>
-                  </div>
-                  <div id="exchange">
-                    <div class="files">
-                      <a href="./wasm/lease.capsule" download="lease.capsule">Download lease.capsule (846 B)</a>
-                      <button id="load">Load .capsule file</button>
-                      <input id="file" type="file" accept=".capsule" hidden>
-                      <button id="tamper">Flip 1 bit (tamper test)</button>
-                    </div>
-                    <div id="integrity" role="status"></div>
-                    <small>Drop a trusted lease.capsule here. The demo key is public.</small>
-                  </div>
-                </div>
-              </div>
-            </div>
+            <div id="lease-lab"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
             <div id="lease-code"></div>
           </div>
         </section>
@@ -112,59 +77,21 @@
           <div id="cards" role="tabpanel" aria-labelledby="cards-tab">
             <p>BFS finds the shortest 4-card lethal line against 47 HP. Freeze after <code>Rally</code> to try <code>Parry</code> instead, or run a width-6 beam search on 110 HP.</p>
             <div class="bench">
-              <div class="instrument">
-                <div class="pending" role="status">Loading sap_fork.wasm…</div>
-                <div class="runtime" hidden>
-                  <div class="modes" id="combat" role="group" aria-label="Combat search">
-                    <button>Shortest lethal (BFS, 47 HP)</button>
-                    <button>Branch after Rally (Mark vs Parry)</button>
-                    <button>Boss beam search (110 HP)</button>
-                  </div>
-                  <div class="modes secondary" id="rally" role="group" aria-label="Play after Rally" hidden>
-                    <button>Mark</button><button>Parry</button>
-                  </div>
-                  <label id="beam" hidden>Beam width <input id="width" type="range" min="1" max="16" value="6"><output for="width"></output></label>
-                  <div id="turns" role="status"></div>
-                </div>
-              </div>
+              <div id="combat-arena"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
               <div id="deck-code"></div>
             </div>
           </div>
           <div id="maps" role="tabpanel" aria-labelledby="maps-tab" hidden>
             <p>BFS proves all 32 valid maps solvable after folding symmetric builds, or a seeded sampler draws random layouts that pass the flood-fill check.</p>
             <div class="bench">
-              <div class="instrument">
-                <div class="pending" role="status">Loading sap_fork.wasm…</div>
-                <div class="runtime" hidden>
-                  <div class="modes" id="generation" role="group" aria-label="Dungeon search">
-                    <button>Prove all 32 layouts (BFS)</button><button>Sampled (24 trials)</button>
-                  </div>
-                  <div id="sampling" hidden>
-                    <label for="seed">Seed</label>
-                    <button aria-label="Previous seed">−</button>
-                    <input id="seed" inputmode="numeric" value="2" maxlength="20" autocomplete="off" aria-describedby="seed-error">
-                    <button aria-label="Next seed">+</button>
-                    <output id="seed-error"></output>
-                  </div>
-                  <div id="draws" role="status"></div>
-                  <div id="plans" role="group" aria-label="Floorplans"></div>
-                  <div id="inspect" role="status"></div>
-                </div>
-              </div>
+              <div id="dungeon-vault"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
               <div id="dungeon-code"></div>
             </div>
           </div>
           <div id="workflow" role="tabpanel" aria-labelledby="workflow-tab" hidden>
             <p>Suspend for approval, close SQLite, reopen later, fork two migration plans from the same checkpoint, promote the winner, and reject replay or wrong keys.</p>
             <div class="bench">
-              <div class="instrument">
-                <div id="steps" role="group" aria-label="Recorded migration">
-                  <button>Start &amp; wait</button><button>Reopen &amp; approve</button><button>Fork two plans</button>
-                  <button>Promote concurrent plan</button><button>Test rejections</button>
-                </div>
-                <div id="history" role="status"></div>
-                <small>This walkthrough replays the recorded trace of <code>examples/durable-workflow/main.blood</code>, because <code>pkg/bsqlite</code> persists natively to disk rather than running inside freestanding WebAssembly.</small>
-              </div>
+              <div id="workflow-vault"></div>
               <div id="workflow-code"></div>
             </div>
           </div>

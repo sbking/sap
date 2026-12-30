@@ -480,10 +480,8 @@ export function mountLeaseLab(host: HTMLElement, codeHost: HTMLElement, fork: Fo
   const frozen = prefix[last - 1].lease!
   const schedules = fork.runScenario(0, 1, 1).stats.completed
   const id = 'ls-' + ++instance
-  codeHost.id ||= id + '-code'
   codeHost.replaceChildren()
-  codeHost.classList.add('ls-code')
-  const focus = source(codeHost.id, 'lease.blood', protocol, 79, 97)
+  const focus = source(codeHost, 'lease.blood', protocol, 79, 111)
   host.innerHTML = `<div class="ls-lab">
     <div class="ls-head">
       <div class="ls-mode" role="group" aria-label="Lease protocol">

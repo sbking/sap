@@ -1,5 +1,5 @@
 /* Carved decks share an edge profile, ink and the existing Blood source rail. */
-:is(.dv-vault, .wv-vault, .dv-source, .wv-source) {
+:is(.dv-vault, .wv-vault) {
   --vault-base: var(--mc-basalt-0, #0f0e0d);
   --vault-deck: var(--mc-basalt-1, #171513);
   --vault-plate: var(--mc-basalt-2, #211d19);
@@ -61,55 +61,6 @@
 :is(.dv-vault, .wv-vault) svg { display: block; flex: none }
 :is(.dv-vault, .wv-vault) svg :is(path, circle, rect, polygon) { vector-effect: none }
 
-:is(.dv-source, .wv-source) { background: var(--vault-base); color: #e8dfd1; min-width: 0 }
-:is(.dv-source, .wv-source) figure { margin: 0; padding: 0 0 1.3em }
-:is(.dv-source, .wv-source) figure + figure { border-top: 1px solid var(--vault-rule) }
-:is(.dv-source, .wv-source) figcaption {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
-  padding: 18px 4cqi;
-  margin: 0 0 14px;
-  font: 550 clamp(13px, 2.8cqi, 15px)/1.4 var(--vault-mono);
-  background: linear-gradient(105deg, #26211b, #171512);
-  border-bottom: 1px solid var(--vault-rule);
-  color: var(--vault-ink);
-}
-:is(.dv-source, .wv-source) figcaption span { font: 400 12px var(--vault-mono); color: var(--vault-soft) }
-:is(.dv-source, .wv-source) pre {
-  margin: 0;
-  font: clamp(12px, 2.52cqi, 14px)/1.75 var(--vault-mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-:is(.dv-source, .wv-source) pre code { font: inherit; color: inherit; padding: 0; background: none }
-:is(.dv-source, .wv-source) [data-n] {
-  display: inline-block;
-  position: relative;
-  box-sizing: border-box;
-  width: 100%;
-  padding: 0 3cqi 0 clamp(36px, 9.5cqi, 58px);
-  vertical-align: top;
-}
-:is(.dv-source, .wv-source) [data-n]::before {
-  content: attr(data-n);
-  position: absolute;
-  left: .3em;
-  width: 2em;
-  color: #ae9e87;
-  text-align: right;
-  user-select: none;
-}
-:is(.dv-source, .wv-source) [data-n][class~="highlight"] {
-  box-shadow: inset 3px 0 #ffbc58, inset 8px 0 12px -10px #ffbc58;
-  background: linear-gradient(90deg, #352814, #241c10);
-}
-:is(.dv-source, .wv-source) [data-n][class~="highlight"]::before { color: #ffcc80 }
-:is(.dv-source, .wv-source) [class~="key"] { color: #f6be68; font-weight: 500 }
-:is(.dv-source, .wv-source) [class~="literal"] { color: #6cd49e }
-:is(.dv-source, .wv-source) [class~="call"] { color: #8dc4ec }
-:is(.dv-source, .wv-source) [class~="comment"] { color: #ab9b84 }
 
 .dv-modes, .wv-steps {
   display: grid;

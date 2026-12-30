@@ -264,17 +264,13 @@ function beamPlot(reports: Report[]) {
     </div>`
 }
 
-let nextRail = 0
 export function mountCombatArena(host: HTMLElement, codeHost: HTMLElement, fork: Fork): void {
   const opening = fork.runScenario(1)
   const bytes = capsule(opening)
   const hand = opening.hand!
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-  const rail = document.createElement('div')
-  rail.className = 'ca-code'
-  rail.id = `ca-deck-${++nextRail}`
-  codeHost.replaceChildren(rail)
-  const focus = source(rail.id, 'deck.blood', deck, 36, 52)
+  codeHost.replaceChildren()
+  const focus = source(codeHost, 'deck.blood', deck, 26, 54)
 
   const root = document.createElement('div')
   root.className = 'ca-arena'

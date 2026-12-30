@@ -461,10 +461,8 @@ export function mountDungeonVault(host: HTMLElement, codeHost: HTMLElement, fork
     </div>
   </div>`
   codeHost.replaceChildren()
-  codeHost.classList.add('dv-source')
-  codeHost.id ||= 'dv-code'
-  const check = source(codeHost.id, 'dungeon.blood', maps, 31, 35)
-  const generate = source(codeHost.id, 'dungeon.blood', maps, 40, 55)
+  const check = source(codeHost, 'dungeon.blood', maps, 31, 35)
+  const generate = source(codeHost, 'dungeon.blood', maps, 37, 58)
   const get = <T extends HTMLElement = HTMLElement>(selector: string) => host.querySelector<T>(selector)!
   const modes = [...host.querySelectorAll<HTMLButtonElement>('.dv-modes button')]
   const [minus, plus, random] = host.querySelectorAll<HTMLButtonElement>('.dv-seeds button')

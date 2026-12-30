@@ -1,7 +1,6 @@
 import { arboretumAudio, type ArboretumAudio, type Cue } from './arboretumAudio'
 
 export const el = (id: string) => document.getElementById(id)!
-export const input = (id: string) => el(id) as HTMLInputElement
 export const buttons = (id: string) => [...el(id).querySelectorAll('button')]
 
 let player: ArboretumAudio | undefined
@@ -30,18 +29,6 @@ soundButtons.forEach(button => {
 
 export function select(group: HTMLButtonElement[], active: number) {
   group.forEach((button, i) => button.setAttribute('aria-pressed', String(i === active)))
-}
-
-export function choices(id: string, update: (i: number) => void, initial = 0) {
-  const group = buttons(id)
-  function choose(i: number) {
-    select(group, i)
-    update(i)
-  }
-  group.forEach((button, i) => {
-    button.onclick = () => choose(i)
-  })
-  choose(initial)
 }
 
 export function tabs() {

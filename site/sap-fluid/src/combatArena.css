@@ -1,4 +1,4 @@
-.ca-arena, .ca-code {
+.ca-arena {
   --ca-base: var(--mc-basalt-0, #0f0e0d);
   --ca-stone: var(--mc-basalt-1, #171513);
   --ca-raised: var(--mc-basalt-2, #211d19);
@@ -21,7 +21,7 @@
   isolation: isolate;
   color-scheme: dark;
 }
-.ca-arena *, .ca-arena *::after, .ca-arena *::before, .ca-code * { box-sizing: border-box }
+.ca-arena *, .ca-arena *::after, .ca-arena *::before { box-sizing: border-box }
 .ca-arena [hidden] { display: none !important }
 .ca-arena {
   position: relative;
@@ -462,45 +462,6 @@
 .ca-plot i { position: absolute; transform: translate(-50%, -50%); width: 6px; height: 6px; background: #edb468; border-radius: 50% }
 .ca-cursor { position: absolute; left: var(--ca-width); top: 0; height: 100%; width: 2px; background: #fff6c7; box-shadow: 0 0 6px #ff9021 }
 
-.ca-code { height: 100%; border-radius: 8px; border: 1px solid #493626; box-shadow: inset 0 3px 13px #0009 }
-.ca-code figure, .ca-code pre { padding: 0; margin: 0 }
-.ca-code figcaption {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: linear-gradient(#241f1a, #1a1714);
-  border-radius: 8px 8px 0 0;
-  border-bottom: 1px solid var(--ca-bronze);
-  font: 600 15px/1.4 var(--ca-mono);
-  min-height: 59px;
-  margin: 0;
-  padding: 12px 5%;
-}
-.ca-code figcaption span { color: var(--ca-ink); font: 13px var(--ca-mono) }
-.ca-code pre, .ca-code pre code {
-  font: 400 clamp(12px, 2.68cqi, 15px)/1.75 var(--ca-mono);
-  font-variant-ligatures: none;
-  color: #e8dfd1;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.ca-code pre { padding-block: 23px }
-.ca-code .line { display: inline-block; position: relative; vertical-align: top; width: 100%; padding: .14em 1.15em .14em 4em }
-.ca-code .line::before {
-  content: attr(data-n);
-  position: absolute;
-  left: .7em;
-  width: 2em;
-  text-align: right;
-  color: #aa9882;
-  user-select: none;
-}
-.ca-code .line.highlight { background: linear-gradient(90deg, #5934159c, #39231144); box-shadow: inset 3px 0 var(--ca-gold), inset 12px 0 13px -13px #ffad30 }
-.ca-code .line.highlight::before, .ca-code .line .key { color: var(--ca-gold) }
-.ca-code .line .literal { color: #6cd49e }
-.ca-code .line .call { color: #8dc4ec }
-.ca-code .line .comment { color: #9b8c78 }
-
 @media (prefers-reduced-motion: no-preference) {
   .ca-arena[data-action] .ca-bar i { transition: transform .42s .13s ease-out }
   .ca-arena[data-action] .ca-bar i + i { transition: transform .18s ease-out }
@@ -531,10 +492,6 @@
   .ca-energy b { margin-left: 0 }
   .ca-card .ca-face { padding-inline: 4px }
   .ca-arena[data-mode] .ca-choices button:enabled { padding-inline: 13px }
-}
-@container (max-width: 480px) {
-  .ca-code pre, .ca-code pre code { font-size: 12px; line-height: 1.55 }
-  .ca-code pre { padding-block: 14px }
 }
 @container (max-width: 510px) {
   .ca-modes { padding: 5px; gap: 3px }
@@ -591,8 +548,6 @@
   .ca-axis { font-size: 11px }
   .ca-scale { font-size: 11px }
   .ca-plot i { width: 4px; height: 4px }
-  .ca-code .line { padding-inline: 3.2em .8em }
-  .ca-code .line::before { left: .3em }
   .ca-arena[data-mode=beam] .ca-hand, .ca-arena[data-mode=branch] .ca-hand { padding-block: 16px 15px }
   [data-mode=beam] .ca-art, [data-mode=branch] .ca-art { height: 16cqi }
   [data-mode=beam] .ca-hud, [data-mode=branch] .ca-hud { padding-top: 9px; row-gap: 9px }

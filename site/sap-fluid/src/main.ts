@@ -2,21 +2,22 @@ import './styles.css'
 import './workbench.css'
 import { TravertineScene, ease } from './TravertineScene'
 import { buttons, cue, el, tabs } from './ui'
-import { effects, workflow } from './examples'
+import { mountEffectsLab } from './effectsLab'
 import { loadRuntime } from './runtime'
-import { lease } from './lease'
-import { combat, dungeon } from './drivers'
+import { mountLeaseLab } from './leaseLab'
+import { mountCombatArena } from './combatArena'
+import { mountDungeonVault } from './dungeonVault'
+import { mountWorkflowVault } from './workflowVault'
 
 tabs()
-effects()
-workflow()
-loadRuntime().then(({ fork, bytes }) => {
-  lease(fork, bytes)
-  combat(fork)
-  dungeon(fork)
-  document.querySelectorAll<HTMLElement>('.pending').forEach(node => node.hidden = true)
-  document.querySelectorAll<HTMLElement>('.runtime').forEach(node => node.hidden = false)
-}).catch(() => {
+const runtime = loadRuntime()
+mountEffectsLab(el('effects-lab'), el('effects-code'), runtime)
+mountWorkflowVault(el('workflow-vault'), el('workflow-code'))
+runtime.then(({ fork, bytes }) => {
+  mountLeaseLab(el('lease-lab'), el('lease-code'), fork, bytes)
+  mountCombatArena(el('combat-arena'), el('deck-code'), fork)
+  mountDungeonVault(el('dungeon-vault'), el('dungeon-code'), fork)
+}, () => {
   document.querySelectorAll('.pending').forEach(node => {
     node.textContent = 'Could not open sap_fork.wasm or lease.capsule. Reload to try again.'
   })

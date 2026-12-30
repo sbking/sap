@@ -2,6 +2,7 @@ import choice from '../../../examples/effects/choice.blood?raw'
 import closed from '../../../examples/effects/closed.blood?raw'
 import amber from '../../../examples/effects/amber.blood?raw'
 import { capsule, loadRuntime, type Fork } from './runtime'
+import { source } from './source'
 import { cue } from './ui'
 import './effectsLab.css'
 
@@ -16,35 +17,14 @@ function icon(path: string) {
   return `<svg class="ef-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`
 }
 
-// Only the three trusted, bundled excerpts enter the rail. Keep their source
-// numbers and indentation even when a long expression wraps on a narrow screen.
 function excerpts(host: HTMLElement) {
-  const files = [
-    ['choice', choice, 3, 5],
-    ['closed', closed, 47, 49],
-    ['amber', amber, 14, 19],
-  ] as const
-  host.classList.add('ef-code')
-  host.innerHTML = files.map(([name, file, start, end]) => {
-    const lines = file.split('\n').slice(start - 1, end)
-    const indent = Math.min(...lines.map(line => line.search(/\S/)))
-    const source = lines.map((line, i) => {
-      const text = line.slice(indent).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-      const tokens = text.replace(/(\b(?:true|false|\d+)\b)|(\b\w+(?=\(|&lt;))|(?<!\.)\b(?:pub|multishot|effect|fn|let|if|move|mut|return|try|catch|fail)\b/g,
-        (word, literal, call) => `<span class="ef-${literal ? 'literal' : call ? 'call' : 'key'}">${word}</span>`)
-      return `<span class="ef-line" data-n="${start + i}">${tokens}</span>`
-    })
-    return `<section class="ef-file" aria-label="${name}.blood">
-      <div class="ef-filename">${icon('M6 2h8l5 5v15H6zM14 2v6h5M9 12h7M9 16h5')}${name}.blood<span>${start}–${end}</span></div>
-      <pre><code>${source.join('\n')}</code></pre></section>`
-  }).join('')
-  const lines = host.querySelectorAll<HTMLElement>('.ef-line')
-  return (active: number) => {
-    for (const line of lines) {
-      if (Number(line.dataset.n) === active) line.setAttribute('aria-current', 'step')
-      else line.removeAttribute('aria-current')
-    }
-  }
+  host.replaceChildren()
+  const excerpts = [
+    source(host, 'choice.blood', choice, 3, 5),
+    source(host, 'closed.blood', closed, 43, 51),
+    source(host, 'amber.blood', amber, 14, 21),
+  ]
+  return (line: number) => excerpts.forEach(focus => focus(line))
 }
 
 // The Wasm ABI exposes full capsule probes. Model the lifetime of each
@@ -89,7 +69,7 @@ type Scene = {
   frozen: boolean
 }
 
-export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement): void {
+export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement, initialRuntime = loadRuntime()): void {
   const focus = excerpts(codeHost)
   host.classList.add('ef-engine')
   host.innerHTML = `
@@ -189,9 +169,9 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement): void 
     get('amber').hidden = true
   }
 
-  async function load() {
+  async function load(pending = loadRuntime()) {
     reset.disabled = true
-    const runtime = await loadRuntime()
+    const runtime = await pending
     fork = runtime.fork
     initial = runtime.bytes
     start(initial)
@@ -241,13 +221,13 @@ export function mountEffectsLab(host: HTMLElement, codeHost: HTMLElement): void 
     if (copy) {
       const value = copy.run(true)
       copy = undefined
-      update('runCopy', 49, `The restored k′ resumed with ${value}. The sealed bytes can be restored again.`)
+      update('runCopy', 21, `The restored k′ resumed with ${value}. The sealed bytes can be restored again.`)
     } else {
       copy = restore(fork, frozen.slice())
       update('restore', 19, `The seal checked out. Run k′ independently${k ? ' or keep using k' : ''}.`)
     }
   }
-  void load().catch(failed)
+  void load(initialRuntime).catch(failed)
 }
 
 type Pen = CanvasRenderingContext2D

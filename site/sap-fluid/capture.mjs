@@ -42,7 +42,7 @@ try {
   const evidence = []
   const text = selector => page.locator(selector).innerText()
   const click = selector => page.locator(selector).click()
-  const choose = (id, index) => page.locator('#' + id + ' button').nth(index).click()
+  const choose = (selector, index) => page.locator(selector + ' button').nth(index).click()
   const numeric = async selector => (await page.locator(selector).allTextContents()).map(Number)
   async function goto(selector, pad = 40) {
     await page.evaluate(([selector, pad]) => {
@@ -73,7 +73,7 @@ try {
       return {
         width: innerWidth,
         overflow: document.documentElement.scrollWidth - innerWidth,
-        emDashes: document.body.innerText.split('\u2014').length - 1,
+        emDashes: document.body.textContent.split('\u2014').length - 1,
         undersized: rects.map(node => node.outerHTML.slice(0, 100)),
         glError: document.querySelector('canvas').getContext('webgl2').getError(),
       }
@@ -94,13 +94,13 @@ try {
   const host = 'http://127.0.0.1:' + server.httpServer.address().port
   await page.goto(host)
   await page.waitForSelector('#sap.live canvas')
-  await page.waitForSelector('#timeline button')
+  await page.waitForSelector('.ls-scrub button')
   await page.evaluate(() => document.fonts.ready)
   assert.equal(await text('.tools .sound'), 'Sound: Off')
   await snap('00_hero_sap', 1600)
   // Bracket complete render callbacks, including every simulation step.
   // Collect asynchronously so query retrieval never stalls the main thread.
-  const metrics = await page.evaluate(async () => {
+  const measureHero = () => page.evaluate(async () => {
     const gl = document.querySelector('canvas').getContext('webgl2')
     const renderer = gl.getParameter(gl.getExtension('WEBGL_debug_renderer_info').UNMASKED_RENDERER_WEBGL)
     const ext = gl.getExtension('EXT_disjoint_timer_query_webgl2')
@@ -148,200 +148,296 @@ try {
       glError: gl.getError(),
     }
   })
+  const metrics = await measureHero()
   console.log(JSON.stringify(metrics))
+  assert.ok(Math.round(metrics.fps) >= 60)
   assert.equal(metrics.glError, 0)
-  await choose('valves', 0)
+  await choose('#valves', 0)
   assert.equal(await page.locator('#valves button').first().getAttribute('aria-pressed'), 'true')
   await page.mouse.move(848, 338, { steps: 8 })
-  await choose('valves', 0)
+  await choose('#valves', 0)
   await click('.tools .sound')
   assert.equal(await text('.tools .sound'), 'Sound: On')
   await click('[href="#blood"]')
   await page.waitForFunction(() => document.querySelector('#lineage').style.opacity === '1')
   await snap('01_blood_homage', 6700)
-  await choose('valves', 2)
-  await choose('valves', 2)
+  await choose('#valves', 2)
+  await choose('#valves', 2)
   await returnShot('01b_return_travertine')
-  await goto('#effects', 0)
-  await snap('02_multishot_explainer', 600)
-  for (const [i, word] of ['clone', 'consumed', 'cleanup', 'HMAC-SHA256'].entries()) {
-    await choose('operations', i)
-    assert.ok((await text('#tree')).includes(word))
-  }
 
-  async function leaseStats(mode, strategy) {
-    const result = fork.runScenario(0, mode, strategy)
-    assert.ok((await text('#search')).includes(result.verdict))
-    const { branches, completed, dedup_hits, decisions } = result.stats
-    assert.deepEqual(await numeric('#search dd'), [branches, completed, dedup_hits, decisions])
-    assert.match(await text('#search'), /WebAssembly · \d+\.\d+ ms/)
-    await check('lease-' + mode + '-' + strategy)
+  const sources = new Map()
+  for (const path of ['effects/choice', 'effects/closed', 'effects/amber', 'verify-fork/lease',
+    'verify-fork/deck', 'verify-fork/dungeon', 'durable-workflow/main']) {
+    sources.set(path.split('/')[1] + '.blood', (await readFile('../../examples/' + path + '.blood', 'utf8')).split('\n'))
   }
-  await goto('#lease', 32)
-  await leaseStats(0, 0)
-  await snap('03_lease_workbench')
-  await choose('protocol', 1)
-  await leaseStats(1, 0)
-  await click('#fold')
-  await leaseStats(1, 1)
-  await click('#fold')
-  await leaseStats(1, 0)
-  await choose('protocol', 0)
-  await leaseStats(0, 0)
-  for (const [i, step] of [...sibling.prefix_trace, sibling.prefix_trace.at(-1)].entries()) {
-    await choose('timeline', i)
-    const { a, b, active, stored } = step.lease
-    assert.deepEqual(await numeric('#tokens dd'), [a, b, active, stored])
-  }
-  const waiting = page.waitForEvent('download')
-  await click('#exchange a')
-  const download = await waiting
-  assert.equal(download.suggestedFilename(), 'lease.capsule')
-  const file = await download.path()
-  assert.deepEqual(await readFile(file), bytes)
-  const picker = page.waitForEvent('filechooser')
-  await click('#load')
-  await (await picker).setFiles({ name: 'lease.capsule', mimeType: 'application/octet-stream', buffer: await readFile(file) })
-  await page.waitForFunction(() => document.querySelector('#integrity').textContent.includes('Loaded 846 B'))
-  async function drop(buffer) {
-    await page.evaluate(data => {
-      const transfer = new DataTransfer()
-      transfer.items.add(new File([Uint8Array.from(data)], 'lease.capsule'))
-      document.querySelector('#exchange').dispatchEvent(new DragEvent('drop', { dataTransfer: transfer }))
-    }, [...buffer])
-  }
-  const altered = Buffer.from(bytes)
-  altered[Math.floor(bytes.length / 2)] ^= 1
-  const rejection = fork.probeCapsule(0, altered)
-  assert.equal(rejection.error, 'Tampered')
-  await drop(altered)
-  await page.waitForFunction(() => document.querySelector('#integrity').textContent.includes('Tampered'))
-  await drop(bytes)
-  await page.waitForFunction(() => document.querySelector('#integrity').textContent.includes('Loaded 846 B'))
-  for (const [i, id] of ['write', 'cancel'].entries()) {
-    await click('#' + id)
-    const answer = sibling.siblings[i]
-    const result = await text('#' + id + '-result')
-    assert.ok(result.includes(answer.verdict) && result.includes(answer.stats.decisions + ' decision'))
-    assert.ok(result.includes('stored ' + answer.trace.at(-1).lease.stored))
-  }
-  assert.match(await text('#write-result'), /Violated: no_stale_write/)
-  assert.match(await text('#cancel-result'), /Proved/)
-  assert.match(await text('#write-result'), /Stale token 1 overwrote newer token 2\./)
-  assert.match(await text('#cancel-result'), /A cancelled; newer token 2 stayed safe\./)
-  await click('#tamper')
-  assert.ok((await text('#integrity')).includes(rejection.error))
-  await snap('04_lease_tamper_and_sibling')
-  await click('#write')
-  assert.match(await text('#write-result'), /Violated/)
-
-  await goto('[role=tablist]')
-  async function turns(report) {
-    const rows = await page.locator('#turns tbody tr').evaluateAll(rows =>
-      rows.map(row => [...row.cells].map((c, i) => i ? c.innerText : c.querySelector('b').innerText)))
-    assert.deepEqual(rows, report.trace.map(({ action, turn }, i) =>
-      [i + 1 + '. ' + action, turn.energy, turn.block, turn.strength, turn.damage].map(String)))
-    const hand = report.hand ?? deck.hand
-    assert.deepEqual(await page.locator('.hand b').allTextContents(), hand.map(card => card.name))
-    assert.deepEqual(await page.locator('.hand span').allTextContents(), hand.map(card => card.cost + 'E'))
-    assert.match(await text('.goal'), report.width ? /110 HP in 10 energy/ : /47 dmg in 5 energy/)
-    const effects = await page.locator('#turns td small').allTextContents()
-    for (const [i, step] of report.trace.entries()) {
-      const dealt = step.turn.damage - (report.trace[i - 1]?.turn.damage ?? 0)
-      if (dealt) assert.ok(effects[i].includes('+' + dealt + ' dmg'))
+  const rails = []
+  async function checkSources(selector) {
+    const excerpts = await page.locator(selector + ' figure').evaluateAll(figures => figures.map(figure => {
+      const pre = figure.querySelector('pre')
+      const code = pre.firstElementChild
+      const rows = [...code.children]
+      const style = getComputedStyle(code)
+      const width = pre.scrollWidth - pre.clientWidth
+      pre.scrollLeft = width
+      const reachable = pre.scrollLeft === width
+      pre.scrollLeft = 0
+      return {
+        file: pre.ariaLabel.split(' ')[0], first: +rows[0].dataset.n, last: +rows.at(-1).dataset.n,
+        text: code.textContent, whiteSpace: style.whiteSpace, overflow: getComputedStyle(pre).overflowX,
+        wrapped: rows.filter(row => row.offsetHeight > parseFloat(style.lineHeight) + 1).length,
+        viewport: innerWidth, width, reachable,
+      }
+    }))
+    assert.ok(excerpts.length)
+    for (const { file, first, last, text, ...measure } of excerpts) {
+      assert.equal(text, sources.get(file).slice(first - 1, last).join('\n'), file)
+      assert.equal(measure.whiteSpace, 'pre')
+      assert.equal(measure.overflow, 'auto')
+      assert.ok(measure.reachable)
+      assert.equal(measure.wrapped, 0, file)
+      if (measure.viewport === 1440) assert.equal(measure.width, 0, file)
+      rails.push({ file, first, last, ...measure })
     }
   }
-  const deck = fork.runScenario(1)
-  await choose('combat', 0)
-  await turns(deck)
-  assert.deepEqual(await page.locator('#turns td small').allTextContents(),
-    ['+4 str', '+8 dmg, vuln', '+12 dmg, +8 blk (survives 8 hit)', '+27 dmg (lethal)'])
-  await snap('05_tab_deck_bfs')
-  await choose('combat', 1)
-  for (const i of [0, 1]) {
-    await choose('rally', i)
-    const probe = fork.probeCapsule(1, Buffer.from(deck.capsule_hex, 'hex'), i + 1)
-    await turns(probe.siblings[0])
-    await check('rally-' + i)
+  const waitText = (selector, part) => page.waitForFunction(([s, t]) =>
+    document.querySelector(s)?.textContent.includes(t), [selector, part])
+  const active = (selector, n) => page.locator(selector + ' .highlight[data-n="' + n + '"]').waitFor()
+  async function exercise(prefix) {
+    const mobile = prefix === 'mobile'
+    async function shot(name, selector, pad = 24, delay = 300) {
+      await goto(selector, pad)
+      await snap(prefix + '_' + name, delay)
+    }
+    await checkSources('#effects-code')
+    await click('.ef-gem')
+    await choose('.ef-levers', 0)
+    await choose('.ef-levers', 0)
+    assert.equal(await text('.ef-count'), '3 / 3 clones')
+    assert.ok(await page.locator('.ef-gem').isDisabled())
+    await active('#effects-code', 48)
+    await shot('effects_clone', '#effects .bench', 24, 850)
+    await choose('.ef-levers', 1)
+    assert.equal(await text('.ef-state'), 'k moved')
+    await active('#effects-code', 49)
+    await click('.ef-reset')
+    await choose('.ef-levers', 2)
+    assert.match(await text('.ef-locals'), /close\(\).*free\(buf\)/s)
+    await active('#effects-code', 47)
+    await click('.ef-reset')
+    await choose('.ef-levers', 3)
+    assert.match(await text('.ef-seal'), /846 B/)
+    await active('#effects-code', 15)
+    await click('.ef-thaw')
+    await active('#effects-code', 19)
+    await shot('effects_restore', '#effects .bench', 16, 1250)
+    await choose('.ef-levers', 1)
+    await click('.ef-thaw')
+    assert.match(await text('.ef-message'), /restored k′ resumed with true/)
+    await click('.ef-reset')
+
+    await checkSources('#lease-code')
+    async function leaseStats(mode, strategy) {
+      const report = fork.runScenario(0, mode, strategy)
+      const { branches, completed, dedup_hits, decisions } = report.stats
+      assert.deepEqual(await numeric('.ls-stats > span:not(.ls-time) b'), [branches, completed, dedup_hits, decisions])
+      assert.match(await text('.ls-time'), /Wasm\s*\d+\.\d+ ms/)
+      if (mode) assert.ok((await text('.ls-proof')).includes(report.verdict))
+      await check(prefix + '-lease-' + mode + '-' + strategy)
+    }
+    await leaseStats(0, 0)
+    await shot('lease', '#lease')
+    await click('.ls-replay')
+    await waitText('.ls-replay', 'Pause')
+    await click('.ls-replay')
+    for (const [i, step] of [...sibling.prefix_trace, sibling.prefix_trace.at(-1)].entries()) {
+      await choose('.ls-scrub', i)
+      assert.equal(await page.locator('.ls-scope').getAttribute('aria-label'), step.state)
+    }
+    for (const i of [0, 1]) {
+      const branch = fork.probeCapsule(0, bytes, i).siblings[0]
+      await page.locator('.ls-lever').nth(i).click()
+      const result = await page.locator('.ls-result').nth(i).innerText()
+      assert.ok(result.toLowerCase().includes(branch.verdict.toLowerCase()))
+      assert.ok(result.includes('stored ' + branch.trace.at(-1).lease.stored))
+      await active('#lease-code', i ? 90 : 96)
+    }
+    assert.match(await text('.ls-fork'), /no_stale_write/)
+    const waiting = page.waitForEvent('download')
+    await click('.ls-download')
+    const download = await waiting
+    assert.equal(download.suggestedFilename(), 'lease.capsule')
+    const file = await download.path()
+    assert.deepEqual(await readFile(file), bytes)
+    await click('.ls-tamper')
+    assert.match(await text('.ls-notice'), /Tampered/)
+    await shot('capsule_tamper', '.ls-fork', mobile ? 12 : 135, 600)
+    await click('.ls-restore')
+    assert.match(await text('.ls-notice'), /Original restored/)
+    await choose('.ls-regions', 2)
+    const cell = page.locator('.ls-matrix button[tabindex="0"]')
+    await cell.press('ArrowRight')
+    const byte = Number(await cell.getAttribute('data-at'))
+    await cell.click()
+    assert.match(await text('.ls-notice'), new RegExp('byte ' + byte + ' .*Tampered'))
+    await click('.ls-restore')
+    await click('.ls-rock')
+    assert.match(await text('.ls-notice'), /Tampered/)
+    const picker = page.waitForEvent('filechooser')
+    await click('.ls-load')
+    await (await picker).setFiles({ name: 'lease.capsule', mimeType: 'application/octet-stream', buffer: bytes })
+    await waitText('.ls-notice', 'Loaded 846 B')
+    async function drop(buffer) {
+      await page.evaluate(data => {
+        const transfer = new DataTransfer()
+        transfer.items.add(new File([Uint8Array.from(data)], 'lease.capsule'))
+        document.querySelector('.ls-plate').dispatchEvent(new DragEvent('drop', { dataTransfer: transfer }))
+      }, [...buffer])
+    }
+    const altered = Buffer.from(bytes)
+    altered[Math.floor(bytes.length / 2)] ^= 1
+    await drop(altered)
+    await waitText('.ls-notice', 'Tampered')
+    await drop(bytes)
+    await waitText('.ls-notice', 'Loaded 846 B')
+    await click('.ls-fenced')
+    await leaseStats(1, 0)
+    await click('.ls-fold')
+    await leaseStats(1, 1)
+    await shot('fenced', '#lease', 24, 950)
+    await click('.ls-fold')
+    await leaseStats(1, 0)
+    await click('.ls-unfenced')
+    await leaseStats(0, 0)
+
+    await click('#cards-tab')
+    await checkSources('#deck-code')
+    await choose('.ca-modes', 0)
+    const deck = fork.runScenario(1)
+    async function combo(report) {
+      assert.deepEqual(await page.locator('.ca-plaque').evaluateAll(items =>
+        items.map(item => item.getAttribute('aria-label').split('. ')[1].split(',')[0])), report.trace.map(step => step.action))
+      assert.equal(await text('.ca-result strong'), report.trace.at(-1).turn.damage + ' damage · ' + report.trace.length + ' plays')
+    }
+    await combo(deck)
+    assert.deepEqual(await page.locator('.ca-name').allTextContents(), deck.hand.map(card => card.name))
+    if (mobile) await shot('drivers', '#drivers', 0)
+    await shot('combat_bfs', mobile ? '#cards .bench' : '[role=tablist]', 12)
+    await click('.ca-play')
+    await waitText('.ca-play', 'Pause')
+    await click('.ca-play')
+    await click('.ca-step')
+    await click('.ca-reset')
+    for (const [i, { turn }] of deck.trace.entries()) {
+      await page.locator('.ca-plaque').nth(i).click()
+      assert.equal(await text('.ca-block b'), String(turn.block))
+      assert.equal(await text('.ca-strength b'), '+' + turn.strength)
+      assert.equal(await text('.ca-health b'), (47 - turn.damage) + ' / 47 HP')
+      assert.equal(await text('.ca-energy b'), turn.energy + ' / 5')
+    }
+    assert.match(await text('.ca-intent'), /Lethal/)
+    await page.locator('.ca-card').first().click()
+    assert.match(await text('.ca-readout'), /Play 1 /)
+    await choose('.ca-modes', 1)
+    for (const i of [0, 1]) {
+      await choose('.ca-choices', i)
+      const probe = fork.probeCapsule(1, Buffer.from(deck.capsule_hex, 'hex'), i + 1)
+      await combo(probe.siblings[0])
+      assert.equal(await text('.ca-seal b'), 'Rally')
+    }
+    await shot('combat_branch', '#cards .bench', 16, 950)
+    await choose('.ca-modes', 2)
+    const slider = page.locator('.ca-slider input')
+    for (let w = 1; w <= 16; w++) {
+      await slider.press(w === 1 ? 'Home' : 'ArrowRight')
+      const report = fork.runScenario(1, 1, 0, w)
+      await combo(report)
+      assert.equal(Number(await text('.ca-width')), report.width)
+      assert.equal(await text('.ca-metric'), report.stats.pruned + ' pruned cuts')
+      await check(prefix + '-beam-' + w)
+    }
+    await slider.press('Home')
+    for (let i = 0; i < 5; i++) await slider.press('ArrowRight')
+    await slider.blur()
+    await shot('combat_beam', '#cards .bench', 12)
+
+    await page.locator('#cards-tab').press('ArrowRight')
+    assert.equal(await page.locator('#maps-tab').getAttribute('aria-selected'), 'true')
+    await checkSources('#dungeon-code')
+    async function layouts(report) {
+      const labels = await page.locator('.dv-plans button').evaluateAll(nodes => nodes.map(n => n.ariaLabel))
+      assert.deepEqual(labels, report.layouts.map(map =>
+        'Layout ' + map.id + ', key in room ' + map.key + (report.seed !== undefined ? ', draws ' + map.hits : '')))
+      assert.ok((await text('.dv-summary')).includes(report.verdict + ' · ' + report.accepted))
+      await check(prefix + '-layouts-' + (report.seed ?? 'all'))
+    }
+    await choose('.dv-modes', 0)
+    const all = fork.runScenario(2)
+    await layouts(all)
+    assert.equal(all.layouts.length, 32)
+    for (const [i, layout] of all.layouts.entries()) {
+      await choose('.dv-plans', i)
+      assert.equal(await text('.dv-id strong'), 'Layout ' + layout.id)
+    }
+    await choose('.dv-plans', 11)
+    await page.mouse.move(1, 1)
+    await goto('#maps .bench')
+    await waitText('.dv-count', '6/7 rooms reached · Key acquired')
+    await shot('dungeon_locked', '#maps .bench')
+    await click('.dv-gate')
+    await waitText('.dv-count', '7/7 rooms reached · Proved')
+    await shot('dungeon_open', '#maps .bench')
+    await choose('.dv-modes', 1)
+    const seed = page.locator('#dv-seed')
+    await seed.fill('2')
+    await layouts(fork.runScenario(2, 1, 0, 2))
+    await click('[aria-label="Next seed"]')
+    await layouts(fork.runScenario(2, 1, 0, 3))
+    await click('[aria-label="Previous seed"]')
+    await shot('dungeon_sample', '#maps .bench', 12, 1400)
+    await click('.dv-random')
+    await layouts(fork.runScenario(2, 1, 0, BigInt(await seed.inputValue())))
+    await seed.fill('18446744073709551615')
+    await layouts(fork.runScenario(2, 1, 0, 0xffff_ffff_ffff_ffffn))
+    await seed.fill('18446744073709551616')
+    assert.equal(await seed.getAttribute('aria-invalid'), 'true')
+    await choose('.dv-modes', 0)
+
+    await click('#workflow-tab')
+    for (const [i, label] of ['CLOSED', 'Reopened and approved', 'Keeps writes open', 'Abandoned', 'Try the same approval'].entries()) {
+      await choose('.wv-steps', i)
+      assert.ok((await text('.wv-vault')).includes(label), label)
+      await checkSources('#workflow-code')
+      if (i === 2) await shot('workflow_fork', '#workflow .bench', 18, 1250)
+    }
+    for (const [i, rejection] of ['AlreadyConsumed', 'Tampered'].entries()) {
+      await choose('.wv-probes', i)
+      assert.equal(await page.locator('.wv-probes output').nth(i).innerText(), rejection)
+      await checkSources('#workflow-code')
+      await active('#workflow-code', i ? 75 : 59)
+    }
+    await shot('workflow_rejected', '#workflow .bench', 0, 650)
+    if (mobile) await shot('code', '#workflow-code', 12)
+    assert.equal(await page.locator('#limits li').count(), 4)
+    await shot('limits', '#limits', 0)
   }
-  await choose('combat', 2)
-  const slider = page.locator('#width')
-  for (let w = 1; w <= 16; w++) {
-    await slider.press(w === 1 ? 'Home' : 'ArrowRight')
-    const report = fork.runScenario(1, 1, 0, w)
-    await turns(report)
-    assert.equal(Number(await text('#beam output')), report.width)
-    assert.ok((await text('#turns')).includes(report.stats.pruned + ' pruned cuts'))
-    await check('beam-' + w)
-  }
-  await slider.press('Home')
-  for (let i = 0; i < 5; i++) await slider.press('ArrowRight')
-  await slider.blur()
-  await goto('#cards .bench', 24)
-  await snap('05_tab_deck_beam')
-  await page.locator('#cards-tab').press('ArrowRight')
-  assert.equal(await page.locator('#maps-tab').getAttribute('aria-selected'), 'true')
-  await page.locator('#maps-tab').press('Enter')
-  async function maps(report) {
-    const ids = await page.locator('#plans button').evaluateAll(nodes => nodes.map(n => n.ariaLabel))
-    assert.deepEqual(ids, report.layouts.map(layout => 'Layout ' + layout.id))
-    assert.ok((await text('#draws')).includes(report.verdict + ' · ' + report.accepted))
-    if (report.seed) assert.ok((await text('#draws')).includes('Seed ' + report.seed + ' · ' + report.rejected))
-    await check('maps-' + (report.seed ?? 'all'))
-  }
-  const all = fork.runScenario(2)
-  await maps(all)
-  assert.equal(all.layouts.length, 32)
-  for (const [i, layout] of all.layouts.entries()) {
-    await choose('plans', i)
-    const display = await text('#inspect')
-    assert.ok(display.includes('Layout ' + layout.id) && display.includes('Key in room ' + layout.key))
-    assert.ok(display.includes('Locked · 6/7') && display.includes('Unlocked · 7/7'))
-  }
-  await choose('plans', 11)
-  assert.ok((await text('#inspect')).includes('Must reach K while D is locked, then reach all 7 rooms.'))
-  await goto('[role=tablist]', 24)
-  await snap('06_tab_dungeon_grid')
-  await choose('generation', 1)
-  await maps(fork.runScenario(2, 1, 0, 2))
-  await click('[aria-label="Next seed"]')
-  await maps(fork.runScenario(2, 1, 0, 3))
-  await page.locator('#seed').fill('18446744073709551615')
-  await maps(fork.runScenario(2, 1, 0, 0xffff_ffff_ffff_ffffn))
-  await page.locator('#seed').fill('18446744073709551616')
-  assert.equal(await page.locator('#seed').getAttribute('aria-invalid'), 'true')
-  await choose('generation', 0)
-  await click('#workflow-tab')
-  for (const [i, label] of ['closed', 'Reopened and approved', 'Keeps writes open', 'Abandoned', 'AlreadyConsumed'].entries()) {
-    await choose('steps', i)
-    assert.ok((await text('#history')).includes(label))
-  }
-  assert.ok((await text('#history')).includes('Tampered'))
-  await goto('[role=tablist]')
-  await snap('07_tab_durable_sqlite')
-  await goto('#limits', 0)
+
+  await exercise('desktop')
   await click('footer .sound')
-  await snap('08_limits_footer')
-  await page.emulateMedia({ reducedMotion: 'reduce' })
+  assert.equal(await text('.tools .sound'), 'Sound: Off')
+
   await page.setViewportSize({ width: 390, height: 844 })
   await goto('#sap', 0)
+  await page.waitForFunction(() => document.querySelector('#opening').style.opacity === '1')
+  await page.waitForTimeout(1500)
+  const mobile = await measureHero()
+  console.log(JSON.stringify(mobile))
+  assert.ok(Math.round(mobile.fps) >= 60)
+  assert.equal(mobile.glError, 0)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.waitForSelector('[aria-label="Play motion"]')
-  await snap('09_mobile_hero', 650)
+  await snap('mobile_hero', 650)
   await click('[href="#lease"]')
   assert.ok(Math.abs((await page.locator('#lease').boundingBox()).y) <= 15)
-  await choose('protocol', 0)
-  await snap('10_mobile_lease')
-  await choose('protocol', 1)
-  await check('mobile-fenced')
-  for (const tab of ['cards','maps','workflow']) {
-    await click('#' + tab + '-tab')
-    await check('mobile-' + tab)
-    if (tab === 'cards') {
-      await choose('combat', 0)
-      await goto('#cards .bench', 16)
-      await snap('mobile_cards')
-    }
-  }
   await goto('#blood', 0)
   await page.waitForFunction(() => document.querySelector('#lineage').style.opacity === '1')
   await snap('mobile_blood')
@@ -350,8 +446,9 @@ try {
   await page.waitForFunction(() => !document.querySelector('.stage section:not([inert])'))
   assert.equal(await page.locator('.tools').evaluate(node => node.inert), true)
   await check('cascade')
-  await writeFile(out + '/timing.json', JSON.stringify({ ...metrics, evidence, errors }, null, 2))
-  console.log('Passed', evidence.length, 'browser checks')
+  await exercise('mobile')
+  await writeFile(out + '/timing.json', JSON.stringify({ ...metrics, mobile, evidence, rails, errors }, null, 2))
+  console.log('Passed', evidence.length, 'browser checks and', rails.length, 'excerpt checks')
 } finally {
   await browser.close()
   await server.close()

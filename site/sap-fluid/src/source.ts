@@ -1,28 +1,69 @@
-import { el } from './ui'
+// Colour only the bundled excerpts. Text nodes keep punctuation, indentation
+// and line breaks intact when the code is selected or copied.
+const keywords = new Set([
+  'pub', 'priv', 'multishot', 'effect', 'fn', 'impl', 'for', 'needs', 'fails',
+  'move', 'mut', 'let', 'match', 'is', 'if', 'else', 'return', 'defer',
+  'while', 'try', 'catch', 'fail', 'true', 'false',
+])
 
-// Only tokenise the excerpts for colour. The text and line numbers come directly
-// from the Blood examples bundled by Vite.
 function highlight(line: string) {
-  const escaped = line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  return escaped.replace(/(\/\/.*)|("(?:[^"\\]|\\.)*"|\b\d+\w*)|(\b\w+(?=\(|&lt;))|\b(?:pub|priv|fn|move|mut|let|match|if|else|return|needs|fails|multishot|effect|defer|try|catch|fail|impl|for|while|true|false)\b/g,
-    (word, comment, literal, call) => {
-      const kind = comment ? 'comment' : literal ? 'literal' : call ? 'call' : 'key'
-      return `<span class="${kind}">${word}</span>`
-    })
+  const row = document.createElement('span')
+  const tokens = /^ +|\/\/.*|"(?:[^"\\]|\\.)*"|\b\d\w*|\.[A-Z]\w*|\w+/g
+  let offset = 0
+  for (const match of line.matchAll(tokens)) {
+    const word = match[0]
+    const start = match.index
+    const next = line[start + word.length]
+    const kind =
+      word.startsWith(' ') ? 'indent' :
+      word.startsWith('//') ? 'comment' :
+      word.startsWith('"') ? 'string' :
+      /^\d/.test(word) ? 'number' :
+      word.startsWith('.') && (!/\w/.test(line[start - 1] ?? '') || /Error$/.test(line.slice(0, start))) ? 'variant' :
+      /^(?:\.?[A-Z]|[iuf]\d+$|bool$|str$)/.test(word) ? 'type' :
+      keywords.has(word) && line[start - 1] !== '.' ? 'keyword' :
+      next === '(' || next === '<' || next === '.' ? 'call' : ''
+    if (!kind) continue
+    const token = document.createElement('span')
+    token.className = kind
+    token.textContent = word
+    row.append(line.slice(offset, start), token)
+    offset = start + word.length
+  }
+  row.append(line.slice(offset))
+  return row
 }
 
-export function source(id: string, file: string, raw: string, start: number, end: number) {
-  const lines = raw.split('\n').slice(start - 1, end)
-  const pad = Math.min(...lines.filter(Boolean).map(line => line.search(/\S/)))
+export function source(host: HTMLElement, file: string, raw: string, start: number, end: number) {
+  host.classList.add('source')
   const figure = document.createElement('figure')
-  figure.innerHTML = `<figcaption>${file}<span>${start}–${end}</span></figcaption>
-    <pre><code>${lines.map((line, index) =>
-      `<span class="line" data-n="${start + index}">${highlight(line.slice(pad))}</span>`).join('\n')}</code></pre>`
-  el(id).append(figure)
+  const caption = document.createElement('figcaption')
+  const range = document.createElement('span')
+  range.textContent = `${start}–${end}`
+  caption.append(file, range)
+  const pre = document.createElement('pre')
+  pre.setAttribute('aria-label', file)
+  const code = document.createElement('code')
+  const rows = raw.split('\n').slice(start - 1, end).map((line, index) => {
+    const row = highlight(line)
+    row.dataset.n = String(start + index)
+    if (index) code.append('\n')
+    code.append(row)
+    return row
+  })
+  pre.append(code)
+  figure.append(caption, pre)
+  host.append(figure)
+  const overflow = new ResizeObserver(() => {
+    if (pre.scrollWidth > pre.clientWidth) pre.tabIndex = 0
+    else pre.removeAttribute('tabindex')
+  })
+  overflow.observe(pre)
+  overflow.observe(code)
   return (from: number, to = from) => {
-    figure.querySelectorAll<HTMLElement>('.line').forEach(line => {
-      const n = Number(line.dataset.n)
-      line.classList.toggle('highlight', n >= from && n <= to)
+    rows.forEach((row, index) => {
+      const n = start + index
+      row.classList.toggle('highlight', n >= from && n <= to)
     })
   }
 }

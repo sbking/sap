@@ -1,4 +1,4 @@
-.ls-lab, .ls-code {
+.ls-lab {
   --ls-black: var(--mc-basalt-0, #0f0e0d);
   --ls-deck: var(--mc-basalt-1, #171513);
   --ls-steel: var(--mc-steel, #7cb6e4);
@@ -34,7 +34,7 @@
     radial-gradient(90% 40% at 23% 0%, #3c3226aa, transparent),
     var(--ls-deck);
 }
-.ls-lab *, .ls-code * { box-sizing: border-box }
+.ls-lab * { box-sizing: border-box }
 .ls-lab [hidden] { display: none !important }
 .ls-lab button {
   display: inline-flex;
@@ -269,33 +269,6 @@
 .ls-files button { font-size: 13px }
 .ls-disclosure { margin-top: 10px; font-size: 14px; color: var(--ls-quiet) }
 
-.ls-code { background: var(--ls-black); overflow: hidden }
-.ls-code figure { padding: 0 0 18px; margin: 0 }
-.ls-code figcaption {
-  margin: 0;
-  padding: 18px 20px;
-  background: linear-gradient(#28231c, var(--ls-deck));
-  border-bottom: 1px solid var(--ls-line);
-  color: var(--ls-ink);
-  font: 600 14px/1.4 var(--ls-mono);
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-}
-.ls-code figcaption span { color: var(--ls-quiet) }
-.ls-code pre { margin: 15px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.7 var(--ls-mono); font-variant-ligatures: none; color: #e8dfd1 }
-.ls-code code { font: inherit }
-.ls-code [data-n] { width: 100%; display: inline-block; position: relative; vertical-align: top; padding: 0 16px 0 54px }
-.ls-code [data-n]::before { position: absolute; content: attr(data-n); left: 12px; width: 2em; text-align: right; color: var(--ls-dim) }
-.ls-code [data-n].highlight {
-  background: linear-gradient(90deg,#653f1770,#291d10b0);
-  box-shadow: inset 3px 0 var(--ls-gold), inset 9px 0 14px -10px #ffa32c;
-}
-.ls-code [data-n].highlight::before { color: var(--ls-gold) }
-.ls-code [data-n] .literal { color: #6cd49e }
-.ls-code [data-n] .key { color: #f6be68 }
-.ls-code [data-n] .call { color: #8dc4ec }
-.ls-code [data-n] .comment { color: #9b8c78 }
 
 @container (max-width: 700px) {
   .ls-mode { grid-template-columns: 1fr 1.2fr 1fr }
@@ -303,6 +276,8 @@
   .ls-mode .ls-fold { font-size: 12px }
   .ls-stats { display: grid; grid-template-columns: repeat(4, 1fr) auto; font-size: 11px; gap: 5px }
   .ls-stats b { display: block }
+}
+@container (max-width: 580px) {
   .ls-scrub button span { display: none }
   .ls-fork { gap: 8px }
   .ls-title strong .ls-icon { width: 20px; height: 20px }
@@ -339,7 +314,6 @@
 }
 @media (forced-colors: active) {
   .ls-lab button[aria-pressed="true"], .ls-matrix button[tabindex="0"] { border: 2px solid Highlight }
-  .ls-code [data-n].highlight { outline: 2px solid Highlight }
   .ls-lab .ls-plot { forced-color-adjust: none }
   .ls-lab .ls-scrub { forced-color-adjust: auto }
 }
