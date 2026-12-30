@@ -1,0 +1,104 @@
+namespace effects.paths
+
+pub multishot effect Choice {
+    fn flip() -> bool
+}
+
+priv fn build_path() -> str needs { Choice } {
+    let path = "root"
+    if Choice.flip() { path.push("/left") } else { path.push("/right") }
+    if Choice.flip() { path.push("/a") } else { path.push("/b") }
+    path
+}
+
+pub fn all_paths() -> Vec<str> {
+    handle {
+        build_path()
+    } with Choice {
+        return(path) => [path]
+        flip(k) => {
+            let out = resume(mut k, true)
+            for p in resume(move k, false) { out.push(p.clone()) }
+            out
+        }
+    }
+}
+
+priv fn checked_step(id: u64, mut log: Vec<str>) -> u64 needs { Choice } {
+    let items: Vec<u64> = [id]
+    defer finish(move items, mut log)
+    errdefer record_pruned(id, mut log)
+    if Choice.flip() { id * 10 } else { id }
+}
+
+pub fn keep_first(mut log: Vec<str>) -> u64 {
+    handle {
+        checked_step(4, mut log)
+    } with Choice {
+        flip(k) => {
+            let first = resume(mut k, true)
+            abort(move k)
+            first
+        }
+    }
+}
+
+priv linear enum Step {
+    Done(str)
+    Flip(OwnedMultiCont<bool, Step>)
+}
+
+priv fn start_path() -> Step {
+    handle closed {
+        build_path()
+    } with Choice {
+        return(path) => Step.Done(path)
+        flip(k) => Step.Flip(move k)
+    }
+}
+
+priv fn freeze_and_fork(key: [u8]) -> (Step, Step)
+    fails { std.effect.ContCodecError } {
+    match start_path() {
+        .Done(path) => (.Done(path.clone()), .Done(path))
+        .Flip(k) => {
+            defer std.effect.abort(move k)
+            let bytes = std.effect.to_bytes(k, key)?
+            let restored = std.effect.from_bytes<bool, Step>(bytes.view_of(), key)?
+            let left = std.effect.resume(mut restored, true)
+            let right = std.effect.resume(move restored, false)
+            (move left, move right)
+        }
+    }
+}
+
+priv fn finish(move items: Vec<u64>, mut log: Vec<str>) {
+    log.push("finish([${items[0]}])")
+}
+
+priv fn record_pruned(id: u64, mut log: Vec<str>) {
+    log.push("record_pruned($id)")
+}
+
+priv fn complete(move step: Step) -> str {
+    match move step {
+        .Done(path) => path
+        .Flip(k) => complete(std.effect.resume(move k, true))
+    }
+}
+
+test "two flips yield four paths in order" {
+    assert all_paths() == ["root/left/a", "root/left/b", "root/right/a", "root/right/b"]
+}
+
+test "only the aborted branch runs errdefer before defer" {
+    let log: Vec<str> = []
+    assert keep_first(mut log) == 40
+    assert log == ["finish([4])", "record_pruned(4)", "finish([4])"]
+}
+
+test "restored paths keep independent locals across the next flip" {
+    let (left, right) = freeze_and_fork("public example key for path tests")?
+    assert complete(move left) == "root/left/a"
+    assert complete(move right) == "root/right/a"
+}

@@ -43,58 +43,69 @@
             </button>
           </div>
           <section id="return-copy">
-            <h2 id="effects-heading">How multi-shot effects work in plain code</h2>
-            <p>Write normal loops with local variables and heap values. When a function hits a decision point, its handler receives the rest of the execution as an owned value: resume it once, resume it many times, abort it with <code>defer</code> cleanup, or freeze it to bytes.</p>
+            <h2 id="effects-heading">Branch an ordinary function</h2>
+            <p>Declare a <code>multishot effect</code> for any decision point. Functions that call it list <code>needs { Choice }</code> and keep writing normal imperative code with owned heap values and <code>defer</code> cleanups.</p>
           </section>
         </div>
       </div>
 
       <article>
-        <section id="effects" aria-labelledby="effects-heading">
+        <section id="branch" aria-labelledby="effects-heading">
           <div class="bench">
-            <div id="effects-lab"></div>
-            <div id="effects-code"></div>
+            <div role="tablist" aria-label="Branch examples">
+              <button role="tab" id="paths-tab" aria-controls="paths" aria-selected="true">Explore all paths</button>
+              <button role="tab" id="prune-tab" aria-controls="prune" aria-selected="false" tabindex="-1">Prune &amp; unwind</button>
+            </div>
+            <div role="tabpanel" id="paths" aria-labelledby="paths-tab" class="pair"></div>
+            <div role="tabpanel" id="prune" aria-labelledby="prune-tab" class="pair" hidden></div>
           </div>
+          <ul class="operations">
+            <li><code>resume(mut k, …)</code>Run a copy of the suspended computation. The original stays ready for another choice.</li>
+            <li><code>resume(move k, …)</code>Run the original one last time. Moving <code>k</code> consumes it.</li>
+            <li><code>abort(move k)</code>Unwind without resuming. The compiler checks that every arm consumes its linear <code>k</code>.</li>
+          </ul>
+          <p class="note">Effects can take type parameters, as in <code>pub multishot effect Choice&lt;T: std.Copy&gt;</code>, and a shorthand arm like <code>ask() =&gt; 41</code> resumes once with its value.</p>
         </section>
 
-        <section id="race">
-          <h2>Stop one decision before a distributed bug</h2>
-          <p>Write a two-client lease protocol as one plain loop without fencing tokens. BFS finds the 6-step stale-write race and freezes step 6 into an 846-byte capsule. Open it in this 159 KB freestanding WebAssembly runtime to test both branches without replaying steps 1 through 5.</p>
-          <div class="bench" id="lease" tabindex="-1">
-            <div id="lease-lab"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
-            <div id="lease-code"></div>
+        <section id="freeze">
+          <h2>Freeze a suspended branch to bytes</h2>
+          <p>In an ordinary <code>handle</code>, <code>k</code> stays scoped to the <code>with</code> block. Write <code>handle closed</code> instead, and <code>k</code> becomes an <code>OwnedMultiCont&lt;T, R&gt;</code> you can return in a <code>linear enum</code>, store in a queue, or serialize with <code>std.effect.to_bytes</code>.</p>
+          <div class="bench pair">
+            <div id="freeze-code"></div>
+            <div class="panel" id="pipeline"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
           </div>
+          <p class="note"><code>to_bytes</code> snapshots the suspended stack frames and live owned locals into an HMAC-SHA256-authenticated byte vector without consuming <code>k</code>. <code>from_bytes</code> checks the seal and schema fingerprint, then restores an independent continuation you can resume again in the same process, on another machine running the same build, or in WebAssembly.</p>
         </section>
 
-        <section id="drivers">
-          <h2>Same loop, different drivers</h2>
-          <p>Because branching is just an effect handler, swapping the driver changes what the same imperative code does.</p>
-          <div role="tablist" aria-label="Examples">
-            <button role="tab" id="cards-tab" aria-controls="cards" aria-selected="true">Card combat</button>
-            <button role="tab" id="maps-tab" aria-controls="maps" aria-selected="false" tabindex="-1">Constrained dungeons</button>
-            <button role="tab" id="workflow-tab" aria-controls="workflow" aria-selected="false" tabindex="-1">Forkable durable workflows (SQLite)</button>
-          </div>
-          <div id="cards" role="tabpanel" aria-labelledby="cards-tab">
-            <p>BFS finds the shortest 4-card lethal line against 47 HP. Freeze after <code>Rally</code> to try <code>Parry</code> instead, or run a width-6 beam search on 110 HP.</p>
+        <section id="practice">
+          <h2>What this replaces in practice</h2>
+          <p>Because branching is just a handler, the same imperative code can be driven by a model checker, a bug reproducer, or a durable workflow store. You never rewrite loops into explicit state machines.</p>
+
+          <section id="lease" tabindex="-1">
+            <h3>Exhaustive concurrency testing <code>pkg/verify</code></h3>
+            <p>Client A stalls until its lease expires, then wakes up after B has acquired the lock and written to storage. Without fencing, A can overwrite B’s newer value with an older token.</p>
             <div class="bench">
-              <div id="combat-arena"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
-              <div id="deck-code"></div>
+              <div class="pair">
+                <div id="lease-code"></div>
+                <div class="panel" id="schedule"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
+              </div>
+              <details id="inspector" hidden>
+                <summary>Inspect or tamper with the 846-byte lease.capsule (HMAC-SHA256)</summary>
+                <div id="reader"></div>
+              </details>
             </div>
-          </div>
-          <div id="maps" role="tabpanel" aria-labelledby="maps-tab" hidden>
-            <p>BFS proves all 32 valid maps solvable after folding symmetric builds, or a seeded sampler draws random layouts that pass the flood-fill check.</p>
-            <div class="bench">
-              <div id="dungeon-vault"><div class="pending" role="status">Loading sap_fork.wasm…</div></div>
-              <div id="dungeon-code"></div>
-            </div>
-          </div>
-          <div id="workflow" role="tabpanel" aria-labelledby="workflow-tab" hidden>
-            <p>Suspend for approval, close SQLite, reopen later, fork two migration plans from the same checkpoint, promote the winner, and reject replay or wrong keys.</p>
-            <div class="bench">
-              <div id="workflow-vault"></div>
+            <p class="note">The search and capsule probes run in your browser with <code>sap_fork.wasm</code> (159 KB gzipped).</p>
+          </section>
+
+          <section id="workflow">
+            <h3>Forkable durable workflows <code>pkg/durable + SQLite</code></h3>
+            <p>An index migration pauses for approval and saves its continuation in SQLite. Reopen the database, try both plans from one checkpoint, then promote the plan that keeps writes open.</p>
+            <div class="bench pair">
               <div id="workflow-code"></div>
+              <div class="panel" id="timeline"></div>
             </div>
-          </div>
+            <p class="note">Recorded trace of <code>examples/durable-workflow/main.blood</code>. <code>pkg/bsqlite</code> needs native disk access unavailable in freestanding WebAssembly.</p>
+          </section>
         </section>
 
         <section id="limits">

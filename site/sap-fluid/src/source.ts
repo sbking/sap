@@ -1,6 +1,7 @@
 // Colour only the bundled excerpts. Text nodes keep punctuation, indentation
 // and line breaks intact when the code is selected or copied.
 const keywords = new Set([
+  'handle', 'with', 'closed', 'linear', 'enum', 'struct', 'resume', 'abort', 'errdefer', 'in',
   'pub', 'priv', 'multishot', 'effect', 'fn', 'impl', 'for', 'needs', 'fails',
   'move', 'mut', 'let', 'match', 'is', 'if', 'else', 'return', 'defer',
   'while', 'try', 'catch', 'fail', 'true', 'false',
@@ -21,7 +22,7 @@ function highlight(line: string) {
       /^\d/.test(word) ? 'number' :
       word.startsWith('.') && (!/\w/.test(line[start - 1] ?? '') || /Error$/.test(line.slice(0, start))) ? 'variant' :
       /^(?:\.?[A-Z]|[iuf]\d+$|bool$|str$)/.test(word) ? 'type' :
-      keywords.has(word) && line[start - 1] !== '.' ? 'keyword' :
+      keywords.has(word) ? 'keyword' :
       next === '(' || next === '<' || next === '.' ? 'call' : ''
     if (!kind) continue
     const token = document.createElement('span')
@@ -65,10 +66,11 @@ export function source(host: HTMLElement, file: string, raw: string, start: numb
   })
   overflow.observe(pre)
   overflow.observe(code)
-  return (from: number, to = from) => {
+  return (...lines: (number | [number, number])[]) => {
     rows.forEach((row, index) => {
       const n = start + index
-      row.classList.toggle('highlight', n >= from && n <= to)
+      row.classList.toggle('highlight', lines.some(range =>
+        typeof range === 'number' ? n === range : n >= range[0] && n <= range[1]))
     })
   }
 }

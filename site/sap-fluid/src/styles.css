@@ -69,6 +69,7 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 #sap.live section:not([inert]) a { pointer-events: auto }
 #sap.live :is(#opening,#return-copy) { font-size: clamp(16px, min(1.23vw, 2.18svh), 23px); line-height: 1.47 }
 #sap.live #return-copy { z-index: 1 }
+#return-copy code { white-space: nowrap }
 #sap.live #lineage { width: min(39vw,19.6em); background: none }
 .live section::before { content: ''; position: absolute; z-index: -1; inset: -120vh -16vw -120vh calc(-1 * var(--page)); background: linear-gradient(90deg,#f0e6d666 0%,#f0e6d666 45%,#f0e6d6a6 65%,#f0e6d692 70%,transparent 98%) }
 .live #lineage::before { background: linear-gradient(90deg,#0b0b0c 0%,#0b0b0cf5 40%,#0b0b0cba 67%,transparent 98%) }
@@ -84,8 +85,8 @@ h1 { font-size: min(10vw, 15svh); font-weight: 450; letter-spacing: -.045em; mar
 #sap:not(.live) #return-copy { margin-inline: auto; width: min(1240px, 100% - 2 * var(--page)) }
 #sap:not(.live) #return-copy { background: none; padding: 0 }
 article > section > h2, #effects-heading { margin-bottom: .48em }
-article > section > p, article [role=tabpanel] > p { max-width: 62ch }
-article > section > p code, #drivers [role=tabpanel] > p code, #limits code, #return-copy code { color: var(--brass) }
+article > section > p, #practice section > p { max-width: 62ch }
+article > section > p code, #practice section > p code, #limits code, #return-copy code { color: var(--brass) }
 footer { display: flex; gap: 1em; align-items: center; justify-content: space-between; padding-block: 32px; font-size: 15px }
 footer a:first-child { font: 500 32px var(--serif); text-decoration: none }
 @media (max-width: 1250px), (max-height: 700px) {

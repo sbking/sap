@@ -2,21 +2,17 @@ import './styles.css'
 import './workbench.css'
 import { TravertineScene, ease } from './TravertineScene'
 import { buttons, cue, el, tabs } from './ui'
-import { mountEffectsLab } from './effectsLab'
 import { loadRuntime } from './runtime'
-import { mountLeaseLab } from './leaseLab'
-import { mountCombatArena } from './combatArena'
-import { mountDungeonVault } from './dungeonVault'
-import { mountWorkflowVault } from './workflowVault'
+import { mountBranch, mountFreeze } from './effects'
+import { mountLease } from './lease'
+import { mountWorkflow } from './workflow'
 
+mountBranch()
 tabs()
-const runtime = loadRuntime()
-mountEffectsLab(el('effects-lab'), el('effects-code'), runtime)
-mountWorkflowVault(el('workflow-vault'), el('workflow-code'))
-runtime.then(({ fork, bytes }) => {
-  mountLeaseLab(el('lease-lab'), el('lease-code'), fork, bytes)
-  mountCombatArena(el('combat-arena'), el('deck-code'), fork)
-  mountDungeonVault(el('dungeon-vault'), el('dungeon-code'), fork)
+mountWorkflow()
+loadRuntime().then(({ fork, bytes }) => {
+  mountFreeze(fork, bytes)
+  mountLease(fork, bytes)
 }, () => {
   document.querySelectorAll('.pending').forEach(node => {
     node.textContent = 'Could not open sap_fork.wasm or lease.capsule. Reload to try again.'
